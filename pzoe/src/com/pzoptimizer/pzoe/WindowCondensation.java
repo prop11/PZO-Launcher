@@ -95,8 +95,12 @@ public final class WindowCondensation {
         if (!mask.isReady()) return;
         float light = 0.20f + 0.60f * ClimateManager.getInstance().getDayLightStrength();
         var lighting = square.lighting[fs.playerIndex].lightInfo();
-        draw(window, state.amount * 0.68f, Math.max(light, lighting.r), Math.max(light, lighting.g),
-            Math.max(light, lighting.b), fs);
+        // The translucent pass blends premultiplied (ONE, ONE_MINUS_SRC_ALPHA) and a stream-loaded texture skips the
+        // game's premultiply, so the mask ships premultiplied and the colour is scaled by alpha here. Straight colour
+        // drew every pane as a white box.
+        float alpha = state.amount * 0.68f;
+        draw(window, alpha, Math.max(light, lighting.r) * alpha, Math.max(light, lighting.g) * alpha,
+            Math.max(light, lighting.b) * alpha, fs);
     }
 
     private static float clamp(float value) {
