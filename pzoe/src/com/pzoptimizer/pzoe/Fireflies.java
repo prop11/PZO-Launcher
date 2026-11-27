@@ -109,6 +109,25 @@ final class Fireflies {
     }
 
     /** This frame's swarms for one player's camera, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, seed, strength) per swarm in sight of player 0, or null. */
+    static float[] world() {
+        int n = count;
+        if (n == 0) return null;
+        float[] out = new float[n * VpScreen.STRIDE];
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            IsoGridSquare sq = squares[i];
+            if (sq == null || !sq.isCanSee(0)) continue;
+            int o = i * 4, d = k++ * VpScreen.STRIDE;
+            out[d] = spots[o];
+            out[d + 1] = spots[o + 1];
+            out[d + 2] = spots[o + 2];
+            out[d + 3] = spots[o + 3];
+            out[d + 4] = strength * Math.min(2f, amount);
+        }
+        return k == 0 ? null : java.util.Arrays.copyOf(out, k * VpScreen.STRIDE);
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         int n = count;
         if (n == 0 || playerIndex != 0) return null;

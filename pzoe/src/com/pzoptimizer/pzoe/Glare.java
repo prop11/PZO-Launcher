@@ -169,6 +169,24 @@ final class Glare {
     }
 
     /** This frame's lights for one player's camera, as the shader wants them, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, brightness, r, g, b) per light, or null. */
+    static float[] world() {
+        int n = allCount;
+        if (n == 0) return null;
+        float[] out = new float[n * VpScreen.STRIDE];
+        for (int i = 0; i < n; i++) {
+            int o = i * F, d = i * VpScreen.STRIDE;
+            out[d] = all[o];
+            out[d + 1] = all[o + 1];
+            out[d + 2] = all[o + 2];
+            out[d + 3] = all[o + 6] * amount;
+            out[d + 4] = all[o + 3];
+            out[d + 5] = all[o + 4];
+            out[d + 6] = all[o + 5];
+        }
+        return out;
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         int n = allCount;
         if (n == 0) return null;

@@ -220,6 +220,15 @@ public final class PzoeExtension implements Extension {
                 "IsoTree.renderInner: Autumn Colours tint each tree its own way");
             case WeatherCore.CLIMATE_CLASS -> logged(AsmSupport.transform(cur, loader, "ClimateManager weather", WeatherCore::patchClimate),
                 "ClimateManager: PZOE weather tick and weather look");
+            // Only loaded with the 3D camera mod: PZOE's effects in its 3D view
+            case com.pzoptimizer.pzoe.vp.VpHooks.DRAWS -> {
+                byte[] draws = logged(AsmSupport.transform(cur, loader, "Viewpoint draw points",
+                    com.pzoptimizer.pzoe.vp.VpHooks::patchDraws), "Viewpoint AddonDraws: PZOE effects in its 3D view");
+                if (draws != null) VpScreen.install();
+                yield draws;
+            }
+            case com.pzoptimizer.pzoe.vp.VpHooks.RENDERER -> logged(AsmSupport.transform(cur, loader, "Viewpoint g-buffer point",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchRenderer), "Viewpoint WorldRenderer.drawWorld: PZOE g-buffer point");
             default -> null;
         };
         byte[] base = own != null ? own : out;

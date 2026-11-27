@@ -69,7 +69,8 @@ public final class ScreenPass {
     static final int SEQ_VAR = 24;
 
     private record Filed(int seq, float zoom, float[] data, int worldTex, int frame, int player, float[] rect, SmokePlumes.Projection smoke, float[] ref, float[] breath, float[] moodle, float[] glass, float[] dust, float[] glare, float[] lightTrails,
-        float[] fireflies, float[] flies, float[] eyes, float[] basis, float submerged, boolean singlePlayerView, float[] fireGlow, float[] impacts) {}
+        float[] fireflies, float[] flies, float[] eyes, float[] basis, float submerged, boolean singlePlayerView, float[] fireGlow, float[] impacts,
+        boolean ownView, VpScreen.World world) {}
 
     // Main thread
     private static int lastFrame = Integer.MIN_VALUE;
@@ -124,6 +125,8 @@ public final class ScreenPass {
             if (playerIndex < 0 || playerIndex >= 4) return;
             long now = System.nanoTime();
             int f = IsoCamera.frameState.frameCount;
+            // The 3D camera mod's 3D view: only the full-screen effects; everything placed with the isometric camera stays off
+            boolean own = ViewpointView.own();
             if (f != lastFrame) {
                 lastFrame = f;
                 double dt = lastNanos == 0 ? 0 : Math.min(0.1, (now - lastNanos) / 1e9);
@@ -142,7 +145,7 @@ public final class ScreenPass {
             int worldTex = 0;
             float[] rect = null;
             boolean eye = now - eyeAskedNanos < 1_000_000_000L;
-            boolean temporal = (TemporalPass.on || TemporalPass.historyAsked()) && playerIndex == 0;
+            boolean temporal = (TemporalPass.on || TemporalPass.historyAsked()) && playerIndex == 0 && !own;
             if (eye || temporal || now - bloomAskedNanos < 1_000_000_000L) {
                 zombie.core.textures.TextureFBO fbo = Core.getInstance().getOffscreenBuffer();
                 if (fbo != null && fbo.getTexture() != null) worldTex = fbo.getTexture().getID();
@@ -154,54 +157,82 @@ public final class ScreenPass {
                 rect = new float[] {left / texd.col2, top / texd.col3, (left + w) / texd.col2, (top + h) / texd.col3};
             }
             float[] ref = temporal ? reference(playerIndex, zoom) : null;
+            // In the 3D camera mod's 3D view the same gatherers run, but what's filed is world positions (VpScreen places
+            // them on the render thread with the camera that frame was drawn with)
             SmokePlumes.Projection smoke = null;
+            float[] smokeW = null;
             if (now - SmokePlumes.askedNanos < 1_000_000_000L) {
                 SmokePlumes.frame();
-                smoke = SmokePlumes.project(playerIndex, zoom, texd.col2, texd.col3);
+                if (own) smokeW = SmokePlumes.world(playerIndex);
+                else smoke = SmokePlumes.project(playerIndex, zoom, texd.col2, texd.col3);
             }
-            float[] breath = null;
+            float[] breath = null, breathW = null;
             if (now - Breath.askedNanos < 1_000_000_000L) {
                 Breath.frame();
-                breath = Breath.project(playerIndex, zoom, texd.col2, texd.col3);
+                if (own) breathW = Breath.world();
+                else breath = Breath.project(playerIndex, zoom, texd.col2, texd.col3);
             }
-            float[] dust = null;
+            float[] dust = null, dustW = null;
             if (now - DustTrails.askedNanos < 1_000_000_000L) {
                 DustTrails.frame();
-                dust = DustTrails.project(playerIndex, zoom, texd.col2, texd.col3);
+                if (own) dustW = DustTrails.world();
+                else dust = DustTrails.project(playerIndex, zoom, texd.col2, texd.col3);
             }
             if (playerIndex == 0) Lut.frame();
-            float[] glare = null;
+            float[] glare = null, glareW = null;
             if (now - Glare.askedNanos < 1_000_000_000L) {
                 if (playerIndex == 0) Glare.frame();
-                glare = Glare.project(playerIndex, zoom, texd.col2, texd.col3);
+                if (own) glareW = Glare.world();
+                else glare = Glare.project(playerIndex, zoom, texd.col2, texd.col3);
             }
-            float[] lightTrails = now - VehicleLightTrails.askedNanos < 1_000_000_000L
-                ? VehicleLightTrails.project(playerIndex, zoom, texd.col2, texd.col3) : null;
+            float[] lightTrails = null, trailsW = null;
+            if (now - VehicleLightTrails.askedNanos < 1_000_000_000L) {
+                if (own) trailsW = VehicleLightTrails.world(playerIndex);
+                else lightTrails = VehicleLightTrails.project(playerIndex, zoom, texd.col2, texd.col3);
+            }
             float[] moodle = now - MoodleFx.askedNanos < 1_000_000_000L ? MoodleFx.sample(playerIndex) : null;
-            float[] fireflies = null, flies = null, eyes = null;
+            float[] fireflies = null, flies = null, eyes = null, firefliesW = null, fliesW = null, eyesW = null;
             if (now - Fireflies.askedNanos < 1_000_000_000L) {
                 if (playerIndex == 0) Fireflies.frame();
-                fireflies = Fireflies.project(playerIndex, zoom, texd.col2, texd.col3);
+                if (own) firefliesW = playerIndex == 0 ? Fireflies.world() : null;
+                else fireflies = Fireflies.project(playerIndex, zoom, texd.col2, texd.col3);
             }
             // Corpses are gathered in PixelLight.frame (the rot stains share them)
-            if (now - CorpseFlies.screenAskedNanos < 1_000_000_000L) flies = CorpseFlies.project(playerIndex, zoom, texd.col2, texd.col3);
+            if (now - CorpseFlies.screenAskedNanos < 1_000_000_000L) {
+                if (own) fliesW = playerIndex == 0 ? CorpseFlies.world() : null;
+                else flies = CorpseFlies.project(playerIndex, zoom, texd.col2, texd.col3);
+            }
             if (now - EyeShine.askedNanos < 1_000_000_000L) {
                 if (playerIndex == 0) EyeShine.frame();
-                eyes = EyeShine.project(playerIndex, zoom, texd.col2, texd.col3);
+                if (own) eyesW = playerIndex == 0 ? EyeShine.world() : null;
+                else eyes = EyeShine.project(playerIndex, zoom, texd.col2, texd.col3);
             }
             float[] basis = fireflies != null || flies != null ? basis(playerIndex, zoom, texd.col2, texd.col3) : null;
-            float[] fireGlow = null;
+            float[] fireGlow = null, fireGlowW = null;
             if (now - FireGlow.askedNanos < 1_000_000_000L) {
                 if (playerIndex == 0) FireGlow.frame();
-                fireGlow = FireGlow.project(playerIndex, zoom, texd.col2, texd.col3);
+                if (own) fireGlowW = FireGlow.world();
+                else fireGlow = FireGlow.project(playerIndex, zoom, texd.col2, texd.col3);
             }
-            float[] impacts = now - BulletImpacts.fxAskedNanos < 1_000_000_000L
-                ? BulletImpacts.projectFx(playerIndex, zoom, texd.col2, texd.col3) : null;
-            filed.set(s & 7, new Filed(s, zoom, sourceCount == 0 ? null : project(playerIndex, zoom, texd.col2, texd.col3),
+            float[] impacts = null, impactsW = null;
+            if (now - BulletImpacts.fxAskedNanos < 1_000_000_000L) {
+                if (own) impactsW = BulletImpacts.worldFx();
+                else impacts = BulletImpacts.projectFx(playerIndex, zoom, texd.col2, texd.col3);
+            }
+            VpScreen.World world = null;
+            if (own) {
+                IsoPlayer pl = IsoPlayer.players[playerIndex];
+                world = new VpScreen.World(playerIndex, sourceCount == 0 ? null : hazeWorld(), smokeW, breathW, dustW, glareW,
+                    trailsW, firefliesW, fliesW, eyesW, fireGlowW, impactsW,
+                    pl == null ? 0f : (float) Math.floor(pl.getX()), pl == null ? 0f : (float) Math.floor(pl.getY()),
+                    pl == null ? 0f : (float) Math.floor(pl.getZ()));
+            }
+            filed.set(s & 7, new Filed(s, zoom, own || sourceCount == 0 ? null : project(playerIndex, zoom, texd.col2, texd.col3),
                 worldTex, f, playerIndex, rect, smoke, ref, breath, moodle,
-                now - Windscreen.askedNanos < 1_000_000_000L ? Windscreen.sample(playerIndex) : null, dust, glare, lightTrails,
+                // The 3D camera mod has its own rain on the glass; two layers of it look wrong
+                !own && now - Windscreen.askedNanos < 1_000_000_000L ? Windscreen.sample(playerIndex) : null, dust, glare, lightTrails,
                 fireflies, flies, eyes, basis, com.pzoptimizer.pzoe.water.UnderwaterView.sample(playerIndex, now),
-                IsoPlayer.numPlayers == 1, fireGlow, impacts));
+                IsoPlayer.numPlayers == 1, fireGlow, impacts, own, world));
         } catch (Throwable t) {
             // Worst case no haze this frame
         }
@@ -393,6 +424,21 @@ public final class ScreenPass {
             (cam.XToScreenExact(x, y, z + 1f, 0) - x0) / sx, (cam.YToScreenExact(x, y, z + 1f, 0) - y0) / sy, tile, 0f};
     }
 
+    // The 3D camera mod's 3D view: this frame's heat sources in world squares (x, y, level, size, the shader's seed/strength)
+    private static float[] hazeWorld() {
+        float[] out = new float[sourceCount * VpScreen.STRIDE];
+        for (int i = 0; i < sourceCount; i++) {
+            int o = i * 6, d = i * VpScreen.STRIDE;
+            out[d] = best[o];
+            out[d + 1] = best[o + 1];
+            out[d + 2] = best[o + 2];
+            out[d + 3] = best[o + 3];
+            out[d + 4] = SmokePlumes.seed((int) Math.floor(best[o]), (int) Math.floor(best[o + 1]), (int) best[o + 2])
+                + 0.5f * best[o + 4];
+        }
+        return out;
+    }
+
     // Per point: u, v in the world image, tile width in screen pixels, strength. The world quad maps texture row
     // (screenTop + screenHeight) to the top of the viewport (Texture.rendershader2), so v runs upward.
     private static float[] project(int playerIndex, float zoom, int texW, int texH) {
@@ -494,14 +540,27 @@ public final class ScreenPass {
                 if (loc[38] >= 0) GL20.glUniform1i(loc[38], SceneDepth.UNIT);
                 if (loc[50] >= 0) GL20.glUniform1i(loc[50], SceneDepth.UNIT);
             }
-            if (loc[49] >= 0) {
+            placeForViewpoint(texd);
+            if (loc[49] >= 0 && ownView(texd)) {
+                // The 3D camera mod's 3D view: its depth as view distance (ViewpointDepth), same units as the iso depth
+                ViewpointDepth.askedNanos = nowNs;
+                int tex = ViewpointDepth.texture(com.pzoptimizer.pzoe.vp.VpFrame.cam());
+                if (tex != 0) {
+                    int prevActive = GlGet.integer(GL13.GL_ACTIVE_TEXTURE);
+                    GL13.glActiveTexture(GL13.GL_TEXTURE0 + SceneDepth.UNIT);
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
+                    GL13.glActiveTexture(prevActive);
+                }
+                GL20.glUniform4f(loc[49], tex != 0 ? 1f : 0f, 1f, 0f, 0f);
+            } else if (loc[49] >= 0) {
                 SceneDepth.askedNanos = nowNs;
                 float[] v = texd.vars;
                 int seq = v != null && v.length > SEQ_VAR ? (int) v[SEQ_VAR] : -1;
                 Filed fl = seq >= 0 ? filed.get(seq & 7) : null;
                 boolean live = false;
                 float scale = com.pzoptimizer.WorldRenderScale.getRenderThreadScale();
-                if (fl != null && fl.seq == seq && fl.player == 0 && fl.singlePlayerView && zombie.core.PerformanceSettings.fboRenderChunk) {
+                // The offscreen buffer's depth is the isometric world's, not the 3D camera mod's 3D scene
+                if (fl != null && fl.seq == seq && fl.player == 0 && fl.singlePlayerView && !fl.ownView && zombie.core.PerformanceSettings.fboRenderChunk) {
                     var scene = Core.getInstance().getOffscreenBuffer(0);
                     if (scene != null && scene.getTexture() != null && scene.getTexture().getWidthHW() == texd.col2
                         && scene.getTexture().getHeightHW() == texd.col3) {
@@ -632,13 +691,15 @@ public final class ScreenPass {
                 float[] lb = GoreFx.lensUniform();
                 GL20.glUniform4f(loc[12], lb[0], lb[1], lb[2], lb[3]);
             }
+            // Bolt and storm side are isometric screen directions, which would stay fixed on screen as a 3D camera turns
+            boolean flat = ownView(texd);
             if (loc[8] >= 0) {
-                float[] b = com.pzoptimizer.pzoe.weather.WeatherStorm.bolt();
+                float[] b = flat ? NO_DIRECTION : com.pzoptimizer.pzoe.weather.WeatherStorm.bolt();
                 GL20.glUniform4f(loc[8], b[0], b[1], b[2], b[3]);
             }
             // A storm off to one side (PZOE weather): screen direction and strength
             if (loc[7] >= 0) {
-                float[] st = com.pzoptimizer.pzoe.weather.WeatherRegional.storm();
+                float[] st = flat ? NO_DIRECTION : com.pzoptimizer.pzoe.weather.WeatherRegional.storm();
                 GL20.glUniform4f(loc[7], st[0], st[1], st[2], 0f);
             }
             if (TemporalPass.on || TemporalPass.historyAsked()) {
@@ -690,6 +751,10 @@ public final class ScreenPass {
                 }
                 if (sm != null) uploadSmokeDepth(loc, sm, texd.col2, texd.col3, depthScale, fl.frame);
                 else if (loc[41] >= 0) GL20.glUniform1f(loc[41], 0f);
+                if (sm != null && fl.ownView) {
+                    ViewpointDepth.askedNanos = nowNs;
+                    VpScreen.smokeDepth(loc, sm, com.pzoptimizer.pzoe.vp.VpFrame.cam());
+                }
                 GL20.glUniform4f(loc[11], n, published, SmokePlumes.windScreen, SmokePlumes.night);
             }
             if (loc[3] >= 0 || loc[4] >= 0) {
@@ -720,6 +785,33 @@ public final class ScreenPass {
         } catch (Throwable t) {
             // No haze this draw
         }
+    }
+
+    private static final float[] NO_DIRECTION = new float[4];
+
+    // The 3D camera mod's 3D view: the main thread filed world positions; place them with the camera of the frame just drawn
+    // and file the placed copy in the same slot, so every upload below reads it like an iso projection
+    private static void placeForViewpoint(TextureDraw texd) {
+        float[] v = texd.vars;
+        if (v == null || v.length <= SEQ_VAR) return;
+        int slot = ((int) v[SEQ_VAR]) & 7;
+        Filed fl = filed.get(slot);
+        if (fl == null || fl.seq != (int) v[SEQ_VAR] || !fl.ownView || fl.world == null) return;
+        VpScreen.Placed p = VpScreen.place(fl.world, texd.col2, texd.col3);
+        Filed placed = p == null
+            ? new Filed(fl.seq, fl.zoom, null, fl.worldTex, fl.frame, fl.player, fl.rect, null, null, null, fl.moodle,
+                fl.glass, null, null, null, null, null, null, null, fl.submerged, fl.singlePlayerView, null, null, true, null)
+            : new Filed(fl.seq, fl.zoom, p.haze(), fl.worldTex, fl.frame, fl.player, fl.rect, p.smoke(), null, p.breath(),
+                fl.moodle, fl.glass, p.dust(), p.glare(), p.trails(), p.fireflies(), p.flies(), p.eyes(), p.basis(),
+                fl.submerged, fl.singlePlayerView, p.fireGlow(), p.impacts(), true, null);
+        filed.compareAndSet(slot, fl, placed);
+    }
+
+    private static boolean ownView(TextureDraw texd) {
+        float[] v = texd.vars;
+        if (v == null || v.length <= SEQ_VAR) return false;
+        Filed fl = filed.get(((int) v[SEQ_VAR]) & 7);
+        return fl != null && fl.seq == (int) v[SEQ_VAR] && fl.ownView;
     }
 
     // Fireflies, flies over corpses and eye shine: lists filed by the main thread for this frame

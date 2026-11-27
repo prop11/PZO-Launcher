@@ -92,6 +92,53 @@ final class Breath {
     }
 
     /** This frame's sources for one player's camera, as the shader wants them, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, kind, seed, period, strength) in world squares per source, or null. */
+    static float[] world() {
+        if (count == 0) return null;
+        float[] out = new float[count * VpScreen.STRIDE];
+        int n = 0;
+        for (int i = 0; i < count; i++) {
+            IsoMovingObject o = picked[i];
+            if (o == null) continue;
+            float x, y, z, kind, period, strength;
+            if (o instanceof BaseVehicle v) {
+                if (!v.isEngineRunning()) continue;
+                zombie.scripting.objects.VehicleScript script = v.getScript();
+                if (script == null) continue;
+                org.joml.Vector3f ext = script.getExtents(), com = script.getCenterOfMassOffset();
+                v.getWorldPos(ext.x * 0.25f, 0f, com.z - ext.z * 0.5f - 0.15f, exhaust);
+                x = exhaust.x;
+                y = exhaust.y;
+                z = v.getZ() + 0.08f;
+                kind = 1f;
+                period = 1f;
+                strength = Math.max(0.25f, 1f - Math.abs(v.getCurrentSpeedKmHour()) / 50f);
+            } else {
+                IsoGameCharacter c = (IsoGameCharacter) o;
+                if (c.isDead()) continue;
+                zombie.iso.Vector2 f = c.getForwardDirection();
+                boolean animal = c instanceof zombie.characters.animals.IsoAnimal;
+                float ahead = animal ? 0.45f : 0.22f;
+                x = c.getX() + (f != null ? f.x * ahead : 0f);
+                y = c.getY() + (f != null ? f.y * ahead : 0f);
+                z = c.getZ() + (animal ? 0.28f : 0.6f);
+                kind = 0f;
+                boolean hard = c instanceof IsoPlayer pl && (pl.isRunning() || pl.isSprinting());
+                period = hard ? 1.5f : 3.4f;
+                strength = hard ? 1f : 0.8f;
+            }
+            int d = n++ * VpScreen.STRIDE;
+            out[d] = x;
+            out[d + 1] = y;
+            out[d + 2] = z;
+            out[d + 3] = kind;
+            out[d + 4] = seed[i];
+            out[d + 5] = period;
+            out[d + 6] = strength * amount * (kind > 0.5f ? Math.min(1f, cold * 1.4f) : cold);
+        }
+        return n == 0 ? null : java.util.Arrays.copyOf(out, n * VpScreen.STRIDE);
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         if (count == 0) return null;
         PlayerCamera cam = IsoCamera.cameras[playerIndex];

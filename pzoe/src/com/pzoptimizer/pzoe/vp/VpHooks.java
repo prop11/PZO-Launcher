@@ -1,0 +1,60 @@
+package com.pzoptimizer.pzoe.vp;
+
+import com.pzoptimizer.AsmSupport;
+import com.pzoptimizer.shaded.asm.Opcodes;
+import com.pzoptimizer.shaded.asm.tree.AbstractInsnNode;
+import com.pzoptimizer.shaded.asm.tree.ClassNode;
+import com.pzoptimizer.shaded.asm.tree.FieldInsnNode;
+import com.pzoptimizer.shaded.asm.tree.InsnList;
+import com.pzoptimizer.shaded.asm.tree.InsnNode;
+import com.pzoptimizer.shaded.asm.tree.IntInsnNode;
+import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
+import com.pzoptimizer.shaded.asm.tree.MethodNode;
+import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
+
+/**
+ * Calls from the 3D camera mod's renderer into VpFrame. These classes only load when the 3D camera mod does, so nothing here exists
+ * in a game without it.
+ */
+public final class VpHooks {
+    public static final String DRAWS = "viewpoint/render/AddonDraws", RENDERER = "viewpoint/render/WorldRenderer";
+    private static final String FRAME = "Lviewpoint/render/FrameContext;";
+    private static final String OWNER = "com/pzoptimizer/pzoe/vp/VpFrame";
+
+    private VpHooks() {}
+
+    /** Its draw points: a call at the head of each, before it looks for addons to run. */
+    public static boolean patchDraws(ClassNode node) {
+        String[] names = {"afterOpaque", "afterTranslucent", "afterWeather", "beforePost", "last"};
+        int done = 0;
+        for (int i = 0; i < names.length; i++) {
+            MethodNode m = AsmSupport.findMethod(node, names[i], "(" + FRAME + ")V");
+            if (m == null) continue;
+            InsnList call = new InsnList();
+            call.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            call.add(i <= 5 ? new InsnNode(Opcodes.ICONST_0 + i) : new IntInsnNode(Opcodes.BIPUSH, i));
+            call.add(new MethodInsnNode(Opcodes.INVOKESTATIC, OWNER, "at", "(Ljava/lang/Object;I)V", false));
+            m.instructions.insert(call);
+            done++;
+        }
+        // All five or none: the camera is taken at the last one
+        return done == names.length;
+    }
+
+    /** Right after its snow is drawn into the g-buffer, before anything reads the g-buffer to light it. */
+    public static boolean patchRenderer(ClassNode node) {
+        MethodNode m = AsmSupport.findMethod(node, "drawWorld", "()V");
+        if (m == null) return false;
+        for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn instanceof MethodInsnNode call && call.owner.equals("viewpoint/render/SnowPass")
+                && call.name.equals("draw") && call.desc.equals("(" + FRAME + ")V")) {
+                InsnList hook = new InsnList();
+                hook.add(new FieldInsnNode(Opcodes.GETSTATIC, RENDERER, "frame", FRAME));
+                hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, OWNER, "gbuffer", "(Ljava/lang/Object;)V", false));
+                m.instructions.insert(call, hook);
+                return true;
+            }
+        }
+        return false;
+    }
+}

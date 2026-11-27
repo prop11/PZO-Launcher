@@ -171,6 +171,32 @@ public final class BulletImpacts {
     }
 
     /** This frame's bursts for one player's camera, 4 floats each, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, kind + age) per live impact, newest first, or null. */
+    static float[] worldFx() {
+        if (!fxWanted || size == 0) return null;
+        long now = System.nanoTime();
+        float[] out = null;
+        int n = 0;
+        synchronized (store) {
+            for (int k = 0; k < size && n < FX_MAX; k++) {
+                int i = Math.floorMod(head - 1 - k, STORE), o = i * F;
+                int kind = (int) store[o + 3];
+                float age = (now - storeNanos[i]) / 1e9f / LIFE[kind];
+                if (age >= 1f || age < 0f) {
+                    if ((now - storeNanos[i]) / 1e9f > 1.5f) break;
+                    continue;
+                }
+                if (out == null) out = new float[FX_MAX * VpScreen.STRIDE];
+                int d = n++ * VpScreen.STRIDE;
+                out[d] = store[o];
+                out[d + 1] = store[o + 1];
+                out[d + 2] = store[o + 2];
+                out[d + 3] = kind + Math.min(0.999f, age);
+            }
+        }
+        return n == 0 ? null : java.util.Arrays.copyOf(out, n * VpScreen.STRIDE);
+    }
+
     static float[] projectFx(int playerIndex, float zoom, int texW, int texH) {
         if (!fxWanted || size == 0) return null;
         PlayerCamera cam = IsoCamera.cameras[playerIndex];
