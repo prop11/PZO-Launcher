@@ -127,6 +127,13 @@ public final class ScreenPass {
             int f = IsoCamera.frameState.frameCount;
             // The 3D camera mod's 3D view: only the full-screen effects; everything placed with the isometric camera stays off
             boolean own = ViewpointView.own();
+            // The 3D view skips the iso cell render, where PixelLight's frame normally runs (snow depth, blood map,
+            // corpse list, flicker...); it runs from here instead. It only does its work once a frame.
+            if (own) {
+                PixelLight.frame(playerIndex);
+                // Same for the trail map and splashes (IsoPuddles.clearThreadData, also on the skipped path)
+                PuddleSplash.frame(zombie.iso.IsoPuddles.getInstance());
+            }
             if (f != lastFrame) {
                 lastFrame = f;
                 double dt = lastNanos == 0 ? 0 : Math.min(0.1, (now - lastNanos) / 1e9);

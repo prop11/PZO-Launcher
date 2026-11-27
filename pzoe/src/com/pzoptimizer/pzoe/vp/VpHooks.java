@@ -41,6 +41,34 @@ public final class VpHooks {
         return done == names.length;
     }
 
+    public static final String SNOW = "viewpoint/render/SnowPass", BLOOD = "viewpoint/render/BloodPass";
+
+    /** Its snow (the layer in the g-buffer and the cover pass) skips itself while PZOE's ground snow stands in. */
+    public static boolean patchSnow(ClassNode node) {
+        boolean a = guard(AsmSupport.findMethod(node, "layer", "(" + FRAME + ")V"), VpFrame.SNOW);
+        boolean b = guard(AsmSupport.findMethod(node, "draw", "(" + FRAME + ")V"), VpFrame.SNOW);
+        return a && b;
+    }
+
+    /** Its blood decals in the g-buffer skip themselves while PZOE's ground blood stands in. */
+    public static boolean patchBlood(ClassNode node) {
+        return guard(AsmSupport.findMethod(node, "draw", "(" + FRAME + ")V"), VpFrame.BLOOD);
+    }
+
+    // if (VpFrame.skip(feature)) return; at the head of a void method
+    private static boolean guard(MethodNode m, int feature) {
+        if (m == null) return false;
+        com.pzoptimizer.shaded.asm.tree.LabelNode go = new com.pzoptimizer.shaded.asm.tree.LabelNode();
+        InsnList g = new InsnList();
+        g.add(new InsnNode(Opcodes.ICONST_0 + feature));
+        g.add(new MethodInsnNode(Opcodes.INVOKESTATIC, OWNER, "skip", "(I)Z", false));
+        g.add(new com.pzoptimizer.shaded.asm.tree.JumpInsnNode(Opcodes.IFEQ, go));
+        g.add(new InsnNode(Opcodes.RETURN));
+        g.add(go);
+        m.instructions.insert(g);
+        return true;
+    }
+
     /** Right after its snow is drawn into the g-buffer, before anything reads the g-buffer to light it. */
     public static boolean patchRenderer(ClassNode node) {
         MethodNode m = AsmSupport.findMethod(node, "drawWorld", "()V");

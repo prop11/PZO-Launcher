@@ -206,6 +206,11 @@ final class CorpseFlies {
         GL20.glUniform4f(locInfo, n, 0f, 0f, n > 0 ? 1f : 0f);
     }
 
+    /** The stains as the chunk shader gets them (8 floats a corpse), for the 3D view's ground pass. */
+    static float[] stains() {
+        return published;
+    }
+
     /** A new or rebuilt chunk program: send the stains again. */
     static void invalidate() {
         uploaded = null;

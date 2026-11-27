@@ -23,6 +23,8 @@ public final class VpFrame {
     public static final int AFTER_OPAQUE = 0, AFTER_TRANSLUCENT = 1, AFTER_WEATHER = 2, BEFORE_POST = 3, FINAL = 4,
         GBUFFER = 5;
     public static final float LEVEL = 2.4494896f;
+    // The mod's own passes PZOE stands in for while the matching card is on: bits for replace() / skip()
+    public static final int SNOW = 0, BLOOD = 1;
     // The 3D camera mod's near and far planes (FrameFill sets the projection with these)
     public static final float NEAR = 0.05f, FAR = 400f;
 
@@ -44,7 +46,7 @@ public final class VpFrame {
         public double camX, camY, camZ;
         public float eyeX, eyeY, eyeZ;
         public final int[] viewport = new int[4];
-        public int outputFbo, depthTex, width, height;
+        public int outputFbo, depthTex, albedoTex, normalTex, lightTex, width, height;
         public long frame;
         Object relief;
         private final Vector4f clip = new Vector4f();
@@ -79,10 +81,22 @@ public final class VpFrame {
 
     // FrameContext / SceneData / Targets members, looked up on the first frame
     private static Field fView, fScene, fWidth, fHeight, fEyeX, fEyeY, fEyeZ, fViewport, fOutput;
-    private static Field fProjection, fOriginX, fOriginY, fOriginZ, fRelief, fTargets, fDepth;
+    private static Field fProjection, fOriginX, fOriginY, fOriginZ, fRelief, fTargets, fDepth, fAlbedo, fNormal, fLight;
     private static MethodHandle hLift;
 
     private VpFrame() {}
+
+    private static volatile int replaced;
+
+    /** Which of the mod's passes stand down from the next frame on (bits of SNOW, BLOOD); 0 hands them all back. */
+    public static void replace(int bits) {
+        replaced = bits;
+    }
+
+    /** Asked at the head of the mod's own pass (patched in by VpHooks): true = PZOE draws this, skip it. */
+    public static boolean skip(int feature) {
+        return !failed && (replaced & (1 << feature)) != 0;
+    }
 
     /** The last drawn frame's camera, or null before the first or after an error. */
     public static Cam cam() {
@@ -93,19 +107,22 @@ public final class VpFrame {
     public static void at(Object ctx, int point) {
         if (failed || ctx == null) return;
         try {
-            if (point == FINAL) capture(ctx);
+            if (point == FINAL || point == GBUFFER) capture(ctx);
             if (passes.isEmpty() || !live) return;
             for (Pass p : passes) {
                 try {
                     p.draw(cam, point);
                 } catch (Throwable t) {
                     passes.remove(p);
+                    // Whatever it stood in for goes back to the mod
+                    replaced = 0;
                     PZOLogger.warn("[PZOE] Viewpoint pass " + p.getClass().getSimpleName() + " stopped: " + t);
                 }
             }
         } catch (Throwable t) {
             failed = true;
             live = false;
+            replaced = 0;
             PZOLogger.warn("[PZOE] Viewpoint frame access stopped: " + t);
         }
     }
@@ -138,6 +155,9 @@ public final class VpFrame {
         cam.height = fHeight.getInt(ctx);
         Object targets = fTargets.get(null);
         cam.depthTex = targets == null ? 0 : fDepth.getInt(targets);
+        cam.albedoTex = targets == null ? 0 : fAlbedo.getInt(targets);
+        cam.normalTex = targets == null ? 0 : fNormal.getInt(targets);
+        cam.lightTex = targets == null ? 0 : fLight.getInt(targets);
         cam.frame = ++frames;
         live = true;
     }
@@ -171,6 +191,9 @@ public final class VpFrame {
         Class<?> w = Class.forName("viewpoint.render.WorldRenderer", false, loader);
         fTargets = field(w, "targets");
         fDepth = field(fTargets.getType(), "depth");
+        fAlbedo = field(fTargets.getType(), "albedo");
+        fNormal = field(fTargets.getType(), "normal");
+        fLight = field(fTargets.getType(), "engineLight");
         PZOLogger.info("[PZOE] Viewpoint frame access ready");
     }
 

@@ -29,6 +29,7 @@ final class VpScreen {
     /** When the 3D camera mod's renderer is patched: the passes the screen effects need in its frame. */
     static void install() {
         VpFrame.add(DEPTH);
+        VpFrame.add(VpGround.INSTANCE);
     }
 
     private static final float[] p = new float[4], q = new float[4];

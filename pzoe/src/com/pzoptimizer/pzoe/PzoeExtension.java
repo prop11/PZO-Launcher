@@ -227,6 +227,10 @@ public final class PzoeExtension implements Extension {
                 if (draws != null) VpScreen.install();
                 yield draws;
             }
+            case com.pzoptimizer.pzoe.vp.VpHooks.SNOW -> logged(AsmSupport.transform(cur, loader, "Viewpoint snow stand-down",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchSnow), "Viewpoint SnowPass: stands down while PZOE ground snow draws");
+            case com.pzoptimizer.pzoe.vp.VpHooks.BLOOD -> logged(AsmSupport.transform(cur, loader, "Viewpoint blood stand-down",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchBlood), "Viewpoint BloodPass: stands down while PZOE ground blood draws");
             case com.pzoptimizer.pzoe.vp.VpHooks.RENDERER -> logged(AsmSupport.transform(cur, loader, "Viewpoint g-buffer point",
                 com.pzoptimizer.pzoe.vp.VpHooks::patchRenderer), "Viewpoint WorldRenderer.drawWorld: PZOE g-buffer point");
             default -> null;
