@@ -14,11 +14,11 @@ import org.lwjgl.opengl.GL30;
 /**
  * PZOE's ground effects in the 3D camera mod's view, written into its g-buffer after it's filled and before it's lit,
  * so its own lighting shades them: Better Ground Snow (with footprints and tyre ruts), Rain-Soaked Ground (with wet
- * tracks), Morning Frost, Ground Blood, Horde Trails and the rot stains of Flies and Rot.
+ * tracks), Better Puddles, Morning Frost, Ground Blood, Horde Trails and the rot stains of Flies and Rot.
  *
  * Each pixel's world square comes back from depth; the same world maps the chunk shader reads (trail map, blood map,
  * wear map, the corpse list) are read there. The mod's own snow and blood passes stand down while the matching card
- * is on (VpFrame.SNOW, VpFrame.BLOOD), so there's one of each.
+ * is on (VpFrame.SNOW, BLOOD, PUDDLES), so there's one of each.
  *
  * Render thread, at the g-buffer point. Card states are read from the committed defines once a second.
  */
@@ -41,6 +41,10 @@ final class VpGround implements VpFrame.Pass {
         uniform vec4 uFrost;        // frost, melt, strength, 1 = live
         uniform vec4 uRot[64];
         uniform vec4 uRotInfo;      // count, 0, 0, 1 = live
+        uniform sampler2D uPuddleHM;
+        uniform vec4 uPuddle;       // size, muddy, 0, 1 = on
+        uniform vec4 uPuddleBasis;  // the game's puddle map pixels per world x (xy) and per world y (zw)
+        uniform vec4 uPuddleLook;   // ripples, 0, rain 0..1, clock
         in vec2 uv;
         layout(location = 0) out vec4 oAlbedo;
         layout(location = 1) out vec4 oNormal;
@@ -80,6 +84,25 @@ final class VpGround implements VpFrame.Pass {
             vec2 i = floor(p), f = fract(p);
             f = f * f * (3.0 - 2.0 * f);
             return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+
+        // Rain rings on standing water: each cell of a quarter square drops now and then at its own pace, the ring
+        // spreads and fades over its life
+        float rings(vec2 w, float rain, float t) {
+            float sum = 0.0;
+            for (int layer = 0; layer < 2; layer++) {
+                vec2 g = w * (4.0 + 1.5 * float(layer)) + vec2(0.43, 0.71) * float(layer);
+                vec2 cell = floor(g), f = g - cell;
+                float k = hash(cell + float(layer) * 17.0);
+                float tt = t * (0.9 + 0.6 * k) + k * 7.0;
+                float life = fract(tt);
+                float drop = hash(cell * 1.7 + floor(tt));
+                if (drop >= rain) continue;
+                vec2 centre = 0.3 + 0.4 * vec2(hash(cell + floor(tt) * 3.1), hash(cell * 2.3 + floor(tt)));
+                float r = life * 0.3;
+                sum += smoothstep(0.045, 0.0, abs(length(f - centre) - r)) * (1.0 - life);
+            }
+            return min(sum, 1.0);
         }
 
         // Ground Blood on this pixel (floor of levels 0-3, or a north / west wall face), as the chunk shader draws it
@@ -192,6 +215,34 @@ final class VpGround implements VpFrame.Pass {
                 rough = mix(rough, 0.12, wet * 0.85);
             }
 
+            if (uPuddle.w > 0.5 && up > 0.0) {
+                // Where the game puts its puddles: its puddle height map, read at the world point, same thresholds
+                vec2 P = w.x * uPuddleBasis.xy + w.y * uPuddleBasis.zw;
+                float lv = texture(uPuddleHM, P * 0.0004).b;
+                float x = (min(pow(lv, 0.3), 1.0) + lv) * uPuddle.x;
+                float level2 = smoothstep(0.85, 0.95, n.y) * open;
+                float damp = smoothstep(0.24, 0.25, x) * level2;
+                float water = smoothstep(0.25, 0.34, x) * level2;
+                c *= 1.0 - 0.22 * damp;
+                rough = mix(rough, 0.3, damp);
+                if (water > 0.0) {
+                    vec3 dark = mix(vec3(0.10, 0.10, 0.20), vec3(0.30, 0.21, 0.18), uPuddle.y);
+                    c = mix(c, c * 0.35 + dark * 0.12, water * (1.0 - 0.4 * uPuddle.y));
+                    rough = mix(rough, 0.02 + 0.2 * uPuddle.y, water);
+                    if (uPuddleLook.z > 0.01 && uPuddleLook.x > 0.0) {
+                        float e = 0.02, t = uPuddleLook.w;
+                        float r0 = rings(w, uPuddleLook.z, t);
+                        float rx = rings(w + vec2(e, 0.0), uPuddleLook.z, t) - r0;
+                        float ry = rings(w + vec2(0.0, e), uPuddleLook.z, t) - r0;
+                        // Scene x and z run against world x and y
+                        vec3 bent = normalize(vec3(rx, 0.0, ry) * (0.6 * uPuddleLook.x / e) + vec3(0.0, 1.0, 0.0));
+                        n = normalize(mix(n, bent, water));
+                    } else {
+                        n = normalize(mix(n, vec3(0.0, 1.0, 0.0), water));
+                    }
+                }
+            }
+
             if (uFrost.w > 0.5 && up > 0.0) {
                 float f = uFrost.x * (1.0 - uFrost.y) * uFrost.z * open * up;
                 float grain = 0.75 + 0.25 * noise(w * 41.0);
@@ -223,7 +274,10 @@ final class VpGround implements VpFrame.Pass {
     private static int[] loc;
     private static boolean failed;
     private static long checkedNs;
-    private static boolean snowOn, goreOn, wetOn, trailsOn, wearOn, frostOn, rotOn;
+    private static boolean snowOn, goreOn, wetOn, trailsOn, wearOn, frostOn, rotOn, puddlesOn;
+    private static float rippleAmount = 1f;
+    private static int puddleHm;
+    private static float[] puddleBasis;
     private static int goreQ = 2, gorePalette;
     private static float wetStrength = 1f;
     private static final Matrix4f inv = new Matrix4f();
@@ -260,6 +314,8 @@ final class VpGround implements VpFrame.Pass {
         wearOn = live && on("PZOE_HORDE_TRAILS");
         frostOn = live && on("PZOE_FROST");
         rotOn = live && on("PZOE_ROT");
+        puddlesOn = live && on("PZOE_FINISH_PUDDLES");
+        rippleAmount = num("PZOE_PUDDLE_RIPPLE", 1f);
         goreQ = (int) num("PZOE_GORE_Q", 2f);
         gorePalette = (int) num("PZOE_GORE_PALETTE", 0f);
         wetStrength = num("PZOE_WET", 1f);
@@ -283,13 +339,15 @@ final class VpGround implements VpFrame.Pass {
             return;
         }
         readCards(System.nanoTime());
-        if (!(snowOn || goreOn || wetOn || trailsOn || wearOn || frostOn || rotOn) || cam.albedoTex == 0 || cam.normalTex == 0) {
+        if (!(snowOn || goreOn || wetOn || trailsOn || wearOn || frostOn || rotOn || puddlesOn) || cam.albedoTex == 0 || cam.normalTex == 0) {
             VpFrame.replace(0);
             return;
         }
         try {
             render(cam);
-            VpFrame.replace((snowOn ? 1 << VpFrame.SNOW : 0) | (goreOn ? 1 << VpFrame.BLOOD : 0));
+            // The mod's puddle pass also darkens wet ground, so it goes with either card
+            VpFrame.replace((snowOn ? 1 << VpFrame.SNOW : 0) | (goreOn ? 1 << VpFrame.BLOOD : 0)
+                | (puddlesOn || wetOn ? 1 << VpFrame.PUDDLES : 0));
         } catch (Throwable t) {
             failed = true;
             VpFrame.replace(0);
@@ -361,11 +419,19 @@ final class VpGround implements VpFrame.Pass {
             GL20.glUniform4fv(loc[16], rotBuf);
         }
         GL20.glUniform4f(loc[17], rn, 0f, 0f, rn > 0 ? 1f : 0f);
+        int hm = puddlesOn ? puddleTexture() : 0;
+        bind(6, loc[18], hm);
+        zombie.iso.IsoPuddles puddles = zombie.iso.IsoPuddles.getInstance();
+        GL20.glUniform4f(loc[19], puddles.getPuddlesSizeFinalValue(), puddles.getMuddyPuddlesFinalValue(), 0f,
+            hm != 0 ? 1f : 0f);
+        if (puddleBasis == null) puddleBasis = basis();
+        GL20.glUniform4f(loc[20], puddleBasis[0], puddleBasis[1], puddleBasis[2], puddleBasis[3]);
+        GL20.glUniform4f(loc[21], rippleAmount, 0f, Math.min(1f, puddles.getRainIntensity()), ScreenPass.effectClock());
 
         GL30.glBindVertexArray(vao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 
-        for (int i = 5; i >= 0; i--) {
+        for (int i = 6; i >= 0; i--) {
             GL13.glActiveTexture(GL13.GL_TEXTURE0 + i);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
         }
@@ -389,6 +455,28 @@ final class VpGround implements VpFrame.Pass {
         else GL11.glDisable(cap);
     }
 
+    // The game's puddle height map, wrapping
+    private static int puddleTexture() {
+        if (puddleHm == 0) {
+            zombie.core.textures.Texture t = zombie.core.textures.Texture.getSharedTexture("media/textures/puddles_hm.png");
+            if (t == null || !t.isReady() || t.getID() <= 0) return 0;
+            puddleHm = t.getID();
+            int prev = GlGet.integer(GL11.GL_TEXTURE_BINDING_2D);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, puddleHm);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_REPEAT);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_REPEAT);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
+        }
+        return puddleHm;
+    }
+
+    // The iso screen's pixels per world square along x and along y (the game samples its puddle map in those)
+    private static float[] basis() {
+        float x0 = zombie.iso.IsoUtils.XToScreen(0f, 0f, 0f, 0), y0 = zombie.iso.IsoUtils.YToScreen(0f, 0f, 0f, 0);
+        return new float[] {zombie.iso.IsoUtils.XToScreen(1f, 0f, 0f, 0) - x0, zombie.iso.IsoUtils.YToScreen(1f, 0f, 0f, 0) - y0,
+            zombie.iso.IsoUtils.XToScreen(0f, 1f, 0f, 0) - x0, zombie.iso.IsoUtils.YToScreen(0f, 1f, 0f, 0) - y0};
+    }
+
     private static void bind(int unit, int location, int texture) {
         GL13.glActiveTexture(GL13.GL_TEXTURE0 + unit);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
@@ -410,7 +498,8 @@ final class VpGround implements VpFrame.Pass {
         program = PzoeShaders.program(VS, FS, "PZOE 3D view ground");
         if (program == 0) throw new IllegalStateException("program did not build");
         String[] names = {"uDepth", "uAlbedo", "uNormal", "uLight", "uTrail", "uGore", "uWear", "uInvViewProj", "uCam",
-            "uSnow", "uWet", "uTrailInfo", "uGoreInfo", "uGoreLook", "uWearInfo", "uFrost", "uRot", "uRotInfo"};
+            "uSnow", "uWet", "uTrailInfo", "uGoreInfo", "uGoreLook", "uWearInfo", "uFrost", "uRot", "uRotInfo",
+            "uPuddleHM", "uPuddle", "uPuddleBasis", "uPuddleLook"};
         loc = new int[names.length];
         for (int i = 0; i < names.length; i++) loc[i] = GL20.glGetUniformLocation(program, names[i]);
         vao = GL30.glGenVertexArrays();

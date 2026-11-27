@@ -24,7 +24,7 @@ public final class VpFrame {
         GBUFFER = 5;
     public static final float LEVEL = 2.4494896f;
     // The mod's own passes PZOE stands in for while the matching card is on: bits for replace() / skip()
-    public static final int SNOW = 0, BLOOD = 1;
+    public static final int SNOW = 0, BLOOD = 1, PUDDLES = 2;
     // The 3D camera mod's near and far planes (FrameFill sets the projection with these)
     public static final float NEAR = 0.05f, FAR = 400f;
 

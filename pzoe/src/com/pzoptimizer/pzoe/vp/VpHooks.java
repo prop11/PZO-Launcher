@@ -55,6 +55,14 @@ public final class VpHooks {
         return guard(AsmSupport.findMethod(node, "draw", "(" + FRAME + ")V"), VpFrame.BLOOD);
     }
 
+    public static final String WEATHER = "viewpoint/render/WeatherPass";
+
+    /** Its puddles (which also darken wet ground) skip themselves while PZOE's puddles or wet ground stand in. */
+    public static boolean patchWeather(ClassNode node) {
+        return guard(AsmSupport.findMethod(node, "drawPuddles", "(" + FRAME + "Lviewpoint/render/SceneData;)V"),
+            VpFrame.PUDDLES);
+    }
+
     // if (VpFrame.skip(feature)) return; at the head of a void method
     private static boolean guard(MethodNode m, int feature) {
         if (m == null) return false;
