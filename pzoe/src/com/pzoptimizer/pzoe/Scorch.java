@@ -59,6 +59,7 @@ public final class Scorch {
         if (masks.size() > width * width * 6) {
             masks.keySet().removeIf(key -> cell.getChunk((int)(key >> 40), (int)(key << 24 >> 40)) == null);
         }
+        if (System.nanoTime() - viewAskedNanos < 1_000_000_000L && builtVersion != version) buildView();
         if (!rebakePending) return;
         long now = System.nanoTime();
         if (now - lastRebakeNs >= 2_000_000_000L) {
@@ -66,6 +67,41 @@ public final class Scorch {
             rebakePending = false;
             BakePass.rebakeSoon = true;
         }
+    }
+
+    // The 3D camera mod's view has no chunk bakes: there the ground pass reads a map of the marks instead
+    static volatile long viewAskedNanos;
+    private static volatile int version;
+    private static int builtVersion = -1;
+    static volatile byte[] viewMap;
+    static volatile int viewRing;
+
+    /** Levels 0-3 stacked in y, one texel a square at (x mod ring, y mod ring + level * ring), 1 soot .. 4 origin. */
+    private static void buildView() {
+        builtVersion = version;
+        int ring = Math.max(8, IsoChunkMap.chunkGridWidth * 8);
+        if (masks.isEmpty()) {
+            viewMap = null;
+            return;
+        }
+        byte[] map = new byte[ring * ring * 4];
+        for (var e : masks.entrySet()) {
+            long key = e.getKey();
+            int cwx = (int) (key >> 40), cwy = (int) (key << 24 >> 40), z = (int) (short) (key & 0xffffL);
+            if (z < 0 || z > 3) continue;
+            Marks m = e.getValue();
+            long bits = m.soot | m.heat | m.charred | m.origin;
+            while (bits != 0L) {
+                int i = Long.numberOfTrailingZeros(bits);
+                long bit = 1L << i;
+                bits &= bits - 1L;
+                int type = (m.origin & bit) != 0L ? 4 : (m.charred & bit) != 0L ? 3 : (m.heat & bit) != 0L ? 2 : 1;
+                int x = Math.floorMod(cwx * 8 + (i & 7), ring), y = Math.floorMod(cwy * 8 + (i >> 3), ring) + z * ring;
+                map[y * ring + x] = (byte) type;
+            }
+        }
+        viewRing = ring;
+        viewMap = map;
     }
 
     private static void scan(zombie.iso.IsoChunk chunk, int z) {
@@ -85,10 +121,12 @@ public final class Scorch {
             if (old != null) {
                 masks.remove(key);
                 rebakePending = true;
+                version++;
             }
         } else if (old == null || old.soot != soot || old.heat != heat || old.charred != charred || old.origin != origin) {
             masks.put(key, new Marks(soot, heat, charred, origin));
             rebakePending = true;
+            version++;
         }
     }
 

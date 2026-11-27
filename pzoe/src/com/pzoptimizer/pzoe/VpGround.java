@@ -14,7 +14,8 @@ import org.lwjgl.opengl.GL30;
 /**
  * PZOE's ground effects in the 3D camera mod's view, written into its g-buffer after it's filled and before it's lit,
  * so its own lighting shades them: Better Ground Snow (with footprints and tyre ruts), Rain-Soaked Ground (with wet
- * tracks), Better Puddles, Morning Frost, Ground Blood, Horde Trails and the rot stains of Flies and Rot.
+ * tracks), Better Puddles, Morning Frost, Ground Blood, Scorched Ground, Horde Trails and the rot stains of Flies
+ * and Rot.
  *
  * Each pixel's world square comes back from depth; the same world maps the chunk shader reads (trail map, blood map,
  * wear map, the corpse list) are read there. The mod's own snow and blood passes stand down while the matching card
@@ -45,6 +46,8 @@ final class VpGround implements VpFrame.Pass {
         uniform vec4 uPuddle;       // size, muddy, 0, 1 = on
         uniform vec4 uPuddleBasis;  // the game's puddle map pixels per world x (xy) and per world y (zw)
         uniform vec4 uPuddleLook;   // ripples, 0, rain 0..1, clock
+        uniform sampler2D uScorch;
+        uniform vec4 uScorchInfo;   // ring squares, amount, 0, 1 = live
         in vec2 uv;
         layout(location = 0) out vec4 oAlbedo;
         layout(location = 1) out vec4 oNormal;
@@ -103,6 +106,49 @@ final class VpGround implements VpFrame.Pass {
                 sum += smoothstep(0.045, 0.0, abs(length(f - centre) - r)) * (1.0 - life);
             }
             return min(sum, 1.0);
+        }
+
+        // Scorch mark of one square: 0 none, 1 soot, 2 heat, 3 charred, 4 where the fire started
+        float burnt(vec2 sq, float lvl) {
+            if (lvl < 0.0 || lvl > 3.5) return 0.0;
+            float R = uScorchInfo.x;
+            vec2 m = mod(sq, R);
+            return floor(texture(uScorch, vec2((m.x + 0.5) / R, (m.y + 0.5 + lvl * R) / (4.0 * R))).r * 255.0 + 0.5);
+        }
+
+        // Scorched Ground, as its bake pass draws it: soot round what burnt, heat browning, smoke up the walls
+        vec3 scorch(vec3 c, vec2 w, float level) {
+            vec2 own = floor(w + 0.03);
+            float lvl = floor(level + 0.03);
+            float s = 0.0, sootOnly = 0.0, heat = 0.0, ignition = 0.0;
+            for (int y = -2; y <= 2; y++) {
+                for (int x = -2; x <= 2; x++) {
+                    vec2 sq = own + vec2(float(x), float(y));
+                    float mark = burnt(sq, lvl);
+                    if (mark < 0.5) continue;
+                    float dist = length(w - sq - 0.5);
+                    if (mark > 2.5) {
+                        s = max(s, 1.0 - smoothstep(0.3, 2.4, dist));
+                        if (mark > 3.5) ignition = max(ignition, 1.0 - smoothstep(0.10, 0.78, dist));
+                    } else if (mark > 1.5) heat = max(heat, 1.0 - smoothstep(0.25, 0.91, dist));
+                    else sootOnly = max(sootOnly, 1.0 - smoothstep(0.20, 0.84, dist));
+                }
+            }
+            if (max(max(s, heat), sootOnly) <= 0.0) return c;
+            float h = level - lvl, k = uScorchInfo.y;
+            vec3 m;
+            if (h < 0.04) {
+                float n = noise(w * 1.4) * 0.6 + noise(w * 5.0 + 3.3) * 0.4;
+                float soot = clamp(max(s, 0.3 * sootOnly) * (0.45 + 0.8 * n) - 0.15, 0.0, 1.0) * k;
+                m = mix(vec3(1.0), vec3(0.42, 0.39, 0.37), clamp(soot * 0.85 + ignition * k * 0.33, 0.0, 1.0));
+                m *= mix(vec3(1.0), vec3(0.87, 0.73, 0.58), clamp(heat * (0.50 + 0.45 * n) * k, 0.0, 1.0));
+            } else {
+                float streak = 0.5 + 0.5 * noise(vec2((w.x + w.y) * 7.0, h * 1.5));
+                float stain = max(s * (1.0 - 0.5 * h), sootOnly * smoothstep(0.30, 0.85, h) * 0.8) * streak * k;
+                m = mix(vec3(1.0), vec3(0.45, 0.42, 0.4), clamp(stain, 0.0, 1.0) * 0.75);
+                m *= mix(vec3(1.0), vec3(0.90, 0.75, 0.58), clamp(heat * streak * (1.0 - smoothstep(0.45, 0.90, h)) * k, 0.0, 1.0));
+            }
+            return c * m;
         }
 
         // Ground Blood on this pixel (floor of levels 0-3, or a north / west wall face), as the chunk shader draws it
@@ -185,6 +231,7 @@ final class VpGround implements VpFrame.Pass {
             bool snowMat = abs(a.a - MATERIAL_SNOW) < 0.002;
             float material = a.a;
 
+            if (uScorchInfo.w > 0.5) c = scorch(c, w, level);
             if (uGoreInfo.w > 0.5) c = blood(c, w, level, n, rough);
 
             if (uWearInfo.w > 0.5 && up > 0.0) {
@@ -274,7 +321,10 @@ final class VpGround implements VpFrame.Pass {
     private static int[] loc;
     private static boolean failed;
     private static long checkedNs;
-    private static boolean snowOn, goreOn, wetOn, trailsOn, wearOn, frostOn, rotOn, puddlesOn;
+    private static boolean snowOn, goreOn, wetOn, trailsOn, wearOn, frostOn, rotOn, puddlesOn, scorchOn;
+    private static float scorchAmount = 1f;
+    private static int scorchTex, scorchRing;
+    private static byte[] scorchUploaded;
     private static float rippleAmount = 1f;
     private static int puddleHm;
     private static float[] puddleBasis;
@@ -315,6 +365,8 @@ final class VpGround implements VpFrame.Pass {
         frostOn = live && on("PZOE_FROST");
         rotOn = live && on("PZOE_ROT");
         puddlesOn = live && on("PZOE_FINISH_PUDDLES");
+        scorchOn = BakePass.anyUses("PZOBakeScorch");
+        scorchAmount = num("PZOE_SCORCH", 1f);
         rippleAmount = num("PZOE_PUDDLE_RIPPLE", 1f);
         goreQ = (int) num("PZOE_GORE_Q", 2f);
         gorePalette = (int) num("PZOE_GORE_PALETTE", 0f);
@@ -339,7 +391,7 @@ final class VpGround implements VpFrame.Pass {
             return;
         }
         readCards(System.nanoTime());
-        if (!(snowOn || goreOn || wetOn || trailsOn || wearOn || frostOn || rotOn || puddlesOn) || cam.albedoTex == 0 || cam.normalTex == 0) {
+        if (!(snowOn || goreOn || wetOn || trailsOn || wearOn || frostOn || rotOn || puddlesOn || scorchOn) || cam.albedoTex == 0 || cam.normalTex == 0) {
             VpFrame.replace(0);
             return;
         }
@@ -427,11 +479,14 @@ final class VpGround implements VpFrame.Pass {
         if (puddleBasis == null) puddleBasis = basis();
         GL20.glUniform4f(loc[20], puddleBasis[0], puddleBasis[1], puddleBasis[2], puddleBasis[3]);
         GL20.glUniform4f(loc[21], rippleAmount, 0f, Math.min(1f, puddles.getRainIntensity()), ScreenPass.effectClock());
+        int st = scorchOn ? scorchTexture() : 0;
+        bind(7, loc[22], st);
+        GL20.glUniform4f(loc[23], Math.max(1, scorchRing), scorchAmount, 0f, st != 0 ? 1f : 0f);
 
         GL30.glBindVertexArray(vao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 
-        for (int i = 6; i >= 0; i--) {
+        for (int i = 7; i >= 0; i--) {
             GL13.glActiveTexture(GL13.GL_TEXTURE0 + i);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0);
         }
@@ -453,6 +508,30 @@ final class VpGround implements VpFrame.Pass {
     private static void set(int cap, boolean on) {
         if (on) GL11.glEnable(cap);
         else GL11.glDisable(cap);
+    }
+
+    // Scorch's map of marks (built on the main thread while asked), uploaded when it changes; 0 with no marks
+    private static int scorchTexture() {
+        Scorch.viewAskedNanos = System.nanoTime();
+        byte[] map = Scorch.viewMap;
+        int ring = Scorch.viewRing;
+        if (map == null || ring <= 0 || map.length != ring * ring * 4) return 0;
+        if (map != scorchUploaded) {
+            int prev = GlGet.integer(GL11.GL_TEXTURE_BINDING_2D);
+            if (scorchTex == 0) scorchTex = GL11.glGenTextures();
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, scorchTex);
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1);
+            ByteBuffer data = ByteBuffer.allocateDirect(map.length);
+            data.put(map).flip();
+            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R8, ring, ring * 4, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, data);
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, prev);
+            scorchUploaded = map;
+            scorchRing = ring;
+        }
+        return scorchTex;
     }
 
     // The game's puddle height map, wrapping
@@ -499,7 +578,7 @@ final class VpGround implements VpFrame.Pass {
         if (program == 0) throw new IllegalStateException("program did not build");
         String[] names = {"uDepth", "uAlbedo", "uNormal", "uLight", "uTrail", "uGore", "uWear", "uInvViewProj", "uCam",
             "uSnow", "uWet", "uTrailInfo", "uGoreInfo", "uGoreLook", "uWearInfo", "uFrost", "uRot", "uRotInfo",
-            "uPuddleHM", "uPuddle", "uPuddleBasis", "uPuddleLook"};
+            "uPuddleHM", "uPuddle", "uPuddleBasis", "uPuddleLook", "uScorch", "uScorchInfo"};
         loc = new int[names.length];
         for (int i = 0; i < names.length; i++) loc[i] = GL20.glGetUniformLocation(program, names[i]);
         vao = GL30.glGenVertexArrays();
