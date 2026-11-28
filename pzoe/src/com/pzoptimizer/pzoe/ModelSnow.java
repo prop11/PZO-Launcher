@@ -185,6 +185,80 @@ public final class ModelSnow {
         tracked = state.size();
     }
 
+    /*
+     * The 3D camera mod's view draws models with its own shaders, so there the ground pass finds each model's pixels by
+     * a box and puts the look on them. Main thread, once a frame while that pass asked in the last second: up to
+     * VIEW_MAX objects near player 0, 16 floats each:
+     *   (x, y, level, kind 0 character / 1 zombie / 2 vehicle), (forward x, forward y, half length, half width),
+     *   (height in levels, snow, ice, wet), (grime, rust, caked snow, 0)
+     */
+    static final int VIEW_MAX = 24;
+    static volatile long viewAskedNanos;
+    static volatile float[] viewList = new float[0];
+    private static final org.joml.Vector3f viewFwd = new org.joml.Vector3f(), viewMid = new org.joml.Vector3f();
+
+    static void fileView() {
+        if (System.nanoTime() - viewAskedNanos > 1_000_000_000L || state.isEmpty()) {
+            if (viewList.length > 0) viewList = new float[0];
+            return;
+        }
+        IsoPlayer p0 = IsoPlayer.players[0];
+        if (p0 == null) return;
+        float[] out = new float[VIEW_MAX * 16];
+        int n = 0;
+        for (Map.Entry<Object, float[]> e : state.entrySet()) {
+            if (n == VIEW_MAX) break;
+            Object o = e.getKey();
+            float[] v = e.getValue();
+            int d = n * 16;
+            if (o instanceof BaseVehicle car) {
+                if (!(vehiclesWanted || wearWanted)) continue;
+                if (car.DistToSquared(p0) > 25f * 25f) continue;
+                zombie.scripting.objects.VehicleScript script = car.getScript();
+                if (script == null) continue;
+                org.joml.Vector3f ext = script.getExtents(), com = script.getCenterOfMassOffset();
+                car.getWorldPos(com.x, 0f, com.z, viewMid);
+                car.getForwardVector(viewFwd);
+                float fl = (float) Math.sqrt(viewFwd.x * viewFwd.x + viewFwd.z * viewFwd.z);
+                if (fl < 1e-4f) continue;
+                out[d] = viewMid.x;
+                out[d + 1] = viewMid.y;
+                out[d + 2] = car.getZ();
+                out[d + 3] = 2f;
+                out[d + 4] = viewFwd.x / fl;
+                out[d + 5] = viewFwd.z / fl;
+                out[d + 6] = ext.z * 0.5f;
+                out[d + 7] = ext.x * 0.5f;
+                out[d + 8] = ext.y / 2.4494896f + 0.1f;
+                out[d + 9] = vehiclesWanted ? v[0] : 0f;
+                out[d + 10] = vehiclesWanted ? v[1] : 0f;
+                out[d + 11] = wearWanted ? v[3] : 0f;
+                out[d + 12] = wearWanted ? v[4] : 0f;
+                out[d + 13] = wearWanted ? v[5] : 0f;
+                out[d + 14] = vehiclesWanted && v.length > 9 ? v[7] : 0f;
+            } else if (o instanceof IsoGameCharacter c) {
+                if (c.getVehicle() != null || c.DistToSquared(p0) > 25f * 25f) continue;
+                float snow = charsWanted ? v[0] : 0f, ice = charsWanted ? v[1] : 0f, wet = wetWanted ? v[3] : 0f;
+                if (snow < 0.01f && ice < 0.01f && wet < 0.01f) continue;
+                out[d] = c.getX();
+                out[d + 1] = c.getY();
+                out[d + 2] = c.getZ();
+                out[d + 3] = c instanceof IsoZombie ? 1f : 0f;
+                out[d + 4] = 1f;
+                out[d + 6] = 0.42f;
+                out[d + 7] = 0.42f;
+                out[d + 8] = c instanceof zombie.characters.animals.IsoAnimal ? 0.55f : 0.8f;
+                out[d + 9] = snow;
+                out[d + 10] = ice;
+                out[d + 11] = wet;
+            } else {
+                continue;
+            }
+            n++;
+        }
+        viewList = n == 0 ? new float[0] : java.util.Arrays.copyOf(out, n * 16);
+    }
+
     // Where this character's snow line sits, in its own model units. In a vehicle there is none.
     private static void clipLine(IsoGameCharacter c) {
         float h = c.getVehicle() != null ? 0f : com.pzoptimizer.pzoe.weather.WeatherSnow.surfaceFor(c);

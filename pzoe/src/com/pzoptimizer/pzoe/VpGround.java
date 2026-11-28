@@ -48,6 +48,8 @@ final class VpGround implements VpFrame.Pass {
         uniform vec4 uPuddleLook;   // ripples, 0, rain 0..1, clock
         uniform sampler2D uScorch;
         uniform vec4 uScorchInfo;   // ring squares, amount, 0, 1 = live
+        uniform vec4 uModel[96];    // ModelSnow.viewList, 4 vec4 an object
+        uniform vec4 uModelInfo;    // count, 0, 0, 1 = live
         in vec2 uv;
         layout(location = 0) out vec4 oAlbedo;
         layout(location = 1) out vec4 oNormal;
@@ -151,6 +153,43 @@ final class VpGround implements VpFrame.Pass {
             return c * m;
         }
 
+        // A model pixel: the look of the character or vehicle whose box it falls in (ModelSnow's amounts)
+        vec3 modelLook(vec3 c, vec2 w, float level, vec3 n) {
+            int count = int(uModelInfo.x + 0.5);
+            for (int i = 0; i < 24; i++) {
+                if (i >= count) break;
+                vec4 p = uModel[i * 4], f = uModel[i * 4 + 1], v = uModel[i * 4 + 2], x = uModel[i * 4 + 3];
+                float h = level - p.z;
+                if (h < -0.05 || h > v.x) continue;
+                vec2 dd = w - p.xy;
+                float along = dot(dd, f.xy), across = dot(dd, vec2(-f.y, f.x));
+                if (abs(along) > f.z + 0.12 || abs(across) > f.w + 0.12) continue;
+                float up = smoothstep(0.35, 0.8, n.y);
+                float nz = noise(w * 7.0 + h * 3.0);
+                if (p.w > 1.5) {
+                    // Vehicle: grime low on the body, rust in specks, wet darker, settled snow on top, caked on the sides
+                    float low = 1.0 - smoothstep(0.05, 0.35, h / max(v.x, 0.05));
+                    c = mix(c, c * vec3(0.62, 0.55, 0.47), clamp(x.x * (0.35 + 0.65 * low) * (0.6 + 0.4 * nz), 0.0, 0.8));
+                    float speck = smoothstep(0.72, 0.9, noise(w * 23.0 + h * 11.0));
+                    c = mix(c, vec3(0.36, 0.18, 0.08), clamp(x.y * speck, 0.0, 0.85));
+                    c *= 1.0 - 0.25 * clamp(v.w, 0.0, 1.0);
+                    float settled = clamp(v.y * up * (0.75 + 0.25 * nz), 0.0, 1.0);
+                    float caked = clamp(x.z * (1.0 - up) * low * (0.5 + 0.5 * nz), 0.0, 0.9);
+                    c = mix(c, vec3(0.90, 0.92, 0.95), max(settled, caked));
+                    // Frost on a cold car reads as a pale film over everything facing up and out
+                    c = mix(c, vec3(0.82, 0.86, 0.9), clamp(v.z * 0.35, 0.0, 0.35));
+                } else {
+                    if (length(dd) > f.z + 0.12) continue;
+                    c *= 1.0 - 0.28 * clamp(v.w, 0.0, 1.0);
+                    c = mix(c, vec3(0.92, 0.94, 0.97), clamp(v.y * up * (0.7 + 0.3 * nz), 0.0, 1.0));
+                    // Zombies ice over
+                    if (p.w > 0.5) c = mix(c, vec3(0.78, 0.84, 0.92), clamp(v.z * 0.4, 0.0, 0.4));
+                }
+                return c;
+            }
+            return c;
+        }
+
         // Ground Blood on this pixel (floor of levels 0-3, or a north / west wall face), as the chunk shader draws it
         vec3 blood(vec3 c, vec2 w, float level, vec3 n, inout float rough) {
             float lvl = floor(level + 0.03);
@@ -215,11 +254,18 @@ final class VpGround implements VpFrame.Pass {
             vec4 nraw = texture(uNormal, uv);
             if (d >= 1.0 || nraw.w < 0.5) discard;
             vec4 a = texture(uAlbedo, uv);
-            if (abs(a.a - MATERIAL_MODEL) < 0.002 || abs(a.a - MATERIAL_GLOW) < 0.002 || abs(a.a - MATERIAL_WATER) < 0.01) discard;
+            bool model = abs(a.a - MATERIAL_MODEL) < 0.002;
+            if ((model && uModelInfo.w < 0.5) || abs(a.a - MATERIAL_GLOW) < 0.002 || abs(a.a - MATERIAL_WATER) < 0.01) discard;
             vec4 s = uInvViewProj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
             s.xyz /= s.w;
             vec2 w = vec2(uCam.x - s.x, uCam.y - s.z);
             float level = uCam.z + s.y / LEVEL;
+            if (model) {
+                oAlbedo = vec4(modelLook(a.rgb, w, level, unpackNormal(nraw).xyz), MATERIAL_MODEL);
+                // The model's own normal and flags, untouched
+                oNormal = nraw;
+                return;
+            }
             vec4 nn = unpackNormal(nraw);
             vec3 n = nn.xyz;
             float outdoors = nn.w;
@@ -321,7 +367,7 @@ final class VpGround implements VpFrame.Pass {
     private static int[] loc;
     private static boolean failed;
     private static long checkedNs;
-    private static boolean snowOn, goreOn, wetOn, trailsOn, wearOn, frostOn, rotOn, puddlesOn, scorchOn;
+    private static boolean snowOn, goreOn, wetOn, trailsOn, wearOn, frostOn, rotOn, puddlesOn, scorchOn, modelsOn;
     private static float scorchAmount = 1f;
     private static int scorchTex, scorchRing;
     private static byte[] scorchUploaded;
@@ -332,6 +378,7 @@ final class VpGround implements VpFrame.Pass {
     private static float wetStrength = 1f;
     private static final Matrix4f inv = new Matrix4f();
     private static final FloatBuffer mat = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private static final FloatBuffer modelBuf = ByteBuffer.allocateDirect(96 * 4 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
     private static final FloatBuffer rotBuf = ByteBuffer.allocateDirect(64 * 4 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
     private VpGround() {}
@@ -366,6 +413,7 @@ final class VpGround implements VpFrame.Pass {
         rotOn = live && on("PZOE_ROT");
         puddlesOn = live && on("PZOE_FINISH_PUDDLES");
         scorchOn = BakePass.anyUses("PZOBakeScorch");
+        modelsOn = ModelSnow.charsWanted || ModelSnow.vehiclesWanted || ModelSnow.wetWanted || ModelSnow.wearWanted;
         scorchAmount = num("PZOE_SCORCH", 1f);
         rippleAmount = num("PZOE_PUDDLE_RIPPLE", 1f);
         goreQ = (int) num("PZOE_GORE_Q", 2f);
@@ -391,7 +439,8 @@ final class VpGround implements VpFrame.Pass {
             return;
         }
         readCards(System.nanoTime());
-        if (!(snowOn || goreOn || wetOn || trailsOn || wearOn || frostOn || rotOn || puddlesOn || scorchOn) || cam.albedoTex == 0 || cam.normalTex == 0) {
+        if (modelsOn) ModelSnow.viewAskedNanos = System.nanoTime();
+        if (!(snowOn || goreOn || wetOn || trailsOn || wearOn || frostOn || rotOn || puddlesOn || scorchOn || modelsOn) || cam.albedoTex == 0 || cam.normalTex == 0) {
             VpFrame.replace(VpFrame.GROUND, 0);
             return;
         }
@@ -482,6 +531,14 @@ final class VpGround implements VpFrame.Pass {
         int st = scorchOn ? scorchTexture() : 0;
         bind(7, loc[22], st);
         GL20.glUniform4f(loc[23], Math.max(1, scorchRing), scorchAmount, 0f, st != 0 ? 1f : 0f);
+        float[] models = modelsOn ? ModelSnow.viewList : null;
+        int mn = models == null ? 0 : Math.min(ModelSnow.VIEW_MAX, models.length / 16);
+        if (mn > 0) {
+            modelBuf.clear();
+            modelBuf.put(models, 0, mn * 16).flip();
+            GL20.glUniform4fv(loc[24], modelBuf);
+        }
+        GL20.glUniform4f(loc[25], mn, 0f, 0f, mn > 0 ? 1f : 0f);
 
         GL30.glBindVertexArray(vao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
@@ -578,7 +635,7 @@ final class VpGround implements VpFrame.Pass {
         if (program == 0) throw new IllegalStateException("program did not build");
         String[] names = {"uDepth", "uAlbedo", "uNormal", "uLight", "uTrail", "uGore", "uWear", "uInvViewProj", "uCam",
             "uSnow", "uWet", "uTrailInfo", "uGoreInfo", "uGoreLook", "uWearInfo", "uFrost", "uRot", "uRotInfo",
-            "uPuddleHM", "uPuddle", "uPuddleBasis", "uPuddleLook", "uScorch", "uScorchInfo"};
+            "uPuddleHM", "uPuddle", "uPuddleBasis", "uPuddleLook", "uScorch", "uScorchInfo", "uModel", "uModelInfo"};
         loc = new int[names.length];
         for (int i = 0; i < names.length; i++) loc[i] = GL20.glGetUniformLocation(program, names[i]);
         vao = GL30.glGenVertexArrays();

@@ -133,6 +133,7 @@ public final class ScreenPass {
                 PixelLight.frame(playerIndex);
                 // Same for the trail map and splashes (IsoPuddles.clearThreadData, also on the skipped path)
                 PuddleSplash.frame(zombie.iso.IsoPuddles.getInstance());
+                ModelSnow.fileView();
             }
             if (f != lastFrame) {
                 lastFrame = f;
