@@ -30,6 +30,7 @@ final class VpScreen {
     static void install() {
         VpFrame.add(DEPTH);
         VpFrame.add(VpGround.INSTANCE);
+        VpFrame.add(VpLight.INSTANCE);
     }
 
     private static final float[] p = new float[4], q = new float[4];

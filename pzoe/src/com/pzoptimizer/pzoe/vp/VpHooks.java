@@ -63,6 +63,24 @@ public final class VpHooks {
             VpFrame.PUDDLES);
     }
 
+    public static final String MUZZLE = "viewpoint/light/MuzzleFlashes";
+
+    /** Its muzzle flash light (a round torch light for a moment) gives way while PZOE's bursts draw. */
+    public static boolean patchMuzzle(ClassNode node) {
+        MethodNode m = AsmSupport.findMethod(node, "snapshot", "(Lviewpoint/core/Frame;Lzombie/characters/IsoGameCharacter;)Z");
+        if (m == null) return false;
+        com.pzoptimizer.shaded.asm.tree.LabelNode go = new com.pzoptimizer.shaded.asm.tree.LabelNode();
+        InsnList g = new InsnList();
+        g.add(new InsnNode(Opcodes.ICONST_0 + VpFrame.BURSTS));
+        g.add(new MethodInsnNode(Opcodes.INVOKESTATIC, OWNER, "skip", "(I)Z", false));
+        g.add(new com.pzoptimizer.shaded.asm.tree.JumpInsnNode(Opcodes.IFEQ, go));
+        g.add(new InsnNode(Opcodes.ICONST_0));
+        g.add(new InsnNode(Opcodes.IRETURN));
+        g.add(go);
+        m.instructions.insert(g);
+        return true;
+    }
+
     // if (VpFrame.skip(feature)) return; at the head of a void method
     private static boolean guard(MethodNode m, int feature) {
         if (m == null) return false;

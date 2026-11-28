@@ -387,22 +387,22 @@ final class VpGround implements VpFrame.Pass {
     public void draw(VpFrame.Cam cam, int point) {
         if (point != VpFrame.GBUFFER) return;
         if (failed || !ViewpointView.own()) {
-            VpFrame.replace(0);
+            VpFrame.replace(VpFrame.GROUND, 0);
             return;
         }
         readCards(System.nanoTime());
         if (!(snowOn || goreOn || wetOn || trailsOn || wearOn || frostOn || rotOn || puddlesOn || scorchOn) || cam.albedoTex == 0 || cam.normalTex == 0) {
-            VpFrame.replace(0);
+            VpFrame.replace(VpFrame.GROUND, 0);
             return;
         }
         try {
             render(cam);
             // The mod's puddle pass also darkens wet ground, so it goes with either card
-            VpFrame.replace((snowOn ? 1 << VpFrame.SNOW : 0) | (goreOn ? 1 << VpFrame.BLOOD : 0)
+            VpFrame.replace(VpFrame.GROUND, (snowOn ? 1 << VpFrame.SNOW : 0) | (goreOn ? 1 << VpFrame.BLOOD : 0)
                 | (puddlesOn || wetOn ? 1 << VpFrame.PUDDLES : 0));
         } catch (Throwable t) {
             failed = true;
-            VpFrame.replace(0);
+            VpFrame.replace(VpFrame.GROUND, 0);
             com.pzoptimizer.PZOLogger.warn("[PZOE] ground effects in the 3D view unavailable: " + t);
         }
     }

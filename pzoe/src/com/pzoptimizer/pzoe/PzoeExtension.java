@@ -233,6 +233,8 @@ public final class PzoeExtension implements Extension {
                 com.pzoptimizer.pzoe.vp.VpHooks::patchBlood), "Viewpoint BloodPass: stands down while PZOE ground blood draws");
             case com.pzoptimizer.pzoe.vp.VpHooks.WEATHER -> logged(AsmSupport.transform(cur, loader, "Viewpoint puddle stand-down",
                 com.pzoptimizer.pzoe.vp.VpHooks::patchWeather), "Viewpoint WeatherPass.drawPuddles: stands down while PZOE puddles or wet ground draw");
+            case com.pzoptimizer.pzoe.vp.VpHooks.MUZZLE -> logged(AsmSupport.transform(cur, loader, "Viewpoint muzzle light stand-down",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchMuzzle), "Viewpoint MuzzleFlashes.snapshot: gives way while PZOE bursts draw");
             case com.pzoptimizer.pzoe.vp.VpHooks.RENDERER -> logged(AsmSupport.transform(cur, loader, "Viewpoint g-buffer point",
                 com.pzoptimizer.pzoe.vp.VpHooks::patchRenderer), "Viewpoint WorldRenderer.drawWorld: PZOE g-buffer point");
             default -> null;

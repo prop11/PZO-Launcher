@@ -39,6 +39,11 @@ public final class FlashLights {
     private static volatile int readyViews;
     private static volatile float[] published = EMPTY;
 
+    /** The published list as the chunk shader gets it (8 floats an entry), for the 3D view's lamp pass. */
+    static float[] list() {
+        return published;
+    }
+
     // The remaining state is owned by the game thread.
     private static final Vector3 muzzle = new Vector3(), direction = new Vector3();
     private static final Vector3f vehicleLight = new Vector3f();

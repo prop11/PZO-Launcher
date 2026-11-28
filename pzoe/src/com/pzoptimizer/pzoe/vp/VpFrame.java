@@ -24,7 +24,8 @@ public final class VpFrame {
         GBUFFER = 5;
     public static final float LEVEL = 2.4494896f;
     // The mod's own passes PZOE stands in for while the matching card is on: bits for replace() / skip()
-    public static final int SNOW = 0, BLOOD = 1, PUDDLES = 2;
+    public static final int SNOW = 0, BLOOD = 1, PUDDLES = 2, BURSTS = 3;
+    public static final int GROUND = (1 << SNOW) | (1 << BLOOD) | (1 << PUDDLES), LAMPS = 1 << BURSTS;
     // The 3D camera mod's near and far planes (FrameFill sets the projection with these)
     public static final float NEAR = 0.05f, FAR = 400f;
 
@@ -88,9 +89,10 @@ public final class VpFrame {
 
     private static volatile int replaced;
 
-    /** Which of the mod's passes stand down from the next frame on (bits of SNOW, BLOOD); 0 hands them all back. */
-    public static void replace(int bits) {
-        replaced = bits;
+    /** Which of the mod's passes stand down from the next frame on: the bits in mask set as in bits (each PZOE pass
+     * owns its own bits, so one pass handing its features back leaves the others alone). */
+    public static synchronized void replace(int mask, int bits) {
+        replaced = (replaced & ~mask) | (bits & mask);
     }
 
     /** Asked at the head of the mod's own pass (patched in by VpHooks): true = PZOE draws this, skip it. */
