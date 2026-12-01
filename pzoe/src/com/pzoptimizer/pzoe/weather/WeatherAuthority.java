@@ -23,6 +23,9 @@ import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
  * no own heat, cold, freezing rain or hail on it, no snow flip. Gusts, the looks and everything reading the result
  * stay on. When the mod lets go, PZOE eases back to its own weather.
  *
+ * With Living Weather on, vanilla never starts a weather period of its own, so a running period (a mod's or an
+ * admin's trigger) and the sandbox climate cycle count as forced too.
+ *
  * MP: Unseasonal Weather only runs on the server and the override layer reaches clients through vanilla's climate
  * packets, where the writer can't be told. So the server sends its mask with the weather state and a client ORs it
  * with what its own Lua drives (Extreme Weather sets the modded layer on clients too).
@@ -60,12 +63,12 @@ public final class WeatherAuthority {
 
     public static void fOverride(zombie.iso.weather.ClimateManager.ClimateFloat f) {
         int id = idOf(f);
-        if (id >= 0) ovMod[id] = !inVanilla;
+        if (id >= 0) ovMod[id] = !inVanilla || WeatherGen.on();
     }
 
     public static void fEnableOverride(zombie.iso.weather.ClimateManager.ClimateFloat f, boolean b) {
         int id = idOf(f);
-        if (id >= 0) ovMod[id] = b && !inVanilla;
+        if (id >= 0) ovMod[id] = b && (!inVanilla || WeatherGen.on());
     }
 
     public static void bModded(zombie.iso.weather.ClimateManager.ClimateBool c, boolean b) {
@@ -73,11 +76,11 @@ public final class WeatherAuthority {
     }
 
     public static void bOverride(zombie.iso.weather.ClimateManager.ClimateBool c) {
-        if (c != null && c.getID() == 0) snowOvMod = !inVanilla;
+        if (c != null && c.getID() == 0) snowOvMod = !inVanilla || WeatherGen.on();
     }
 
     public static void bEnableOverride(zombie.iso.weather.ClimateManager.ClimateBool c, boolean b) {
-        if (c != null && c.getID() == 0) snowOvMod = b && !inVanilla;
+        if (c != null && c.getID() == 0) snowOvMod = b && (!inVanilla || WeatherGen.on());
     }
 
     public static void vanillaBegin() {

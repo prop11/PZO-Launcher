@@ -16,7 +16,7 @@ public final class GoreState {
     // Wound kinds; the shader draws each its own way
     public static final int SCRATCH = 0, CUT = 1, BULLET = 2, BLUNT = 3, BITE = 4, BURN = 5, STAB = 6, SCAR = 7, BANDAGE = 8,
         EXIT = 9, BUCKSHOT = 10;
-    public static final int HEAD_DENT = 1, HEAD_SPLIT = 2, HEAD_BUCKSHOT = 3, HEAD_CRUSHED = 4;
+    public static final int HEAD_DENT = 1, HEAD_SPLIT = 2, HEAD_BUCKSHOT = 3, HEAD_CRUSHED = 4, HEAD_HALF = 5;
     public static final int MAX_WOUNDS = 8;
 
     // Limbs that can come off (cut bits); JAW has no bone of its own, it's a wound plus no bite
@@ -30,6 +30,12 @@ public final class GoreState {
     public final byte[] part = new byte[MAX_WOUNDS], kind = new byte[MAX_WOUNDS];
     public final float[] along = new float[MAX_WOUNDS], around = new float[MAX_WOUNDS], size = new float[MAX_WOUNDS];
     private long[] impactPoints;
+    // When each wound opened (GoreCore clock), so its stain can spread; saved wounds count as old
+    public final float[] openedAt = new float[MAX_WOUNDS];
+    // World hours of the newest wound, for drying (corpses keep it in their mod data)
+    public float woundHours = -1f;
+    // Flinch on a hit: contact point and push in the piece's bind space, when it started
+    public float flinchX, flinchY, flinchZ, flinchDX, flinchDY, flinchDZ, flinchAt = -100f;
     public int count, next;
     public int flowPart = -1, flowSide, flowPower, corpseFlowStage;
     public long flowPoint;
@@ -51,7 +57,10 @@ public final class GoreState {
     boolean deathEffects;
     public float resolvedAt = -100f;
     // Last hit: body part and weapon class (GoreCore.W_*), when a vehicle hit it, when it was last fed on
-    public int lastPart = -1, lastWeapon;
+    public int lastPart = -1, lastWeapon, lastCalibre;
+    public float exitAt = -100f;
+    // Charred by fire or a blast, 0..1 (saved on corpses)
+    public float charred, burningAt = -100f;
     public float vehicleHitAt = -100f, fedAt = -100f, bloodAt = -100f;
     public String uid;
     public float lastSeen;
@@ -74,6 +83,11 @@ public final class GoreState {
         around[i] = r;
         size[i] = s;
         directed[i] = aimed;
+        openedAt[i] = GoreCore.clock();
+        try {
+            woundHours = (float) zombie.GameTime.getInstance().getWorldAgeHours();
+        } catch (RuntimeException ignored) {
+        }
         if (point != 0L && impactPoints == null) impactPoints = new long[MAX_WOUNDS];
         if (impactPoints != null) impactPoints[i] = point;
         version++;
@@ -158,6 +172,8 @@ public final class GoreState {
     public String encode() {
         StringBuilder b = new StringBuilder(64).append("c=").append(cut).append(";s=").append(slice).append(";d=")
             .append(Math.round(decay * 100)).append(";k=").append(crush ? 1 : 0);
+        if (woundHours >= 0f) b.append(";a=").append(woundHours);
+        if (charred > 0.01f) b.append(";ch=").append(Math.round(charred * 100));
         if (headStyle > 0) b.append(";h=").append(headStyle * 4 + headSide);
         if (flowPart >= 0 && flowPower > 0) {
             b.append(";f=").append(flowPart).append(',').append(flowSide).append(',').append(flowPower).append(',')
@@ -177,6 +193,7 @@ public final class GoreState {
     public static GoreState decode(String s) {
         if (s == null || s.isEmpty()) return null;
         GoreState g = new GoreState();
+        float aged = -1f;
         try {
             for (String kv : s.split(";")) {
                 int e = kv.indexOf('=');
@@ -187,9 +204,11 @@ public final class GoreState {
                     case "s" -> g.slice = Integer.parseInt(v);
                     case "d" -> g.decay = Integer.parseInt(v) / 100f;
                     case "k" -> g.crush = "1".equals(v);
+                    case "a" -> aged = Float.parseFloat(v);
+                    case "ch" -> g.charred = Integer.parseInt(v) / 100f;
                     case "h" -> {
                         int shape = Integer.parseInt(v);
-                        if (shape >= HEAD_DENT * 4 && shape < (HEAD_CRUSHED + 1) * 4) {
+                        if (shape >= HEAD_DENT * 4 && shape < (HEAD_HALF + 1) * 4) {
                             g.headStyle = shape / 4;
                             g.headSide = shape % 4;
                         }
@@ -219,6 +238,8 @@ public final class GoreState {
         } catch (RuntimeException ex) {
             return null;
         }
+        java.util.Arrays.fill(g.openedAt, -100f);
+        g.woundHours = aged;
         return g;
     }
 
@@ -236,7 +257,7 @@ public final class GoreState {
         }
         if (corpseFlowStage > 0) hash = ((hash * 31 + flowPart * 64 + flowSide * 8 + flowPower) * 31 + flowPoint) * 31 + corpseFlowStage;
         return "_G" + cut + (crush ? "k" : "") + "s" + slice + "d" + decayStage(decay)
-            + "h" + (headStyle * 4 + headSide) + "w" + count + "_" + Long.toHexString(hash);
+            + "h" + (headStyle * 4 + headSide) + "c" + Math.round(charred * 4f) + "w" + count + "_" + Long.toHexString(hash);
     }
 
     // Registry. Zombies are pooled and reused: a record whose uid no longer matches belongs to an earlier zombie.

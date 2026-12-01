@@ -67,6 +67,19 @@ public final class WeatherFronts {
         float wind = cm.getWindIntensity();
         boolean snow = cm.getPrecipitationIsSnow();
 
+        // Living Weather has its own fronts, fog and cold air: none of vanilla's reshaping here
+        if (WeatherGen.on()) {
+            preTarget = hours < forcedPreUntil ? 1f : 0f;
+            mistTarget = 0f;
+            coldTarget = Math.max(0f, coldTarget - h / 8f);
+            hoursToFront = -1;
+            if (p > 0.01f && !snow) wetness = Math.min(1.5f, wetness + h * p);
+            wetness *= (float) Math.exp(-h / 10.0);
+            WeatherEvents.climateTick(cm, hours, h);
+            WeatherRegional.climateTick(cm, h);
+            return;
+        }
+
         // Build-up ahead of the next front
         float preT = 0f;
         hoursToFront = -1;
@@ -201,13 +214,28 @@ public final class WeatherFronts {
         wasRaining = raining;
         if (raining) lastRain = p;
 
-        // Where no sim tick runs (MP client), the 30 s log line comes from here
-        if (zombie.network.GameClient.client) WeatherCore.logMaybe(cm);
         WeatherEffects.localFrame();
         WeatherSnow.frame();
         com.pzoptimizer.pzoe.GroundSnow.weatherFrame();
         boolean sim = WeatherCore.behaviourOn();
+        boolean gen = WeatherGen.on();
         float gustAmt = sim ? 1f : gustLook;
+        // Living Weather: the gusts follow its own gustiness (storms, fronts, a sunny afternoon), MP clients move
+        // the server's weather to their own player's square
+        if (gen) {
+            WeatherGen.Wx gw = zombie.network.GameClient.client ? null : WeatherGen.ref();
+            if (gw != null) gustAmt *= 0.6f + 0.8f * gw.gust;
+            WeatherGen.clientFrame();
+            if (WeatherGen.locValid) {
+                if (!WeatherAuthority.drives(WeatherAuthority.PRECIP)) p = clamp(p + WeatherGen.locPrecip, 0f, 1f);
+                if (!WeatherAuthority.drives(WeatherAuthority.TEMP)) t += WeatherGen.locTemp;
+                if (!WeatherAuthority.drives(WeatherAuthority.CLOUD)) c = clamp(c + WeatherGen.locCloud, 0f, 1f);
+                if (!WeatherAuthority.drives(WeatherAuthority.FOG)) f = clamp(f + WeatherGen.locFog, 0f, 1f);
+                if (!WeatherAuthority.drives(WeatherAuthority.WIND)) w = clamp(w + WeatherGen.locWind, 0f, 1f);
+                if (!WeatherAuthority.drives(WeatherAuthority.DAYLIGHT)) d = clamp(d * (1f - 0.5f * WeatherGen.locDark), 0f, 1f);
+                raining = p > 0.01f;
+            }
+        }
         double minutes = hours * 60.0;
         float gust = (float) (0.65 * zombie.iso.weather.SimplexNoise.noise(minutes / 1.7, 11.3)
             + 0.35 * zombie.iso.weather.SimplexNoise.noise(minutes / 0.6, 37.9));
@@ -219,7 +247,9 @@ public final class WeatherFronts {
         // Done in degrees: vanilla's angle value maps to degrees piecewise (see WeatherLook).
         float a2 = WeatherLook.angleValue(WeatherLook.angleDegrees(a) + 30f * pre + 6f * gust * gustAmt);
         float pLook = p, pSim = p;
-        if (raining) {
+        if (gen) {
+            // The generator's rain already builds and dies away with its fronts and cells
+        } else if (raining) {
             float onset = 0.25f + 0.75f * smooth(0f, 0.6f, (float) (hours - rainStart));
             pLook = pSim = clamp(p * onset * (1f + 0.35f * burst), 0f, 1f);
         } else if (rainEnd >= 0 && hours - rainEnd < 0.35) {
@@ -228,11 +258,12 @@ public final class WeatherFronts {
         float f2 = Math.max(f, mist);
         float d2 = d * (1f - 0.15f * pre);
 
-        boolean vSnow = cm.getPrecipitationIsSnow();
+        boolean vSnow = gen && WeatherGen.locValid && !WeatherAuthority.drivesSnow() ? WeatherGen.locSnow : cm.getPrecipitationIsSnow();
         WeatherEvents.ease((float) dt);
         Mix ms = SIM.set(pSim, w2, a2, f2, c2, d2, t - 3f * cold, vSnow, gust);
         WeatherEvents.apply(ms, hours, true);
-        WeatherRegional.apply(ms, sim, p, pre, (float) dt);
+        if (gen) WeatherRegional.genStorm(pre);
+        else WeatherRegional.apply(ms, sim, p, pre, (float) dt);
         Mix ml = lookExtras ? LOOK.set(pLook, w2, a2, f2, c2, d2, t, vSnow, gust) : LOOK.set(p, w, a, f, c, d, t, vSnow, 0f);
         if (lookExtras) WeatherEvents.apply(ml, hours, false);
         // Another mod's climate values win over PZOE's own shaping (gusts stay)
@@ -263,6 +294,8 @@ public final class WeatherFronts {
             WeatherEvents.hailShown = ml.hail;
             WeatherEvents.heatShown = ml.heat;
         }
+        WeatherGen.lookFrame();
+        WeatherCore.logMaybe(cm);
     }
 
     /** The weather values one frame works on (one for gameplay, one for looks). */
@@ -332,7 +365,7 @@ public final class WeatherFronts {
     }
 
     static void apply(String k, String v) {
-        if (WeatherEvents.apply(k, v) || WeatherRegional.apply(k, v) || WeatherAuthority.apply(k, v)) return;
+        if (WeatherEvents.apply(k, v) || WeatherRegional.apply(k, v) || WeatherAuthority.apply(k, v) || WeatherGen.apply(k, v)) return;
         float x = parse(v);
         if (Float.isNaN(x)) return;
         switch (k) {

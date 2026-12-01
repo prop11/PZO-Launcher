@@ -99,7 +99,7 @@ public final class BoneBatch {
     // MovingObjectUpdateScheduler.postupdate entry
     public static void begin() {
         if (collecting) flush();
-        if (!active) return;
+        if (!active || SharedPatchTakeover.modPosing()) return;
         if (gameThread == null) gameThread = Thread.currentThread();
         collecting = Thread.currentThread() == gameThread;
     }

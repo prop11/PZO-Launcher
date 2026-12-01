@@ -1,14 +1,5 @@
 package com.pzoptimizer;
 
-import com.pzoptimizer.shaded.asm.Opcodes;
-import com.pzoptimizer.shaded.asm.tree.AbstractInsnNode;
-import com.pzoptimizer.shaded.asm.tree.ClassNode;
-import com.pzoptimizer.shaded.asm.tree.FieldInsnNode;
-import com.pzoptimizer.shaded.asm.tree.FieldNode;
-import com.pzoptimizer.shaded.asm.tree.InsnList;
-import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
-import com.pzoptimizer.shaded.asm.tree.MethodNode;
-import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Locale;
@@ -46,16 +37,34 @@ public final class LuaJit {
     // Direct Lua-to-Lua calls nest Java frames; past this the call goes through the interpreter instead
     static final int MAX_DIRECT_DEPTH = 40;
 
+    // Per Java thread, not per KahluaThread: it guards the Java stack, and any value is exact since the interpreter
+    // gives the same answer. Not a KahluaThread field, so that class can be retransformed.
+    private static final ThreadLocal<int[]> depth = ThreadLocal.withInitial(() -> new int[1]);
+
+    public static int depth() {
+        return depth.get()[0];
+    }
+
+    public static void addDepth(int delta) {
+        depth.get()[0] += delta;
+    }
+
     public static volatile boolean active = false;
     // JVM_LuaDirectCalls: compiled functions call compiled functions straight, without going back to the interpreter
     public static volatile boolean directCalls = false;
-    // Instructions a function runs before it's compiled
-    static final int HOT_INSTRUCTIONS = 4000;
 
     public static final LongAdder compiled = new LongAdder();
     public static final LongAdder failed = new LongAdder();
     public static final LongAdder excluded = new LongAdder();
     public static final LongAdder entries = new LongAdder();
+    // Functions too big for one JIT-compilable method, cut into pieces; and the pieces they went into
+    public static final LongAdder split = new LongAdder();
+    public static final LongAdder pieces = new LongAdder();
+    // Functions left to Kahlua because no cut got every piece under the JIT's size limit (counted in failed too)
+    public static final LongAdder tooBigCount = new LongAdder();
+    // Bytecode size of the largest method made, against LuaJitCompiler.JIT_LIMIT
+    public static final java.util.concurrent.atomic.LongAccumulator largestPiece =
+        new java.util.concurrent.atomic.LongAccumulator(Math::max, 0);
 
     // States in Prototype.pzoJit besides a Fn
     private static final Object PENDING = new Object(), FAILED = new Object(), EXCLUDED = new Object();
@@ -65,13 +74,12 @@ public final class LuaJit {
 
     // static final, so the JIT turns them into plain field accesses; non-final handles cost a slow lookup per instruction
     private static final class Fields {
-        static final VarHandle JIT, HITS;
+        static final VarHandle JIT;
 
         static {
             try {
                 MethodHandles.Lookup p = MethodHandles.privateLookupIn(Prototype.class, MethodHandles.lookup());
                 JIT = p.findVarHandle(Prototype.class, "pzoJit", Object.class);
-                HITS = p.findVarHandle(Prototype.class, "pzoJitHits", int.class);
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException("Prototype has no compiler fields", e);
             }
@@ -91,6 +99,16 @@ public final class LuaJit {
 
     private LuaJit() {}
 
+    // luaMainloop only calls enter once a function has compiled code, so the sampler can't be started from there
+    static {
+        LuaJitHot.start();
+    }
+
+    /** The sampler's way in: binds on first use, false if the compiler stood down. */
+    static boolean ready() {
+        return (bound || bind()) && !broken;
+    }
+
     private static boolean bind() {
         if (bound) return !broken;
         synchronized (LuaJit.class) {
@@ -108,7 +126,11 @@ public final class LuaJit {
         }
     }
 
-    /** From luaMainloop, before it fetches callFrame's next instruction. Game thread (or whichever thread runs Lua). */
+    /**
+     * From luaMainloop, before it fetches callFrame's next instruction, when the function has compiled code (luaMainloop
+     * checks that itself, see LuaJitPatch; with the call-only hook it's every instruction). Game thread, or whichever
+     * thread runs Lua.
+     */
     public static void enter(KahluaThread thread, LuaCallFrame callFrame) {
         if (!active || zombie.core.Core.debug) return;
         if (!bound && !bind()) return;
@@ -117,45 +139,55 @@ public final class LuaJit {
         if (closure == null) return;
         Prototype p = closure.prototype;
         Object state = Fields.JIT.get(p);
-        if (state instanceof Fn fn) {
-            fn.run(thread, callFrame, false);
-            return;
-        }
-        if (state != null) return;
-        int hits = (int) Fields.HITS.get(p) + 1;
-        Fields.HITS.set(p, hits);
-        if (hits == HOT_INSTRUCTIONS) request(p);
+        // Which functions get compiled is LuaJitHot's call, from its own thread; nothing is counted here
+        if (state instanceof Fn fn) fn.run(thread, callFrame, false);
     }
 
-    private static void request(Prototype p) {
+    /** A function has a state (compiled, pending, rejected or excluded): the sampler leaves it alone. */
+    static boolean decided(Prototype p) {
+        return Fields.JIT.getVolatile(p) != null;
+    }
+
+    /** From LuaJitHot's thread: compile p unless something already decided about it. True when a compile was queued. */
+    static boolean requestHot(Prototype p) {
+        if (!active || broken || !bound) return false;
         if (isExcluded(p)) {
-            Fields.JIT.setVolatile(p, EXCLUDED);
-            tracked.put(p, Boolean.TRUE);
-            excluded.increment();
-            return;
+            if (Fields.JIT.compareAndSet(p, null, EXCLUDED)) {
+                tracked.put(p, Boolean.TRUE);
+                excluded.increment();
+            }
+            return false;
         }
-        Fields.JIT.setVolatile(p, PENDING);
+        if (!Fields.JIT.compareAndSet(p, null, PENDING)) return false;
         compiler.execute(() -> {
             try {
-                byte[] bytes = LuaJitCompiler.compile(p.code, sourceName(p));
-                if (bytes == null) {
+                LuaJitCompiler.Result result = LuaJitCompiler.compile(p.code, sourceName(p));
+                if (result == null) {
                     Fields.JIT.setVolatile(p, FAILED);
                     return;
                 }
-                MethodHandles.Lookup hidden = hostLookup.defineHiddenClass(bytes, false, MethodHandles.Lookup.ClassOption.NESTMATE);
+                MethodHandles.Lookup hidden = hostLookup.defineHiddenClass(result.bytes(), false, MethodHandles.Lookup.ClassOption.NESTMATE);
                 Fn fn = (Fn) hidden.findConstructor(hidden.lookupClass(), java.lang.invoke.MethodType.methodType(void.class)).invoke();
                 Fields.JIT.setVolatile(p, fn);
                 tracked.put(p, Boolean.TRUE);
                 compiled.increment();
+                if (result.pieces() > 1) {
+                    split.increment();
+                    pieces.add(result.pieces());
+                }
+                largestPiece.accumulate(result.largest());
             } catch (LuaJitCompiler.TooBig tooBig) {
                 Fields.JIT.setVolatile(p, FAILED);
                 failed.increment();
+                tooBigCount.increment();
+                if (tooBigCount.sum() <= 5) PZOLogger.warn("[LuaJit] " + sourceName(p) + " stays interpreted: " + tooBig.getMessage());
             } catch (Throwable t) {
                 Fields.JIT.setVolatile(p, FAILED);
                 failed.increment();
                 if (failed.sum() <= 5) PZOLogger.warn("[LuaJit] " + sourceName(p) + " stays interpreted: " + t);
             }
         });
+        return true;
     }
 
     private static String sourceName(Prototype p) {
@@ -177,7 +209,7 @@ public final class LuaJit {
 
     /**
      * Settings screen: replaces the excluded mods. Compiled functions of a newly excluded mod go back to the
-     * interpreter at once, and functions of a mod taken off the list start counting again.
+     * interpreter at once, and functions of a mod taken off the list can be picked up by the sampler again.
      */
     public static synchronized void setExcludedPaths(java.util.Collection<String> tokens) {
         excludedPaths.clear();
@@ -195,7 +227,6 @@ public final class LuaJit {
             if (exclude && state instanceof Fn) {
                 Fields.JIT.setVolatile(p, EXCLUDED);
             } else if (!exclude && state == EXCLUDED) {
-                Fields.HITS.set(p, 0);
                 Fields.JIT.setVolatile(p, null);
                 tracked.remove(p);
             }
@@ -203,7 +234,9 @@ public final class LuaJit {
     }
 
     public static String stats() {
-        return "compiled " + compiled.sum() + ", stayed interpreted " + failed.sum() + ", excluded " + excluded.sum();
+        return "compiled " + compiled.sum() + " (" + split.sum() + " in " + pieces.sum() + " pieces, largest method "
+            + largestPiece.get() + " bytes), stayed interpreted " + failed.sum() + " (" + tooBigCount.sum() + " too big)"
+            + ", excluded " + excluded.sum() + "; " + LuaJitHot.stats();
     }
 
     // Error reporting. With direct calls an error can pass more than one luaMainloop catch (or calleeFailed) on its way
@@ -272,95 +305,5 @@ public final class LuaJit {
         } while ((boolean) FrameFields.FROM_LUA.get(f));
         if (f != null) f.closeUpvalues(0);
         return e;
-    }
-
-    // Patches
-
-    /** Prototype: the compiled function (or its state) and the instruction count, as plain fields. */
-    static boolean patchPrototype(ClassNode node) {
-        for (FieldNode f : node.fields) {
-            if (f.name.equals("pzoJit")) return false;
-        }
-        node.fields.add(new FieldNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_VOLATILE, "pzoJit", "Ljava/lang/Object;", null, null));
-        node.fields.add(new FieldNode(Opcodes.ACC_PUBLIC, "pzoJitHits", "I", null, null));
-        return true;
-    }
-
-    /**
-     * luaMainloop: LuaJit.enter(this, callFrame) right before "int op = opcodes[callFrame.pc++]", which is inside the
-     * method's try, so anything a compiled function throws is handled like an error in that instruction.
-     */
-    static boolean patchThread(ClassNode node) {
-        MethodNode loop = AsmSupport.findMethod(node, "luaMainloop", "()V");
-        if (loop == null) return false;
-        int sites = 0;
-        for (AbstractInsnNode insn = loop.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            // ALOAD opcodes, ALOAD callFrame, DUP, GETFIELD LuaCallFrame.pc, DUP_X1, ICONST_1, IADD, PUTFIELD pc, IALOAD
-            if (!(insn instanceof VarInsnNode codes) || codes.getOpcode() != Opcodes.ALOAD) continue;
-            AbstractInsnNode n1 = next(codes), n2 = next(n1), n3 = next(n2);
-            if (!(n1 instanceof VarInsnNode frame) || frame.getOpcode() != Opcodes.ALOAD) continue;
-            if (n2 == null || n2.getOpcode() != Opcodes.DUP) continue;
-            if (!(n3 instanceof FieldInsnNode pc) || pc.getOpcode() != Opcodes.GETFIELD
-                    || !"se/krka/kahlua/vm/LuaCallFrame".equals(pc.owner) || !"pc".equals(pc.name)) continue;
-            AbstractInsnNode n = n3;
-            for (int k = 0; k < 5 && n != null; k++) n = next(n);
-            if (n == null || n.getOpcode() != Opcodes.IALOAD) continue;
-            // SETLIST and CLOSURE fetch extra words the same way; the main fetch is the one that feeds the 38-way switch
-            AbstractInsnNode sw = n;
-            for (int k = 0; k < 8 && sw != null && sw.getOpcode() != Opcodes.TABLESWITCH; k++) sw = next(sw);
-            if (!(sw instanceof com.pzoptimizer.shaded.asm.tree.TableSwitchInsnNode ts) || ts.max - ts.min < 30) continue;
-            InsnList hook = new InsnList();
-            hook.add(new VarInsnNode(Opcodes.ALOAD, 0));
-            hook.add(new VarInsnNode(Opcodes.ALOAD, frame.var));
-            hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/LuaJit", "enter",
-                "(Lse/krka/kahlua/vm/KahluaThread;Lse/krka/kahlua/vm/LuaCallFrame;)V", false));
-            loop.instructions.insertBefore(codes, hook);
-            sites++;
-            insn = n;
-        }
-        if (sites != 1) return false;
-        boolean hasDepth = false;
-        for (FieldNode f : node.fields) hasDepth |= f.name.equals("pzoJitDepth");
-        if (!hasDepth) node.fields.add(new FieldNode(Opcodes.ACC_PUBLIC, "pzoJitDepth", "I", null, null));
-        return redirectReporting(loop);
-    }
-
-    // The Throwable handler of luaMainloop starts with ExceptionLogger.logException(e), debugException(e) and
-    // doStacktraceProper(callFrame); those go through report* so each error is reported once
-    private static boolean redirectReporting(MethodNode loop) {
-        String thread = "se/krka/kahlua/vm/KahluaThread", self = "com/pzoptimizer/LuaJit";
-        for (com.pzoptimizer.shaded.asm.tree.TryCatchBlockNode tc : loop.tryCatchBlocks) {
-            if (!"java/lang/Throwable".equals(tc.type)) continue;
-            int done = 0;
-            AbstractInsnNode insn = tc.handler;
-            for (int k = 0; k < 20 && insn != null && done < 3; k++, insn = insn.getNext()) {
-                if (!(insn instanceof MethodInsnNode mi)) continue;
-                MethodInsnNode repl = null;
-                if (mi.getOpcode() == Opcodes.INVOKESTATIC && "zombie/core/logger/ExceptionLogger".equals(mi.owner)
-                        && "logException".equals(mi.name) && "(Ljava/lang/Throwable;)V".equals(mi.desc)) {
-                    repl = new MethodInsnNode(Opcodes.INVOKESTATIC, self, "reportLog", "(Ljava/lang/Throwable;)V", false);
-                } else if (thread.equals(mi.owner) && "debugException".equals(mi.name)) {
-                    repl = new MethodInsnNode(Opcodes.INVOKESTATIC, self, "reportDebug",
-                        "(L" + thread + ";Ljava/lang/Throwable;)V", false);
-                } else if (thread.equals(mi.owner) && "doStacktraceProper".equals(mi.name)
-                        && "(Lse/krka/kahlua/vm/LuaCallFrame;)V".equals(mi.desc)) {
-                    repl = new MethodInsnNode(Opcodes.INVOKESTATIC, self, "reportStack",
-                        "(L" + thread + ";Lse/krka/kahlua/vm/LuaCallFrame;)V", false);
-                }
-                if (repl != null) {
-                    loop.instructions.set(mi, repl);
-                    insn = repl;
-                    done++;
-                }
-            }
-            if (done == 3) return true;
-        }
-        return false;
-    }
-
-    private static AbstractInsnNode next(AbstractInsnNode insn) {
-        AbstractInsnNode n = insn == null ? null : insn.getNext();
-        while (n != null && n.getOpcode() < 0) n = n.getNext();
-        return n;
     }
 }

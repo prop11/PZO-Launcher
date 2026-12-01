@@ -11,7 +11,8 @@ import java.util.List;
  *
  * Zomboid/Lua/pzo_session.txt says "running" from the start of main until the JVM's shutdown hooks run, where it
  * becomes "clean". Finding "running" at the next launch means the game crashed, froze and was killed, or the PC went
- * down with it open. A JVM crash log (hs_err_pid*.log) newer than the last session's start counts too.
+ * down with it open. A JVM crash log (hs_err_pid*.log) newer than the last session's start counts too. After a crash
+ * the Windows crash records of that process are read as well.
  */
 final class CrashFlag {
 
@@ -19,6 +20,8 @@ final class CrashFlag {
         boolean crashed;
         /** hs_err logs written since the last session started, newest first. */
         List<File> crashLogs = new ArrayList<>();
+        /** Windows' own records (Application Error) of the crashed session, for crashes that left no hs_err log. */
+        List<String> windowsEvents = new ArrayList<>();
         String previousVersion = "";
     }
 
@@ -61,6 +64,7 @@ final class CrashFlag {
                 for (File f : ReportBundle.crashLogsSince(new File(".").getAbsoluteFile(), time)) st.crashLogs.add(f);
             }
             st.crashed = state.equals("running") || !st.crashLogs.isEmpty();
+            if (st.crashed && time > 0) st.windowsEvents.addAll(WindowsCrashEvents.since(time, pid));
 
             write(flag, "running");
             Runtime.getRuntime().addShutdownHook(new Thread(() -> write(flag, "clean"), "PZO-CleanExit"));

@@ -40,6 +40,15 @@ final class FlickerLights {
     static volatile boolean wanted;
 
     private static volatile float[] published = new float[0];
+
+    /** The published list as the chunk shader gets it (8 floats an entry), for the 3D view's lamp pass. */
+    static float[] list() {
+        return published;
+    }
+
+    static float darkness() {
+        return darkness;
+    }
     private static volatile float darkness;
     private static long lastGather;
     private static final float[] cand = new float[MAX * 9];

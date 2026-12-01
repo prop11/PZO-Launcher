@@ -27,7 +27,7 @@ final class CrashWindow {
         File zomboid = PZOEngineBridge.getZomboidDir();
         // main() runs before the game reopens console.txt, so it still holds the crashed session
         Diagnoser.Result r = Diagnoser.diagnose(new File(zomboid, "console.txt"),
-            new File(zomboid, "Lua" + File.separator + PZOLogger.PREVIOUS_LOG_NAME), st.crashLogs);
+            new File(zomboid, "Lua" + File.separator + PZOLogger.PREVIOUS_LOG_NAME), st.crashLogs, st.windowsEvents);
         PZOLogger.warn("[PZO] The last session did not close cleanly. Diagnosis: " + r.headline()
             + (r.evidence.isEmpty() ? "" : " | " + ReportBundle.scrub(clip(r.evidence, 300), null)));
 
@@ -82,6 +82,7 @@ final class CrashWindow {
         b.append("Most likely cause: ").append(r.headline()).append('\n');
         if (!r.evidence.isEmpty()) b.append("Seen in the logs: ").append(ReportBundle.scrub(clip(r.evidence, 300), null)).append('\n');
         if (!st.crashLogs.isEmpty()) b.append("Java crash logs found: ").append(st.crashLogs.size()).append('\n');
+        if (!st.windowsEvents.isEmpty()) b.append("Windows crash records: ").append(st.windowsEvents.size()).append('\n');
         if (!r.alsoSeen.isEmpty()) b.append("Also seen: ").append(String.join("; ", r.alsoSeen)).append('\n');
         if (!r.advice.isEmpty()) b.append("\nWhat to do: ").append(r.advice).append('\n');
         b.append('\n');

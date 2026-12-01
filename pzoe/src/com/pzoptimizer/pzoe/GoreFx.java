@@ -69,8 +69,11 @@ public final class GoreFx implements GoreListener {
     private static final short[] partTile = new short[MAX_PARTS];
     private static final GoreDetached.Part[] partCapture = new GoreDetached.Part[MAX_PARTS];
     private static final byte[] partAngle = new byte[MAX_PARTS];
-    private static final boolean[] partFlipped = new boolean[MAX_PARTS], partBounced = new boolean[MAX_PARTS],
-        partDetailed = new boolean[MAX_PARTS];
+    private static final boolean[] partFlipped = new boolean[MAX_PARTS], partDetailed = new boolean[MAX_PARTS];
+    private static final byte[] partBounces = new byte[MAX_PARTS];
+    private static final float[] partKickAt = new float[MAX_PARTS];
+    private static final int PART_BOUNCES = 3;
+    private static float frameDt;
     private static int activeParts, detailedParts;
     private static IsoCell partCell;
     private static long nextPartCleanup;
@@ -147,6 +150,8 @@ public final class GoreFx implements GoreListener {
                 case "ragdoll" -> ragdollBreaks = on;
                 case "hitStop" -> hitStopOn = on;
                 case "squash" -> squashOn = on;
+                case "flinch" -> GoreCore.flinchLook = on;
+                case "char" -> GoreCore.charLook = on;
                 case "killCam" -> {
                     killCamOn = on;
                     if (!on && GoreKillCam.active()) GoreKillCam.cancel();
@@ -162,7 +167,7 @@ public final class GoreFx implements GoreListener {
         }
         boolean single = (hitStopOn || squashOn || killCamOn) && singlePlayer();
         GoreCore.hitLook = GoreCore.woundsLook || GoreCore.dismemberLook || sprayOn || gibsOn || weaponOn || (single && killCamOn)
-            || (single && (hitStopOn || squashOn));
+            || (single && (hitStopOn || squashOn)) || GoreCore.flinchLook;
         GoreCore.deathLook = GoreCore.dismemberLook || poolsOn || lensOn || (single && killCamOn);
         GoreCore.vehicleLook = sprayOn || vehicleOn || GoreCore.dismemberLook;
         if (oldAtlasLook != GoreAtlas.look()) {
@@ -273,6 +278,22 @@ public final class GoreFx implements GoreListener {
         }
     }
 
+    static void jet(float x, float y, float z, float dx, float dy, int n, float slow, float fast, float spread, float lift) {
+        if (!sprayOn) return;
+        n = (int) (n * Math.min(GoreCore.bloodScale() * amount, 1.5f) * (quality == 1 ? 0.6f : quality == 3 ? 1.25f : 1f));
+        if (!near(x, y, 9f)) n = (n + 1) / 2;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (n <= 0 || len < 1e-4f) return;
+        double direction = Math.atan2(dy, dx);
+        for (int i = 0; i < n; i++) {
+            float t = n == 1 ? 0.5f : i / (float) (n - 1);
+            double a = direction + (rnd() - 0.5) * spread;
+            float sp = slow + (fast - slow) * (0.75f * t + 0.25f * rnd());
+            if (add(DROP, x, y, z, (float) Math.cos(a) * sp, (float) Math.sin(a) * sp, lift * (0.6f + 0.4f * rnd()), 3f,
+                0.5f + 0.5f * rnd()) < 0) break;
+        }
+    }
+
     static void mist(float x, float y, float z, int n) {
         if (!sprayOn || !near(x, y, 12f)) return;
         for (int i = 0; i < n; i++) {
@@ -352,7 +373,8 @@ public final class GoreFx implements GoreListener {
         partCapture[slot] = capture;
         partAngle[slot] = (byte) (rnd() * GoreParts.TUMBLE_STEPS);
         partFlipped[slot] = GoreParts.left(root);
-        partBounced[slot] = false;
+        partBounces[slot] = 0;
+        partKickAt[slot] = -100f;
         partDetailed[slot] = appearance >= 0;
         activeParts++;
         if (partDetailed[slot]) detailedParts++;
@@ -403,7 +425,7 @@ public final class GoreFx implements GoreListener {
     // Arterial spurts: pulsing for a few seconds from a stump or an opened neck
     private static final class Spurt {
         IsoGameCharacter chr;
-        float until, next, h;
+        float until, next, h, dirX, dirY, total;
     }
 
     private static final ArrayList<Spurt> spurts = new ArrayList<>();
@@ -414,7 +436,11 @@ public final class GoreFx implements GoreListener {
         s.chr = c;
         s.h = h;
         s.until = clock + seconds;
+        s.total = seconds;
         s.next = clock;
+        double a = Math.random() * Math.PI * 2;
+        s.dirX = (float) Math.cos(a);
+        s.dirY = (float) Math.sin(a);
         spurts.add(s);
     }
 
@@ -466,6 +492,19 @@ public final class GoreFx implements GoreListener {
             float offset = 0.08f / Math.max(0.08f, distance);
             mist(x + dx * offset, y + dy * offset, z, openingHit ? 1 : 2);
         }
+        if (k == GoreState.BULLET && att != null) {
+            float distance = (float) Math.sqrt(dx * dx + dy * dy);
+            if (distance > 1e-3f) {
+                float ux = dx / distance, uy = dy / distance;
+                if (distance < 3f) mist(x - ux * 0.12f, y - uy * 0.12f, z, 1);
+                GoreState g = GoreState.of(v);
+                if (g != null && GoreCore.clock() - g.exitAt < 0.05f) {
+                    boolean rifle = weapon == GoreCore.W_GUN && g.lastCalibre == GoreCore.CAL_RIFLE;
+                    jet(x + ux * 0.15f, y + uy * 0.15f, z, ux, uy, rifle ? 14 : 8, 1.1f, rifle ? 3.4f : 2.4f, 0.45f, 0.15f);
+                    mist(x + ux * 0.25f, y + uy * 0.25f, z, rifle ? 2 : 1);
+                }
+            }
+        }
         if (att instanceof IsoPlayer p && p.isLocalPlayer()) {
             lastPlayerHit = clock;
             if (killCamOn && contact != null && singlePlayer()) {
@@ -506,8 +545,25 @@ public final class GoreFx implements GoreListener {
             }
         }
         float x = v.getX(), y = v.getY(), z = v.getZ();
+        if (weapon == GoreCore.W_BLAST && GoreCore.clock() - GoreCore.blastAt < 1.5f) {
+            float bx = x - GoreCore.blastX, by = y - GoreCore.blastY, bl = (float) Math.sqrt(bx * bx + by * by);
+            if (bl > 0.05f) {
+                dx = bx / bl;
+                dy = by / bl;
+            } else {
+                double a = Math.random() * Math.PI * 2;
+                dx = (float) Math.cos(a);
+                dy = (float) Math.sin(a);
+            }
+        }
         // The head's height: standing for a shot, at the floor for a zombie finished off lying down
         float hz = v.isOnFloor() ? 0.06f : 0.6f;
+        if (burst == 3) {
+            spray(x, y, z + 0.35f, dx, dy, 2.6f, 2.4f);
+            jet(x, y, z + 0.35f, dx, dy, 10, 0.8f, 2.6f, 1.6f, 0.45f);
+            mist(x, y, z + 0.4f, 5);
+            gibs(x, y, z + 0.35f, 10, 2.4f);
+        }
         if (burst == 1) {
             spray(x, y, z + hz, dx, dy, 2.4f, 1.6f);
             mist(x + dx * 0.15f, y + dy * 0.15f, z + hz, 7);
@@ -520,7 +576,7 @@ public final class GoreFx implements GoreListener {
             spurt(v, hz, 3f);
         }
         if (taken != 0) {
-            if (burst != 1) severedParts(v, taken, cutBefore, dx, dy);
+            if (burst != 1) severedParts(v, taken, cutBefore, burst == 3 ? dx * 2.4f : dx, burst == 3 ? dy * 2.4f : dy);
             spurt(v, (taken & GoreState.HEAD) != 0 ? 0.55f : 0.4f, 3.5f + 3f * rnd());
             spray(x, y, z + 0.45f, dx, dy, 1.5f, 1.4f);
         }
@@ -677,6 +733,7 @@ public final class GoreFx implements GoreListener {
 
     private static void update(float dt) {
         if (dt <= 0f) return;
+        frameDt = dt;
         IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
         if (cell == null) {
             if (activeParts > 0) clearParts();
@@ -687,6 +744,7 @@ public final class GoreFx implements GoreListener {
         for (int i = 0; i < count; i++) {
             age[i] += dt;
             if (age[i] > life[i]) {
+                if (partSlot[i] != 0) GoreMap.blob(px[i], py[i], (int) ground[i], kind[i] >= ARM ? 0.14f : 0.07f, 0.3f, 0.5f);
                 remove(i--);
                 continue;
             }
@@ -735,6 +793,14 @@ public final class GoreFx implements GoreListener {
                 }
             }
             if (pz[i] <= lvl) {
+                // A part that goes over an open edge drops to the level below
+                if (partSlot[i] != 0 && lvl > 0) {
+                    IsoGridSquare under = cell.getGridSquare((int) Math.floor(px[i]), (int) Math.floor(py[i]), lvl);
+                    if (under == null || !under.isSolidFloor()) {
+                        ground[i] = lvl - 1;
+                        continue;
+                    }
+                }
                 pz[i] = lvl;
                 land(cell, i, lvl, fresh);
                 if (isDrop(k)) {
@@ -742,6 +808,34 @@ public final class GoreFx implements GoreListener {
                     continue;
                 }
             }
+        }
+    }
+
+    private static final ArrayList<float[]> runs = new ArrayList<>();
+
+    private static void wallMark(float along, int row, float h, int lvl, int face, float radius, float dropSize) {
+        GoreMap.wall(along, row, h, lvl, face, radius);
+        if (dropSize > 0.55f && runs.size() < 48 && h > 0.2f && rnd() < 0.45f) {
+            runs.add(new float[] {along + (rnd() - 0.5f) * 0.02f, row, h, lvl, face, radius * 0.8f, clock + 0.3f});
+        }
+    }
+
+    private static void tickRuns() {
+        for (Iterator<float[]> it = runs.iterator(); it.hasNext(); ) {
+            float[] r = it.next();
+            if (clock < r[6]) continue;
+            r[2] -= 0.06f + 0.03f * rnd();
+            r[5] *= 0.85f;
+            int row = (int) r[1], lvl = (int) r[3], face = (int) r[4];
+            if (r[2] < 0.13f) {
+                // At the bottom it meets the floor
+                float x = face == 0 ? r[0] : row + 0.06f, y = face == 0 ? row + 0.06f : r[0];
+                GoreMap.blob(x, y, lvl, 0.05f, 1f, 0.35f);
+                it.remove();
+                continue;
+            }
+            GoreMap.wall(r[0], row, r[2], lvl, face, Math.max(0.03f, r[5]));
+            r[6] = clock + 0.3f + 0.2f * rnd();
         }
     }
 
@@ -753,7 +847,7 @@ public final class GoreFx implements GoreListener {
             int row = Math.max(sy0, sy1);
             IsoGridSquare sq = cell.getGridSquare(sx0, row, lvl);
             if (sq != null && sq.getWall(true) != null) {
-                if (isDrop(kind[i])) GoreMap.wall(ox, row, h, lvl, 0, 0.035f + 0.036f * size[i]);
+                if (isDrop(kind[i])) wallMark(ox, row, h, lvl, 0, 0.035f + 0.036f * size[i], size[i]);
                 return isDrop(kind[i]) || partSlot[i] != 0;
             }
         }
@@ -761,7 +855,7 @@ public final class GoreFx implements GoreListener {
             int col = Math.max(sx0, sx1);
             IsoGridSquare sq = cell.getGridSquare(col, sy0, lvl);
             if (sq != null && sq.getWall(false) != null) {
-                if (isDrop(kind[i])) GoreMap.wall(oy, col, h, lvl, 1, 0.035f + 0.036f * size[i]);
+                if (isDrop(kind[i])) wallMark(oy, col, h, lvl, 1, 0.035f + 0.036f * size[i], size[i]);
                 return isDrop(kind[i]) || partSlot[i] != 0;
             }
         }
@@ -785,14 +879,35 @@ public final class GoreFx implements GoreListener {
             return;
         }
         int slot = partSlot[i] - 1;
-        if ((slot < 0 || !partBounced[slot]) && Math.abs(vz[i]) > 0.8f && age[i] < 2f && vz[i] < 0f) {
-            if (slot >= 0) partBounced[slot] = true;
-            vz[i] = -vz[i] * 0.25f;
-            vx[i] *= 0.45f;
-            vy[i] *= 0.45f;
+        boolean canBounce = slot < 0 ? age[i] < 2f : partBounces[slot] < PART_BOUNCES;
+        if (canBounce && Math.abs(vz[i]) > (slot < 0 ? 0.8f : 0.35f) && vz[i] < 0f) {
+            if (slot >= 0) {
+                partBounces[slot]++;
+                vz[i] = -vz[i] * 0.38f;
+                vx[i] *= 0.7f;
+                vy[i] *= 0.7f;
+                GoreMap.blob(px[i], py[i], lvl, 0.04f, fresh, 0.35f);
+            } else {
+                vz[i] = -vz[i] * 0.25f;
+                vx[i] *= 0.45f;
+                vy[i] *= 0.45f;
+                GoreMap.blob(px[i], py[i], lvl, 0.05f, fresh, 0.5f);
+            }
             pz[i] = lvl + 0.001f;
-            if (slot < 0) GoreMap.blob(px[i], py[i], lvl, 0.05f, fresh, 0.5f);
             return;
+        }
+        if (slot >= 0) {
+            // Slide on the floor until friction stops it
+            float speed = (float) Math.sqrt(vx[i] * vx[i] + vy[i] * vy[i]);
+            if (speed > 0.12f) {
+                float keep = Math.max(0f, 1f - 4.5f * frameDt);
+                vx[i] *= keep;
+                vy[i] *= keep;
+                vz[i] = 0f;
+                pz[i] = lvl;
+                if (rnd() < 0.15f) GoreMap.streak(px[i], py[i], lvl, vx[i], vy[i], 0.06f, 0.03f, 0.5f, fresh);
+                return;
+            }
         }
         if (slot >= 0) partAngle[slot] = (byte) GoreParts.angle(partAngle[slot], age[i]);
         resting[i] = 1;
@@ -800,6 +915,52 @@ public final class GoreFx implements GoreListener {
         float stain = k >= ARM ? 0.19f : 0.08f;
         if (!GoreMap.deposit(px[i], py[i], lvl, 0f, 0f, stain, stain, 0.7f)) {
             GoreMap.blob(px[i], py[i], lvl, stain, fresh, 0.7f);
+        }
+    }
+
+    private static float charTimer;
+
+    // 4 Hz: burning zombies char, resting parts get kicked by whoever walks through them
+    private static void slowParts(float dt) {
+        if (GoreCore.charLook) {
+            var burning = zombie.iso.objects.IsoFireManager.CharactersOnFire_Stack;
+            for (int i = 0, n = Math.min(64, burning.size()); i < n; i++) {
+                IsoGameCharacter c = burning.get(i);
+                if (!(c instanceof IsoZombie) || !near(c.getX(), c.getY(), RANGE)) continue;
+                GoreState g = GoreState.make(c);
+                int before = Math.round(g.charred * 4f);
+                g.charred = Math.min(0.9f, g.charred + dt / 40f);
+                g.burningAt = GoreCore.clock();
+                g.lastSeen = g.burningAt;
+                if (Math.round(g.charred * 4f) != before) g.version++;
+            }
+        }
+        if (activeParts == 0) return;
+        IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
+        if (cell == null) return;
+        for (int slot = 0; slot < MAX_PARTS; slot++) {
+            int i = partParticle[slot] - 1;
+            if (i < 0 || resting[i] == 0 || clock - partKickAt[slot] < 1f) continue;
+            IsoGridSquare sq = cell.getGridSquare((int) Math.floor(px[i]), (int) Math.floor(py[i]), (int) ground[i]);
+            if (sq == null) continue;
+            var moving = sq.getMovingObjects();
+            for (int m = 0; m < moving.size(); m++) {
+                if (!(moving.get(m) instanceof IsoGameCharacter c) || c.isDead() || c.isOnFloor()) continue;
+                float mx = c.getX() - c.getLastX(), my = c.getY() - c.getLastY();
+                float ddx = px[i] - c.getX(), ddy = py[i] - c.getY();
+                if (mx * mx + my * my < 1e-6f || ddx * ddx + ddy * ddy > 0.16f) continue;
+                var f = c.getForwardDirection();
+                float kick = 0.6f + 0.5f * rnd();
+                vx[i] = f.x * kick + (rnd() - 0.5f) * 0.3f;
+                vy[i] = f.y * kick + (rnd() - 0.5f) * 0.3f;
+                vz[i] = 0.3f + 0.2f * rnd();
+                pz[i] = ground[i] + 0.01f;
+                resting[i] = 0;
+                partBounces[slot] = PART_BOUNCES - 1;
+                partKickAt[slot] = clock;
+                partAngle[slot] = (byte) ((partAngle[slot] - (int) (age[i] * 23f)) & (GoreParts.TUMBLE_STEPS - 1));
+                break;
+            }
         }
     }
 
@@ -842,6 +1003,12 @@ public final class GoreFx implements GoreListener {
 
     private static void tick(float dt) {
         if (lens > 0f) lens = Math.max(0f, lens - dt / 6f);
+        if (!runs.isEmpty()) tickRuns();
+        charTimer += dt;
+        if (charTimer >= 0.25f) {
+            if (GoreCore.charLook || activeParts > 0) slowParts(charTimer);
+            charTimer = 0f;
+        }
         for (Iterator<Spurt> it = spurts.iterator(); it.hasNext(); ) {
             Spurt s = it.next();
             if (clock > s.until || s.chr == null) {
@@ -849,10 +1016,16 @@ public final class GoreFx implements GoreListener {
                 continue;
             }
             if (clock >= s.next) {
-                s.next = clock + 0.7f;
-                float left = (s.until - clock) / 6f;
+                // A beat: a stream on a slowly wandering line, weaker each time
+                s.next = clock + 0.55f;
+                float pressure = 0.35f + 0.65f * Math.max(0f, (s.until - clock) / Math.max(0.1f, s.total));
                 float h = s.chr.isDead() || s.chr.isOnFloor() ? 0.06f : s.h;
-                spray(s.chr.getX(), s.chr.getY(), s.chr.getZ() + h, rnd() - 0.5f, rnd() - 0.5f, 0.6f + left, 1.2f);
+                float wob = (rnd() - 0.5f) * 0.35f, c = (float) Math.cos(wob), sn = (float) Math.sin(wob);
+                float nx = s.dirX * c - s.dirY * sn, ny = s.dirX * sn + s.dirY * c;
+                s.dirX = nx;
+                s.dirY = ny;
+                jet(s.chr.getX() + nx * 0.08f, s.chr.getY() + ny * 0.08f, s.chr.getZ() + h, nx, ny, 7,
+                    0.35f * pressure, 1.5f * pressure, 0.12f, 0.25f + 0.2f * pressure);
             }
         }
         for (Iterator<Pool> it = pools.iterator(); it.hasNext(); ) {
@@ -1242,8 +1415,15 @@ public final class GoreFx implements GoreListener {
             TextureDraw.nextChunkDepth = 0f;
             if (slot >= 0) {
                 int angle = resting[i] != 0 ? partAngle[slot] : GoreParts.angle(partAngle[slot], age[i]);
-                if (captured != null) GoreParts.drawCaptured(captured, capture.crop(), angle, x, y, light, a);
-                else GoreParts.draw(t, tile, angle, partFlipped[slot], x, y, scale, light, a);
+                float roll = 1f;
+                boolean flip = partFlipped[slot];
+                if (resting[i] == 0) {
+                    float c = (float) Math.cos(age[i] * 9.5f + slot);
+                    roll = Math.max(0.3f, Math.abs(c));
+                    if (c < 0f) flip = !flip;
+                }
+                if (captured != null) GoreParts.drawCaptured(captured, capture.crop(), angle, x, y, light, a, roll);
+                else GoreParts.draw(t, tile, angle, flip, x, y, scale, light, a, roll);
                 continue;
             }
             if (isDrop(k)) {

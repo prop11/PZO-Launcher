@@ -2,7 +2,7 @@
   "version": 1,
   "_doc": [
     "Rules for the PZO crash diagnoser. The Java engine (Diagnoser.java) and the Discord bot's /diagnose read this same file, so a verdict is the same wherever it is worked out.",
-    "Inputs: 'console' = the last 4 MB of console.txt, 'engine' = pzo_engine.log of the crashed session (pzo_engine.prev.log when read at the next launch), 'hs_err' = each hs_err_pid*.log, only the lines above the first '---------------  P R O C E S S' header (the crashing thread).",
+    "Inputs: 'console' = the last 4 MB of console.txt, 'engine' = pzo_engine.log of the crashed session (pzo_engine.prev.log when read at the next launch), 'hs_err' = each hs_err_pid*.log, only the lines above the first '---------------  P R O C E S S' header (the crashing thread). 'windows' = Windows' own crash records of the game (Application Error, event 1000), one line each, crash/windows_events.txt in a report zip; a line reads 'Windows crash record <time>: <exe> (pid <n>) crashed in <module> <version>, exception 0x<code> (<name>), offset 0x<n>, module <path>'.",
     "A rule is tried against every line of each input in 'files'. 'pattern' is a regex that must work in both Java and Python (search, not full match). 'flags': 'i' = ignore case. 'tail_lines' limits console/engine to their last N lines.",
     "'mod_group' is the capture group holding a mod's name. 'kind': 'rewritten_frame' has no pattern: it matches a stack frame (class.method followed by an opening bracket) whose class.method is listed on a '[PZO Rewrites] class: method, method' line of 'engine'. Its 'ignore_frames' lists class.method names that never count, for rewritten methods every stack on a thread goes through.",
     "The verdict is the matched rule with the highest 'priority'; for that rule the last matching line is the evidence. Other matched rules are listed as 'also seen'. No match = verdict 'unknown'.",
@@ -15,8 +15,9 @@
       "id": "pzo_native_crash",
       "verdict": "pzo",
       "priority": 100,
-      "files": ["hs_err"],
-      "pattern": "^# C\\s+\\[(?:lib)?pzo_native64",
+      "files": ["hs_err", "windows"],
+      "flags": "i",
+      "pattern": "(?:^# C\\s+\\[|crashed in )(?:lib)?pzo_native64",
       "title": "The crash happened inside PZO's native library",
       "advice": "This is a PZO bug. Please send the report file."
     },
@@ -40,6 +41,17 @@
       "advice": "This is most likely a PZO bug. Please send the report file."
     },
     {
+      "id": "viewpoint_posing_handover",
+      "verdict": "pzo",
+      "priority": 88,
+      "files": ["console"],
+      "tail_lines": 600,
+      "text": true,
+      "pattern": "\\bviewpoint\\.sim\\.SkeletonPort\\.animated\\(",
+      "title": "Project Viewpoint's zombie posing broke while PZO took it over",
+      "advice": "This is a PZO bug with Project Viewpoint. Update PZO; if it still happens on the latest version, please send the report file."
+    },
+    {
       "id": "game_animal_zero_facing",
       "verdict": "unknown",
       "priority": 85,
@@ -54,9 +66,9 @@
       "id": "gpu_driver_crash",
       "verdict": "install",
       "priority": 80,
-      "files": ["hs_err"],
+      "files": ["hs_err", "windows"],
       "flags": "i",
-      "pattern": "^# C\\s+\\[(nvoglv64|nvwgf2umx|atio6axx|atig6pxx|amdxc64|ig\\w*icd64|libnvidia-glcore|libGLX_nvidia|libgallium)",
+      "pattern": "(?:^# C\\s+\\[|crashed in )(nvoglv64|nvwgf2umx|atio6axx|atig6pxx|amdxc64|ig\\w*icd64|libnvidia-glcore|libGLX_nvidia|libgallium)",
       "title": "The crash happened inside the graphics driver",
       "advice": "Update the graphics driver, or reinstall it cleanly. If it only crashes with PZO installed, send the report file as well."
     },
@@ -121,9 +133,9 @@
       "id": "game_native_crash",
       "verdict": "unknown",
       "priority": 55,
-      "files": ["hs_err"],
+      "files": ["hs_err", "windows"],
       "flags": "i",
-      "pattern": "^# C\\s+\\[(ZNetJNI64|PZBullet64|PZBulletNoOpenGL64|PZPopMan64|PZPathFind64|PZClipper64|Lighting64|RakNet64|fmod\\w*|lwjgl\\w*)\\.",
+      "pattern": "(?:^# C\\s+\\[|crashed in )(ZNetJNI64|PZBullet64|PZBulletNoOpenGL64|PZPopMan64|PZPathFind64|PZClipper64|Lighting64|RakNet64|fmod\\w*|lwjgl\\w*)\\.",
       "title": "The crash happened inside one of the game's own native libraries",
       "advice": "Verify the game files in Steam first. If it keeps happening, send the report file."
     },
@@ -166,6 +178,15 @@
       "pattern": "^#\\s+(EXCEPTION_\\w+|SIGSEGV|SIGBUS|SIGILL|Internal Error)",
       "title": "The Java runtime itself crashed",
       "advice": "The report file has the crash log. Send it if you want it looked at."
+    },
+    {
+      "id": "native_crash_no_java_log",
+      "verdict": "unknown",
+      "priority": 25,
+      "files": ["windows"],
+      "pattern": "crashed in \\S+",
+      "title": "The game crashed in native code without leaving a Java crash log",
+      "advice": "Windows recorded which module it crashed in (shown above): the graphics driver, one of the game's own libraries or a mod's DLL. Update the graphics driver first. If it keeps happening, send the report file: it has the Windows crash record."
     }
   ]
 }

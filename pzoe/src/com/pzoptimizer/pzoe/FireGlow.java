@@ -121,6 +121,22 @@ final class FireGlow {
     }
 
     /** This frame's blazes for one player's camera, 4 floats each, or null with none (or by day). */
+    /** The 3D camera mod's 3D view: (x, y, level, the shader's kind/strength code) per glow, or null. */
+    static float[] world() {
+        int n = count;
+        if (n == 0 || night <= 0.01f || amount <= 0f) return null;
+        float[] out = new float[n * VpScreen.STRIDE];
+        for (int i = 0; i < n; i++) {
+            int o = i * F, d = i * VpScreen.STRIDE;
+            float strength = Math.min(1f, (float) Math.sqrt(src[o + 3]) * 0.2f * amount);
+            out[d] = src[o];
+            out[d + 1] = src[o + 1];
+            out[d + 2] = src[o + 2];
+            out[d + 3] = src[o + 5] * 2f + Math.min(0.999f, strength);
+        }
+        return out;
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         int n = count;
         if (n == 0 || night <= 0.01f || amount <= 0f) return null;

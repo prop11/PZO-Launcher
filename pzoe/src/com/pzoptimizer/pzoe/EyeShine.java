@@ -135,6 +135,21 @@ final class EyeShine {
     }
 
     /** This frame's eyes for one player's camera, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, brightness) per pair of eyes, or null. */
+    static float[] world() {
+        int n = count;
+        if (n == 0) return null;
+        float[] out = new float[n * VpScreen.STRIDE];
+        for (int i = 0; i < n; i++) {
+            int o = i * F, d = i * VpScreen.STRIDE;
+            out[d] = eyes[o];
+            out[d + 1] = eyes[o + 1];
+            out[d + 2] = eyes[o + 2];
+            out[d + 3] = eyes[o + 3];
+        }
+        return out;
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         int n = count;
         if (n == 0 || playerIndex != 0) return null;

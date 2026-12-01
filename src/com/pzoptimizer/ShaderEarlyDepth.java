@@ -60,7 +60,7 @@ public final class ShaderEarlyDepth {
         String code = (String) H.LOAD.invokeExact(unit, fileName, includes);
         if (active) code = rewrite(fileName, code);
         // Mods' shader patches (PZO Enhancements) share this hook
-        return ShaderPatchHost.apply(unit, fileName, code);
+        return HalfResolutionFog.shaderSource(fileName, ShaderPatchHost.apply(unit, fileName, code));
     }
 
     static String rewrite(String fileName, String code) {

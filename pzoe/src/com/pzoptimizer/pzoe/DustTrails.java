@@ -172,6 +172,33 @@ final class DustTrails {
     }
 
     /** This frame's puffs for one player's camera, as the shader wants them, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, radius in squares, the shader's mud/dust/snow code) per puff, or null. */
+    static float[] world() {
+        if (used == 0) return null;
+        float[] out = new float[MAX * VpScreen.STRIDE];
+        int n = 0;
+        for (int j = 0; j < used && n < MAX; j++) {
+            int i = Math.floorMod(next - 1 - j, RING), o = i * F;
+            float age = clock - ring[o + 3];
+            boolean snow = ring[o + 5] > 1.5f;
+            boolean mud = !snow && ring[o + 5] > 0.5f;
+            float life = snow ? 1.3f : mud ? 0.6f : 3.2f;
+            if (age < 0f || age >= life) continue;
+            float f = age / life;
+            float slow = snow ? 1f - 0.5f * f : mud ? 1f : 0.6f;
+            float r = mud ? 0.07f : snow ? 0.12f + 0.55f * (float) Math.sqrt(f) : 0.25f + 1.2f * (float) Math.sqrt(f);
+            float alpha = ring[o + 4] * amount * (mud ? 0.9f * (1f - f) : snow ? 0.6f * (1f - f) * Math.min(1f, age * 10f)
+                : 0.32f * (1f - f) * (1f - f) * Math.min(1f, age * 6f));
+            int d = n++ * VpScreen.STRIDE;
+            out[d] = ring[o] + ring[o + 6] * age * slow;
+            out[d + 1] = ring[o + 1] + ring[o + 7] * age * slow;
+            out[d + 2] = ring[o + 2] + (mud ? 0.5f * age * (1.6f - 2.7f * age) : snow ? 0.3f * age * (1.4f - age) : 0.25f * f);
+            out[d + 3] = r;
+            out[d + 4] = mud ? -alpha : snow ? 2f + Math.min(alpha, 0.99f) : Math.min(alpha, 1f);
+        }
+        return n == 0 ? null : java.util.Arrays.copyOf(out, n * VpScreen.STRIDE);
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         if (used == 0) return null;
         PlayerCamera cam = IsoCamera.cameras[playerIndex];

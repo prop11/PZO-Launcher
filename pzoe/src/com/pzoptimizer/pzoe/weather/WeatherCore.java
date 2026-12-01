@@ -86,6 +86,7 @@ public final class WeatherCore {
             com.pzoptimizer.pzoe.water.WaterIce.load(gt);
             savedAt = hours;
         }
+        WeatherGen.climateTick(cm, hours);
         WeatherFronts.climateTick(cm, hours);
         com.pzoptimizer.pzoe.water.WaterIce.advance(cm.getTemperature(), hours);
         WeatherStorm.climateTick(hours);
@@ -94,7 +95,6 @@ public final class WeatherCore {
             save(gt);
             com.pzoptimizer.pzoe.water.WaterIce.save(gt);
         }
-        logMaybe(cm);
     }
 
     static int sandboxInt(String name, int dflt) {
@@ -135,7 +135,7 @@ public final class WeatherCore {
 
     private static void save(zombie.GameTime gt) {
         try {
-            gt.getModData().rawset(SAVE_KEY, "v=" + VERSION + ";" + WeatherFronts.saveText());
+            gt.getModData().rawset(SAVE_KEY, "v=" + VERSION + ";" + WeatherFronts.saveText() + ";" + WeatherGen.saveText());
         } catch (Throwable ignored) {
         }
     }
@@ -146,7 +146,7 @@ public final class WeatherCore {
     public static String encodeForClients() {
         if (!zombie.network.GameServer.server || ticks == 0) return null;
         return "v=" + VERSION + ";sim=" + (sim ? 1 : 0) + ";fx=" + (effects ? 1 : 0) + ";" + WeatherFronts.encode() + ";" + WeatherEvents.encode() + ";" + WeatherRegional.encode()
-            + ";" + WeatherAuthority.encode() + ";gsd=" + String.format(java.util.Locale.ROOT, "%.2f", com.pzoptimizer.pzoe.GroundSnow.depthNow())
+            + ";" + WeatherAuthority.encode() + ";" + WeatherGen.encode() + ";gsd=" + String.format(java.util.Locale.ROOT, "%.2f", com.pzoptimizer.pzoe.GroundSnow.depthNow())
             + ";waterIce=" + com.pzoptimizer.pzoe.water.WaterIce.remoteState();
     }
 
@@ -162,7 +162,8 @@ public final class WeatherCore {
         String sig = "sim" + sim + effects + WeatherEvents.encode().replaceAll("ice=[0-9.]+", "")
             + Math.round(WeatherEvents.hail * 4) + Math.round(WeatherFronts.preTarget * 5) + Math.round(WeatherFronts.mistTarget * 5) + Math.round(WeatherRegional.angleDeg / 15f)
             + Math.round(com.pzoptimizer.pzoe.GroundSnow.depthNow() * 5) + "m" + WeatherAuthority.mask
-            + "w" + com.pzoptimizer.pzoe.water.WaterIce.remoteState();
+            + "w" + com.pzoptimizer.pzoe.water.WaterIce.remoteState()
+            + "g" + (WeatherGen.on() ? 1 : 0) + WeatherGen.saveText() + Math.round(WeatherGen.refX / 500.0) + "," + Math.round(WeatherGen.refY / 500.0);
         sig = sig.replaceAll("hail=[0-9.]+", "");
         if (sig.equals(lastSig)) return null;
         lastSig = sig;
@@ -177,6 +178,7 @@ public final class WeatherCore {
             serverEngine = false;
             lastRemote = "";
             WeatherFronts.clearRemote();
+            WeatherGen.clearRemote();
             com.pzoptimizer.pzoe.water.WaterIce.apply("");
             return;
         }
@@ -221,12 +223,14 @@ public final class WeatherCore {
         }
     }
 
+    /** Every 30 s, from the end of WeatherFronts.post: the values after PZOE's frame, what gameplay reads now. */
     static void logMaybe(zombie.iso.weather.ClimateManager cm) {
         long now = System.currentTimeMillis();
         if (now - lastLogMs < 30_000) return;
         lastLogMs = now;
-        PZOLogger.info("[PZOE weather] " + stateText() + " precip=" + f2(cm.getPrecipitationIntensity()) + " fog=" + f2(cm.getFogIntensity())
-            + " wind=" + f2(cm.getWindIntensity()) + " cloud=" + f2(cm.getCloudIntensity()) + " temp=" + f2(cm.getTemperature()));
+        PZOLogger.info("[PZOE weather] " + stateText() + " final: precip=" + f2(cm.getPrecipitationIntensity()) + " snow=" + (cm.getPrecipitationIsSnow() ? 1 : 0)
+            + " fog=" + f2(cm.getFogIntensity()) + " wind=" + f2(cm.getWindIntensity()) + " cloud=" + f2(cm.getCloudIntensity())
+            + " temp=" + f2(cm.getTemperature()) + " humidity=" + f2(cm.getHumidity()));
     }
 
     private static String f2(float v) {
@@ -235,7 +239,8 @@ public final class WeatherCore {
 
     public static String stateText() {
         return "weatherRole=" + role + ";weatherSim=" + (behaviourOn() ? 1 : 0) + ";weatherFx=" + (effectsOn() ? 1 : 0)
-            + ";weatherServer=" + (serverEngine ? 1 : 0) + ";" + WeatherFronts.stateText() + ";" + WeatherLook.stateText() + ";" + WeatherAuthority.stateText();
+            + ";weatherServer=" + (serverEngine ? 1 : 0) + ";" + WeatherGen.stateText() + ";" + WeatherFronts.stateText() + ";" + WeatherLook.stateText()
+            + ";" + WeatherAuthority.stateText();
     }
 
     // ClimateManager patches
@@ -263,7 +268,7 @@ public final class WeatherCore {
 
     /** update(): simTick after weatherPeriod.update, WeatherFronts.post before updateWindTick. updateFx(): every IsoWeatherFX setter goes through WeatherLook. */
     public static boolean patchClimate(ClassNode node) {
-        int ticked = 0, posted = 0, fx = 0, body = 0, vanilla = 0;
+        int ticked = 0, posted = 0, fx = 0, body = 0, vanilla = 0, natural = 0;
         for (MethodNode m : node.methods) {
             if (m.name.equals("update") && m.desc.equals("()V")) {
                 for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
@@ -289,6 +294,8 @@ public final class WeatherCore {
                         posted++;
                     }
                 }
+            } else if (m.name.equals("updateValues") && m.desc.equals("()V")) {
+                natural += WeatherGen.patchNaturalFront(m);
             } else if (m.name.equals("getAirTemperatureForCharacter") && m.desc.equals("(Lzombie/characters/IsoGameCharacter;Z)F")) {
                 body += WeatherEffects.patchBodyAir(m);
             } else if (m.name.equals("updateFx") && m.desc.equals("()V")) {
@@ -318,6 +325,9 @@ public final class WeatherCore {
             PZOLogger.warn("[PZOE weather] ClimateManager didn't match (sim " + ticked + ", post " + posted + ", fx " + fx + ", body " + body + ", vanilla " + vanilla + "): left vanilla");
             return false;
         }
+        // The generator needs vanilla's own front out of the way; without it the rest still runs
+        WeatherGen.frontReady = natural == 1;
+        if (natural != 1) PZOLogger.warn("[PZOE weather] vanilla's natural front not found (" + natural + "): Living Weather generator off, vanilla weather generation stays");
         return true;
     }
 }

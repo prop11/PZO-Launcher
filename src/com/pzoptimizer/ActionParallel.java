@@ -169,6 +169,41 @@ public final class ActionParallel {
         t.start();
     }
 
+    /** AnimConditionMemo uses the same audit. */
+    static void ensureAuditStarted() {
+        if (!auditStarted) ensureAudit();
+    }
+
+    /**
+     * AnimConditionMemo: reading this slot twice in a row gives the same value and changes nothing. Plain variable
+     * slots, and callbacks the audit proved pure; the same rule as the worker reads.
+     */
+    static boolean pureForMemo(IAnimationVariableSlot slot) {
+        if (slot instanceof AnimationVariableSlotCallback<?> cb) {
+            Set<String> keys = pureKeys;
+            if (keys == null || !keys.contains(cb.getKey()) || CB_GET == null) return false;
+            Object get = CB_GET.get(cb);
+            return get != null && HOST_LAMBDA.get(get.getClass());
+        }
+        return PLAIN_SLOT.get(slot.getClass());
+    }
+
+    // Per class, so the name checks run once per class rather than once per read
+    private static final ClassValue<Boolean> PLAIN_SLOT = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> c) {
+            return c.getName().startsWith("zombie.core.skinnedmodel.advancedanimation.AnimationVariableSlot");
+        }
+    };
+    private static final ClassValue<Boolean> HOST_LAMBDA = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> c) {
+            String n = c.getName();
+            return n.startsWith("zombie.characters.IsoZombie$$Lambda") || n.startsWith("zombie.characters.IsoGameCharacter$$Lambda")
+                || n.startsWith("zombie.iso.IsoMovingObject$$Lambda");
+        }
+    };
+
     private static synchronized void ensureAudit() {
         if (auditStarted) return;
         auditStarted = true;

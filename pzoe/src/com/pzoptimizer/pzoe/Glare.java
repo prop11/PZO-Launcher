@@ -4,12 +4,12 @@ import java.util.ArrayList;
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
 import zombie.core.textures.Texture;
-import zombie.iso.IsoDirections;
 import zombie.iso.IsoCamera;
 import zombie.iso.IsoLightSource;
 import zombie.iso.IsoUtils;
 import zombie.iso.IsoWorld;
 import zombie.iso.PlayerCamera;
+import zombie.iso.SpriteDetails.IsoFlagType;
 import zombie.iso.objects.IsoFire;
 import zombie.iso.objects.IsoFireManager;
 import zombie.iso.objects.IsoLightSwitch;
@@ -24,7 +24,7 @@ import zombie.iso.sprite.IsoSpriteManager;
  *   uniform vec4 PZOGlareInfo;   count, rain 0..1, night 0..1, 1 = live
  *
  * Sources: the game's cone lights (headlights and torches, brighter the more they point toward the camera), active
- * outdoor lamps (street lights, porch lights; not the short-lived muzzle flash ones), and fires. The 24 nearest to
+ * outdoor lamps with lit sprites (street lights, porch lights), and fires. The 24 nearest to
  * player 0 within 30 squares. Main thread, from ScreenPass.main: lamps and fires picked 4 times a second, cone
  * lights every frame since they move.
  */
@@ -44,10 +44,6 @@ final class Glare {
     private static int fixedCount, allCount;
     private static long lastGather;
     private static final ArrayList<IsoGameCharacter.TorchInfo> torches = new ArrayList<>();
-    // Where the bulb sits on a lamp's sprite, from its lit overlay; NO_BULB = lamp has no overlay
-    private static final java.util.IdentityHashMap<IsoSprite, float[]> bulbs = new java.util.IdentityHashMap<>();
-    private static final float[] NO_BULB = new float[0];
-
     private Glare() {}
 
     /** Main thread, once a frame from ScreenPass.main while the shader asks. */
@@ -96,12 +92,7 @@ final class Glare {
             if (l == null || !l.isActive() || l.startlife > 0 || l.getRadius() < 4) continue;
             zombie.iso.IsoGridSquare sq = cell.getGridSquare(l.x, l.y, l.z);
             if (sq == null || !sq.isOutside()) continue;
-            float[] b = bulb(l);
-            if (b != null) {
-                fixedCount = offer(fixed, fixedCount, MAX, px, py, l.x, l.y, l.z, l.r, l.g, l.b, 0.8f, b[0], b[1]);
-            } else {
-                fixedCount = offer(fixed, fixedCount, MAX, px, py, l.x + 0.5f, l.y + 0.5f, l.z + 1.1f, l.r, l.g, l.b, 0.8f, 0f, 0f);
-            }
+            gatherLamp(l, px, py);
         }
         for (int i = 0, n = IsoFireManager.FireStack.size(); i < n; i++) {
             IsoFire f = IsoFireManager.FireStack.get(i);
@@ -111,29 +102,30 @@ final class Glare {
         }
     }
 
-    // The arm puts the bulb a tile or so off the pole's square, on a side that depends on the sprite. The lit overlay
-    // (<tileset>_on_<n>) is trimmed to just the lit part, so its centre is the bulb.
-    private static float[] bulb(IsoLightSource l) {
-        if (l.switches == null || l.switches.isEmpty()) return null;
-        IsoLightSwitch sw = l.switches.get(0);
-        IsoSprite s = sw == null ? null : sw.getSprite();
-        if (s == null || s.tilesetName == null) return null;
-        float[] b = bulbs.get(s);
-        if (b == null) {
-            IsoSprite on = IsoSpriteManager.instance.namedMap.get(s.tilesetName + "_on_" + s.tileSheetIndex);
-            Texture t = on == null ? null : on.getTextureForFrame(0, IsoDirections.N);
-            // Not loaded yet: try again next gather
-            if (on != null && (t == null || t.getWidth() <= 0)) return null;
-            b = NO_BULB;
-            if (t != null) {
-                float sc = t.getWidthOrig() == 64 && t.getHeightOrig() == 128 ? 2f : 1f;
-                b = new float[] {
-                    (t.getOffsetX() + t.getWidth() * 0.5f) * sc + on.soffX - sw.offsetX,
-                    (t.getOffsetY() + t.getHeight() * 0.5f) * sc + on.soffY - sw.offsetY};
-            }
-            bulbs.put(s, b);
+    private static void gatherLamp(IsoLightSource light, float px, float py) {
+        // Tile lighting also includes ground proxies for effects such as vehicle lightbars.
+        if (light.switches == null) return;
+        for (IsoLightSwitch sw : light.switches) {
+            IsoSprite sprite = sw == null ? null : sw.getSprite();
+            if (sprite == null || !sw.getProperties().has(IsoFlagType.HasLightOnSprite)
+                || !sw.shouldShowOnOverlay()) continue;
+            var overlay = sw.getOnOverlay();
+            IsoSprite on = overlay != null ? overlay.getParentSprite()
+                : sprite.tilesetName == null ? null
+                : IsoSpriteManager.instance.namedMap.get(sprite.tilesetName + "_on_" + sprite.tileSheetIndex);
+            Texture texture = on == null ? null : on.getTextureForFrame(
+                0, sw.getForwardIsoDirection(), sw.isUseSnowSprite());
+            if (texture == null || texture.getWidth() <= 0 || texture.getHeight() <= 0) continue;
+
+            // Match the sprite renderer's trim and the individual fixture's render offset.
+            float scale = texture.getWidthOrig() == 64 && texture.getHeightOrig() == 128 ? 2f : 1f;
+            float ox = (texture.getOffsetX() + texture.getWidth() * 0.5f) * scale + on.soffX - sw.offsetX;
+            float oy = (texture.getOffsetY() + texture.getHeight() * 0.5f) * scale + on.soffY
+                - sw.offsetY - sw.getRenderYOffset() * 2f;
+            fixedCount = offer(fixed, fixedCount, MAX, px, py, sw.getX(), sw.getY(), sw.getZ(),
+                light.r, light.g, light.b, 0.8f, ox, oy);
+            return;
         }
-        return b == NO_BULB ? null : b;
     }
 
     // The max nearest; a full list drops its farthest for a nearer one
@@ -169,6 +161,24 @@ final class Glare {
     }
 
     /** This frame's lights for one player's camera, as the shader wants them, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, brightness, r, g, b) per light, or null. */
+    static float[] world() {
+        int n = allCount;
+        if (n == 0) return null;
+        float[] out = new float[n * VpScreen.STRIDE];
+        for (int i = 0; i < n; i++) {
+            int o = i * F, d = i * VpScreen.STRIDE;
+            out[d] = all[o];
+            out[d + 1] = all[o + 1];
+            out[d + 2] = all[o + 2];
+            out[d + 3] = all[o + 6] * amount;
+            out[d + 4] = all[o + 3];
+            out[d + 5] = all[o + 4];
+            out[d + 6] = all[o + 5];
+        }
+        return out;
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         int n = allCount;
         if (n == 0) return null;

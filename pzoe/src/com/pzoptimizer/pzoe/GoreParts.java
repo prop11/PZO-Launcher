@@ -188,6 +188,12 @@ final class GoreParts {
     }
 
     static void draw(Texture texture, int tile, int angle, boolean flip, float x, float y, float scale, ColorInfo light, float alpha) {
+        draw(texture, tile, angle, flip, x, y, scale, light, alpha, 1f);
+    }
+
+    // roll: 1 = flat, smaller = turned edge-on (a part rolling over its long axis)
+    static void draw(Texture texture, int tile, int angle, boolean flip, float x, float y, float scale, ColorInfo light, float alpha,
+                     float roll) {
         float w, h, u0, v0, u1, v1;
         if (tile >= 0) {
             int px = (tile & 15) * 32, py = (tile >>> 4) * 20;
@@ -210,16 +216,20 @@ final class GoreParts {
             u0 = u1;
             u1 = u;
         }
-        quad(texture, angle, x, y, w, h, u0, v0, u1, v1, light.r, light.g, light.b, alpha);
+        quad(texture, angle, x, y, w, h * roll, u0, v0, u1, v1, light.r, light.g, light.b, alpha);
     }
 
     static void drawCaptured(Texture texture, int crop, int angle, float x, float y, ColorInfo light, float alpha) {
+        drawCaptured(texture, crop, angle, x, y, light, alpha, 1f);
+    }
+
+    static void drawCaptured(Texture texture, int crop, int angle, float x, float y, ColorInfo light, float alpha, float roll) {
         float left = (texture.getXStart() + texture.getXEnd()) * 0.5f;
         float top = (texture.getYStart() + texture.getYEnd()) * 0.5f;
         float radius = crop * 0.5f;
         float u = (texture.getXEnd() - texture.getXStart()) * radius / texture.getWidth();
         float v = (texture.getYEnd() - texture.getYStart()) * radius / texture.getHeight();
-        quad(texture, angle, x, y, radius, radius, left - u, top - v, left + u, top + v,
+        quad(texture, angle, x, y, radius, radius * roll, left - u, top - v, left + u, top + v,
             light.r, light.g, light.b, alpha);
     }
 

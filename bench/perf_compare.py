@@ -16,6 +16,7 @@ Uses the same in-engine BenchmarkHarness route as fsr_compare.py, run twice on b
   pzo_nonewfixes  as pzo, with the flies fix and chunk mip cap off (newfixes=0)
   pzo_treebake  as pzo, with distant trees baked into chunk textures (treebake=1)
   pzo_luajit / pzo_noluajit  as pzo, with the Lua compiler forced on / off (luajit=1 / luajit=0)
+  pzo_noluajit_nocache  compiler off and the Lua method lookup cache off too (methodcache=0)
   pzo_firstbake  as pzo, with distant first bakes spread over frames (firstbake=1)
   pzo_no18  as pzo, with the options new in 1.8 off (new18=0)
   pzo_g1  as pzo, with G1 (1.9 pause target) instead of ZGC
@@ -108,6 +109,12 @@ def main():
     ap.add_argument("--out", default=os.path.join(fc.ZOMBOID, "pzo_bench", "perf_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S")))
     ap.add_argument("--source", help="Mode/SaveName for the bench template (default: current latest save)")
     ap.add_argument("--refresh-template", action="store_true")
+    ap.add_argument("--template", default=fc.TEMPLATE_NAME,
+                    help="bench save to run (in the --source mode folder, Apocalypse by default), e.g. pzo-bench-alife")
+    ap.add_argument("--alife-scene", action="store_true",
+                    help="spawn Project A-Life's perf lab scene (100 zombies, 8 NPCs, fixed seed) when warm-up starts")
+    ap.add_argument("--luasample", action="store_true",
+                    help="sample the game's Lua call stack during routes; writes lua_profile.txt into each run folder")
     ap.add_argument("--zooms", default="1.0,2.0")
     ap.add_argument("--route-tiles", type=int, default=40)
     ap.add_argument("--route-speed", type=float, default=8.0)
@@ -133,14 +140,20 @@ def main():
 
     if fc.game_running():
         sys.exit("Project Zomboid is already running - close it first.")
+    existing = os.path.isdir(os.path.join(fc.SAVES, "Apocalypse", args.template))
     if args.source:
         mode, name = args.source.replace("\\", "/").split("/", 1)
         source = (mode, name)
+    elif args.template != fc.TEMPLATE_NAME and existing and not args.refresh_template:
+        # A named bench save that already exists needs no source save
+        source = ("Apocalypse", args.template)
     else:
         source = fc.read_latest_save()
         if source[1] in (fc.WORK_NAME, fc.TEMPLATE_NAME):
             sys.exit("latestSave.ini points at the bench save (an interrupted run?); pass --source Mode/SaveName")
-    mode, template = fc.ensure_template(source, args.refresh_template)
+    if args.refresh_template and source[1] == args.template:
+        sys.exit("--refresh-template needs --source pointing at another save")
+    mode, template = fc.ensure_template(source, args.refresh_template, args.template)
     os.makedirs(args.out, exist_ok=True)
 
     launcher_json = os.path.join(args.game_dir, "ProjectZomboid64.json")
@@ -179,6 +192,9 @@ def main():
                     extra["luajit"] = 1
                 if run == "pzo_noluajit":
                     extra["luajit"] = 0
+                if run == "pzo_noluajit_nocache":
+                    extra["luajit"] = 0
+                    extra["methodcache"] = 0
                 if run == "pzo_firstbake":
                     extra["firstbake"] = 1
                 if run == "pzo_no18":
@@ -204,6 +220,10 @@ def main():
                 extra.update({"weather": args.weather, "time": args.time, "route": args.route, "route_dir": args.route_dir})
                 if args.plan:
                     extra["plan"] = args.plan
+                if args.luasample:
+                    extra["luasample"] = 1
+                if args.alife_scene:
+                    extra["alife_scene"] = 1
                 data = fc.run_game(args, mode, template, label, run_dir, [], extra)
                 if data is None:
                     print("  no results.json (see %s)" % run_dir)

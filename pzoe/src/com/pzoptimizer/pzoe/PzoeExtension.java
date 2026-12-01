@@ -83,6 +83,8 @@ public final class PzoeExtension implements Extension {
         s.add(com.pzoptimizer.pzoe.weather.WeatherAuthority.FLOAT_CLASS.replace('/', '.'));
         s.add(com.pzoptimizer.pzoe.weather.WeatherAuthority.BOOL_CLASS.replace('/', '.'));
         s.add(WeatherStorm.THUNDER_CLASS.replace('/', '.'));
+        s.add(com.pzoptimizer.pzoe.weather.WeatherGen.VALUES_CLASS.replace('/', '.'));
+        s.add(com.pzoptimizer.pzoe.weather.WeatherGen.FLUIDS_CLASS.replace('/', '.'));
         return s;
     }
 
@@ -152,8 +154,13 @@ public final class PzoeExtension implements Extension {
             }
             case GoreCore.CHUNK -> logged(AsmSupport.transform(cur, loader, "IsoChunk blood splat", GoreCore::patchChunk),
                 "IsoChunk.addBloodSplat: no chunk re-bake per splat while Ground Blood draws them");
-            case FireEvents.FIRE -> logged(AsmSupport.transform(cur, loader, "IsoFire aftermath", FireEvents::patchFire),
-                "IsoFire: distinguish spread and record heat damage");
+            case FireEvents.FIRE -> {
+                byte[] after = logged(AsmSupport.transform(cur, loader, "IsoFire aftermath", FireEvents::patchFire),
+                    "IsoFire: distinguish spread and record heat damage");
+                byte[] rain = logged(AsmSupport.transform(after != null ? after : cur, loader, "IsoFire local rain",
+                    com.pzoptimizer.pzoe.weather.WeatherGen::patchFire), "IsoFire: rain stops a fire spreading only where it rains");
+                yield rain != null ? rain : after;
+            }
             case FireEvents.MANAGER -> logged(AsmSupport.transform(cur, loader, "IsoFireManager ignition", FireEvents::patchManager),
                 "IsoFireManager: record ignition for accepted fires");
             case GoreCore.SQUARE -> {
@@ -172,6 +179,8 @@ public final class PzoeExtension implements Extension {
                 "FBORenderSnow.RenderSnow/gridSquareIsSnow: vanilla snow tiles off and snow checks follow Better Ground Snow while it draws");
             case Precipitation.WEATHER_FX -> logged(AsmSupport.transform(cur, loader, "IsoWeatherFX precipitation", Precipitation::patchWeatherFx),
                 "IsoWeatherFX: rain and snow particles replaced by the GPU pass while Better Rain and Snow is on");
+            case WaterSwimming.FOOTSTEP -> logged(AsmSupport.transform(cur, loader, "ParameterFootstepMaterial swimming", WaterSwimming::patchFootstep),
+                "ParameterFootstepMaterial: swimmers' strokes sound like water");
             case PuddleSplash.FOOTSTEP2 -> logged(AsmSupport.transform(cur, loader, "ParameterFootstepMaterial2 puddles", PuddleSplash::patchFootstep2),
                 "ParameterFootstepMaterial2: footsteps splash in any drawn puddle, not only full-depth ones");
             case NaturalGround.SPRITE -> logged(AsmSupport.transform(cur, loader, "IsoSprite natural ground", NaturalGround::patchSprite),
@@ -189,7 +198,11 @@ public final class PzoeExtension implements Extension {
                     "IsoGameCharacter.getWeatherHearingMultiplier: PZOE weather wind and hail cover noise");
                 byte[] smoke = logged(AsmSupport.transform(hearing != null ? hearing : cur, loader,
                     "IsoGameCharacter smoke exposure", SmokeExposure::patchBlur), "IsoGameCharacter.getBlurFactor: smoke exposure");
-                yield smoke != null ? smoke : hearing;
+                byte[] soFar = smoke != null ? smoke : hearing;
+                byte[] swim = logged(AsmSupport.transform(soFar != null ? soFar : cur, loader,
+                    "IsoGameCharacter swim turning", WaterSwimming::patchTurning),
+                    "IsoGameCharacter.shouldBeTurningAround/90: no on-the-spot turn animations while swimming");
+                yield swim != null ? swim : soFar;
             }
             case com.pzoptimizer.pzoe.weather.WeatherEffects.VEHICLE -> {
                 byte[] weather = logged(AsmSupport.transform(cur, loader, "BaseVehicle weather grip", com.pzoptimizer.pzoe.weather.WeatherEffects::patchVehicle),
@@ -212,14 +225,45 @@ public final class PzoeExtension implements Extension {
                     "ThunderStorm: sheltered strikes and rumbles");
                 yield audio != null ? audio : storm;
             }
-            case com.pzoptimizer.pzoe.weather.WeatherAuthority.FLOAT_CLASS -> logged(AsmSupport.transform(cur, loader, "ClimateFloat writers", com.pzoptimizer.pzoe.weather.WeatherAuthority::patchFloat),
-                "ClimateFloat setters: PZOE weather follows other mods' climate values");
-            case com.pzoptimizer.pzoe.weather.WeatherAuthority.BOOL_CLASS -> logged(AsmSupport.transform(cur, loader, "ClimateBool writers", com.pzoptimizer.pzoe.weather.WeatherAuthority::patchBool),
-                "ClimateBool setters: PZOE weather follows other mods' snow");
+            case com.pzoptimizer.pzoe.weather.WeatherAuthority.FLOAT_CLASS -> {
+                byte[] writers = logged(AsmSupport.transform(cur, loader, "ClimateFloat writers", com.pzoptimizer.pzoe.weather.WeatherAuthority::patchFloat),
+                    "ClimateFloat setters: PZOE weather follows other mods' climate values");
+                byte[] gen = logged(AsmSupport.transform(writers != null ? writers : cur, loader, "ClimateFloat base layer",
+                    com.pzoptimizer.pzoe.weather.WeatherGen::patchFloatCalc), "ClimateFloat.calculate: PZOE Living Weather base values");
+                yield gen != null ? gen : writers;
+            }
+            case com.pzoptimizer.pzoe.weather.WeatherAuthority.BOOL_CLASS -> {
+                byte[] writers = logged(AsmSupport.transform(cur, loader, "ClimateBool writers", com.pzoptimizer.pzoe.weather.WeatherAuthority::patchBool),
+                    "ClimateBool setters: PZOE weather follows other mods' snow");
+                byte[] gen = logged(AsmSupport.transform(writers != null ? writers : cur, loader, "ClimateBool base layer",
+                    com.pzoptimizer.pzoe.weather.WeatherGen::patchBoolCalc), "ClimateBool.calculate: PZOE Living Weather rain or snow");
+                yield gen != null ? gen : writers;
+            }
+            case com.pzoptimizer.pzoe.weather.WeatherGen.VALUES_CLASS -> logged(AsmSupport.transform(cur, loader, "ClimateValues cloudy palette",
+                com.pzoptimizer.pzoe.weather.WeatherGen::patchValues), "ClimateValues.getCloudyT: PZOE Living Weather overcast colours");
+            case com.pzoptimizer.pzoe.weather.WeatherGen.FLUIDS_CLASS -> logged(AsmSupport.transform(cur, loader, "Rain barrels local rain",
+                com.pzoptimizer.pzoe.weather.WeatherGen::patchFluids), "FluidContainerUpdateSystem.updateEntity: rain collectors get the rain at their own square");
             case AutumnTrees.TREE -> logged(AsmSupport.transform(cur, loader, "IsoTree autumn colours", AutumnTrees::patch),
                 "IsoTree.renderInner: Autumn Colours tint each tree its own way");
             case WeatherCore.CLIMATE_CLASS -> logged(AsmSupport.transform(cur, loader, "ClimateManager weather", WeatherCore::patchClimate),
                 "ClimateManager: PZOE weather tick and weather look");
+            // Only loaded with the 3D camera mod: PZOE's effects in its 3D view
+            case com.pzoptimizer.pzoe.vp.VpHooks.DRAWS -> {
+                byte[] draws = logged(AsmSupport.transform(cur, loader, "Viewpoint draw points",
+                    com.pzoptimizer.pzoe.vp.VpHooks::patchDraws), "Viewpoint AddonDraws: PZOE effects in its 3D view");
+                if (draws != null) VpScreen.install();
+                yield draws;
+            }
+            case com.pzoptimizer.pzoe.vp.VpHooks.SNOW -> logged(AsmSupport.transform(cur, loader, "Viewpoint snow stand-down",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchSnow), "Viewpoint SnowPass: stands down while PZOE ground snow draws");
+            case com.pzoptimizer.pzoe.vp.VpHooks.BLOOD -> logged(AsmSupport.transform(cur, loader, "Viewpoint blood stand-down",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchBlood), "Viewpoint BloodPass: stands down while PZOE ground blood draws");
+            case com.pzoptimizer.pzoe.vp.VpHooks.WEATHER -> logged(AsmSupport.transform(cur, loader, "Viewpoint puddle stand-down",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchWeather), "Viewpoint WeatherPass.drawPuddles: stands down while PZOE puddles or wet ground draw");
+            case com.pzoptimizer.pzoe.vp.VpHooks.MUZZLE -> logged(AsmSupport.transform(cur, loader, "Viewpoint muzzle light stand-down",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchMuzzle), "Viewpoint MuzzleFlashes.snapshot: gives way while PZOE bursts draw");
+            case com.pzoptimizer.pzoe.vp.VpHooks.RENDERER -> logged(AsmSupport.transform(cur, loader, "Viewpoint g-buffer point",
+                com.pzoptimizer.pzoe.vp.VpHooks::patchRenderer), "Viewpoint WorldRenderer.drawWorld: PZOE g-buffer point");
             default -> null;
         };
         byte[] base = own != null ? own : out;
@@ -253,6 +297,8 @@ public final class PzoeExtension implements Extension {
                 "IsoZombieGiblets: PZOE gore draws its own gibs");
             case GoreCore.GAME_TIME -> logged(AsmSupport.transform(cur, loader, "GameTime gore", GoreCore::patchGameTime),
                 "GameTime.getSlomoMultiplier: PZOE gore hit-stop and kill cam (single player)");
+            case GoreCore.TRAP -> logged(AsmSupport.transform(cur, loader, "IsoTrap gore", GoreCore::patchTrap),
+                "IsoTrap.explosion: PZOE gore blast centre for explosion kills");
             case com.pzoptimizer.pzoe.gore.GoreAtlas.ATLAS -> logged(AsmSupport.transform(cur, loader, "DeadBodyAtlas key gore",
                 com.pzoptimizer.pzoe.gore.GoreAtlas::patchAtlas), "DeadBodyAtlas.getBodyKey: PZOE gore corpses get their own picture");
             case com.pzoptimizer.pzoe.gore.GoreAtlas.JOB -> {
@@ -524,6 +570,13 @@ public final class PzoeExtension implements Extension {
             // Radio forecast: the PZOE weather events on a day (0 today, 1 tomorrow), "FogBank,Gale"
             case "weatherForecast":
                 return com.pzoptimizer.pzoe.weather.WeatherEvents.forecast(a instanceof Number n ? n.intValue() : 0);
+            // Living Weather: a day's forecast for the radio (0 today), on or off, and the rain at a square (crops)
+            case "weatherGenForecast":
+                return com.pzoptimizer.pzoe.weather.WeatherGen.forecast(a instanceof Number n ? n.intValue() : 0);
+            case "weatherGenOn":
+                return com.pzoptimizer.pzoe.weather.WeatherGen.on();
+            case "weatherPrecipAt":
+                return a instanceof Number x && b instanceof Number y ? Double.valueOf(com.pzoptimizer.pzoe.weather.WeatherGen.precipAtApi(x.doubleValue(), y.doubleValue())) : null;
             case "weatherApply":
                 WeatherCore.applyRemote(a == null ? "" : a.toString());
                 return Boolean.TRUE;

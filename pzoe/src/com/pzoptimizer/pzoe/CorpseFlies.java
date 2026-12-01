@@ -149,6 +149,26 @@ final class CorpseFlies {
     }
 
     /** This frame's flies for one player's camera, or null with none. */
+    /** The 3D camera mod's 3D view: (x, y, level, flies, seed) per corpse, or null. */
+    static float[] world() {
+        int n = count;
+        if (n == 0 || fliesK <= 0.01f) return null;
+        float[] out = new float[n * VpScreen.STRIDE];
+        int k = 0;
+        for (int i = 0; i < n; i++) {
+            int o = i * F;
+            float f = flies(bodies[o + 3]) * fliesK * Math.min(2f, amount);
+            if (f < 0.5f) continue;
+            int d = k++ * VpScreen.STRIDE;
+            out[d] = bodies[o];
+            out[d + 1] = bodies[o + 1];
+            out[d + 2] = bodies[o + 2];
+            out[d + 3] = Math.min(16f, f);
+            out[d + 4] = bodies[o + 4];
+        }
+        return k == 0 ? null : java.util.Arrays.copyOf(out, k * VpScreen.STRIDE);
+    }
+
     static float[] project(int playerIndex, float zoom, int texW, int texH) {
         int n = count;
         if (n == 0 || playerIndex != 0 || fliesK <= 0.01f) return null;
@@ -184,6 +204,11 @@ final class CorpseFlies {
         }
         uploaded = d;
         GL20.glUniform4f(locInfo, n, 0f, 0f, n > 0 ? 1f : 0f);
+    }
+
+    /** The stains as the chunk shader gets them (8 floats a corpse), for the 3D view's ground pass. */
+    static float[] stains() {
+        return published;
     }
 
     /** A new or rebuilt chunk program: send the stains again. */

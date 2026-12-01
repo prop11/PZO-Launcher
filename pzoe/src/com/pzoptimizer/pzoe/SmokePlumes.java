@@ -360,6 +360,36 @@ final class SmokePlumes {
         return out == null && rooms == null ? null : new Projection(out, depth, visible, tile, scene, rooms);
     }
 
+    /**
+     * The 3D camera mod's 3D view: this frame's plumes in world squares, VpScreen.STRIDE floats each (x, y, level, size in
+     * squares, the shader's material/seed/intensity), or null. Room smoke has no 3D shape yet and is left out.
+     */
+    static float[] world(int playerIndex) {
+        if (count == 0) return null;
+        IsoPlayer player = IsoPlayer.players[playerIndex];
+        IsoGridSquare playerSquare = player == null ? null : player.getCurrentSquare();
+        if (playerSquare == null) return null;
+        IsoRoom visibleRoom = playerSquare.getRoom();
+        float[] out = new float[count * VpScreen.STRIDE];
+        int n = 0;
+        for (int i = 0; i < count; i++) {
+            if (sourceRooms[i] != null && sourceRooms[i] != visibleRoom) continue;
+            int o = i * STRIDE;
+            if (profiles[i] == INDOOR_FLAME || profiles[i] == INDOOR_FURNITURE) {
+                IsoGridSquare source = playerSquare.getCell().getGridSquare((int) Math.floor(src[o]),
+                    (int) Math.floor(src[o + 1]), (int) src[o + 2]);
+                if (source == null || !source.isCouldSee(playerIndex)) continue;
+            }
+            int d = n++ * VpScreen.STRIDE;
+            out[d] = src[o];
+            out[d + 1] = src[o + 1];
+            out[d + 2] = src[o + 2];
+            out[d + 3] = src[o + 3];
+            out[d + 4] = profiles[i] * 256 + seeds[i] + 0.5f * src[o + 4];
+        }
+        return n == 0 ? null : java.util.Arrays.copyOf(out, n * VpScreen.STRIDE);
+    }
+
     private static RoomProjection projectRooms(int playerIndex, IsoGridSquare viewer, PlayerCamera cam, float zoom,
                                                int w, int h, float left, float bottom, float tile, boolean hasDepth) {
         if (viewer == null || roomSmoke.rooms().isEmpty()) return null;
