@@ -55,10 +55,10 @@ def read_latest_save():
     return lines[1], lines[0]   # (game mode, save name)
 
 
-def ensure_template(source, refresh):
+def ensure_template(source, refresh, template_name=TEMPLATE_NAME):
     mode, name = source
     src = os.path.join(SAVES, mode, name)
-    template = os.path.join(SAVES, mode, TEMPLATE_NAME)
+    template = os.path.join(SAVES, mode, template_name)
     if refresh and os.path.isdir(template):
         shutil.rmtree(template)
     if not os.path.isdir(template):

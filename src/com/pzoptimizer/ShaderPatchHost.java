@@ -158,6 +158,17 @@ public final class ShaderPatchHost {
         return anyLive;
     }
 
+    static boolean hasLiveModelPatch() {
+        if (!anyLive) return false;
+        for (Patch patch : committed.patches.values()) {
+            if (!patch.on) continue;
+            for (String file : patch.files) {
+                if (file.startsWith("basiceffect")) return true;
+            }
+        }
+        return false;
+    }
+
     // Set on each commit, so the per-draw check is one field read
     private static volatile boolean anyLive;
 

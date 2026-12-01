@@ -365,21 +365,25 @@ class Wizard:
             self.button(self.footer, "Close", self.close).pack(side="right")
             return
         actions = ("update", "repair", "uninstall") if core.installed(self.game) else ("install",)
+        if self.game.platform == "Windows" and self.game.engine.is_file():
+            actions += ("migrate",)
         self.action = self.action if self.action in actions else actions[0]
         self.label(self.body, "Setup action", bold=True).pack(fill="x", pady=(17, 7))
         strip = self.tk.Frame(self.body, bg=BG)
         strip.pack(fill="x")
         for action in actions:
-            button = self.button(strip, action.title(), lambda a=action: self.set_action(a), self.action == action)
+            title = "Config Migrator" if action == "migrate" else action.title()
+            button = self.button(strip, title, lambda a=action: self.set_action(a), self.action == action)
             button.pack(side="left", padx=(0, 7))
         descriptions = {
             "install": "Install the engine and configure the game launcher.",
             "update": "Replace the engine and refresh the launcher settings.",
             "repair": "Keep the installed engine and rebuild the launcher settings.",
             "uninstall": "Remove PZO and restore the game's launch settings.",
+            "migrate": "Update the Steam launcher settings using the installed PZO engine.",
         }
         self.label(self.body, descriptions[self.action], color=MUTED).pack(fill="x", pady=(6, 0))
-        if self.game.platform == "Windows" and self.action != "uninstall":
+        if self.game.platform == "Windows" and self.action not in ("uninstall", "migrate"):
             self.label(self.body, "Launch method", bold=True).pack(fill="x", pady=(14, 5))
             mode = self.ttk.Combobox(self.body, state="readonly", values=list(MODE_NAMES.values()))
             mode.current(list(MODE_NAMES).index(self.mode))
@@ -388,6 +392,8 @@ class Wizard:
         self.button(self.footer, "Exit", self.close).pack(side="left")
         if self.action == "uninstall":
             self.button(self.footer, "Review changes", self.prepare, True).pack(side="right")
+        elif self.action == "migrate":
+            self.button(self.footer, "Open Config Migrator", self.open_migrator, True).pack(side="right")
         else:
             self.button(self.footer, "Configure JVM", self.configure_jvm, True).pack(side="right")
 
@@ -398,6 +404,27 @@ class Wizard:
 
     def set_mode(self, mode):
         self.mode = mode
+
+    def open_migrator(self):
+        self.screen(0, "Config Migrator", "Close Project Zomboid before updating the Steam launcher configuration.")
+        card = self.card(accent=True)
+        self.label(card, str(self.game.configs[0]), bg=PANEL, wraplength=500, justify="left").pack(fill="x")
+        self.button(self.footer, "Back", self.detect).pack(side="left")
+        self.button(self.footer, "Run Migrator", self.run_migrator, True).pack(side="right")
+
+    def run_migrator(self):
+        self.screen(3, "Config Migrator", "Checking and updating the Steam launcher configuration.")
+        self.progress_bar(self.body)
+        game = self.game
+        self.work(lambda report: core.migrate_config(game), self.migration_complete)
+
+    def migration_complete(self, changed):
+        self.jvm_settings = self.jvm_values = None
+        self.mode = core.previous_mode(self.game)
+        status = "Launcher configuration updated." if changed else "Launcher configuration is already up to date."
+        self.screen(0, "Config Migrator", status)
+        self.button(self.footer, "Back to setup", self.detect).pack(side="left")
+        self.button(self.footer, "Done", self.close, True).pack(side="right")
 
     def configure_jvm(self):
         if self.jvm_settings is not None:
@@ -473,7 +500,7 @@ class Wizard:
             try:
                 releases = core.recent_releases()
             except Exception as error:
-                log("release list failed: " + "".join(traceback.format_exception_only(type(error), error)).strip())
+                log("release list failed:\n" + "".join(traceback.format_exception(type(error), error, error.__traceback__)))
                 self.events.put((None, "releases", (None, str(error) or type(error).__name__)))
             else:
                 self.events.put((None, "releases", (releases, "")))
@@ -610,6 +637,8 @@ class Wizard:
             instruction = "Start Project Zomboid using its game launcher."
         elif self.mode == "alternative":
             instruction = f"Start the game with {core.SCRIPT} in the game folder."
+        elif self.mode == "both":
+            instruction = f"Start the game from Steam or run {core.SCRIPT} in the game folder."
         else:
             instruction = "Start Project Zomboid from Steam or the game launcher."
         # The panel uses the mascot's own backdrop colour so its square edge disappears
@@ -633,6 +662,12 @@ class Wizard:
         if self.stage == 0:
             self.notice = str(error)
             self.detect()
+            return
+        if self.action == "migrate":
+            self.screen(0, "Config Migrator", "The launcher configuration could not be migrated.")
+            self.details(str(error).splitlines())
+            self.button(self.footer, "Back", self.open_migrator).pack(side="left")
+            self.button(self.footer, "Close", self.close).pack(side="right")
             return
         self.screen(self.stage, "Setup could not continue", "Read the error below, then return to the installation screen to retry.")
         self.details(str(error).splitlines() + ["", f"Setup log: {LOG_PATH}"])

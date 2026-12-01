@@ -17,6 +17,8 @@ import com.pzoptimizer.shaded.asm.tree.MethodNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import java.io.File;
 import java.io.InputStream;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -43,7 +45,7 @@ import java.util.zip.ZipFile;
  *
  * The cull sort guard only acts outside its own view: there its sort also picks which zombies get models for its 3D
  * camera. Its zombie posing has no bridge to guard; it has a setting of its own that it never saves, which I turn off
- * while BoneBatch runs.
+ * while BoneBatch runs. BoneBatch sits out any loop in which its posing is still live.
  *
  * Game methods where its advice only watches, or only lowers the result (the scheduler's sim level), go in KEEP: PZO's
  * patch on them stays next to the advice. That is decided per class load, so it follows the setting at launch.
@@ -156,6 +158,10 @@ public final class SharedPatchTakeover {
     private static volatile boolean ownView = true;
     private static volatile Boolean skeletonApplied;
     private static volatile boolean skeletonFailed;
+    private static volatile Object skeletonToggle;
+    private static volatile Method toggleGet, toggleSet;
+    private static volatile MethodHandle posingFlag;
+    private static volatile boolean posingUnknown;
 
     static {
         for (int i = 0; i < FEATURES; i++) {
@@ -269,22 +275,52 @@ public final class SharedPatchTakeover {
         ownView = ViewpointStanddownGovernor.isOwnViewActive();
         if (skeletonFailed) return;
         boolean takeOver = active && postupdateInstalled && BoneBatch.isActive();
-        Boolean applied = skeletonApplied;
-        if (applied != null && applied == takeOver) return;
-        skeletonApplied = takeOver;
         try {
-            ClassLoader loader = ClassSightings.viewpointLoader;
-            Class<?> port = Class.forName(PKG + ".sim.SkeletonPort", true, loader);
-            Field on = port.getDeclaredField("ON");
-            on.setAccessible(true);
-            Object toggle = on.get(null);
-            Method set = toggle.getClass().getMethod("set", boolean.class);
+            if (skeletonToggle == null) {
+                Class<?> port = Class.forName(PKG + ".sim.SkeletonPort", true, ClassSightings.viewpointLoader);
+                Field on = port.getDeclaredField("ON");
+                on.setAccessible(true);
+                Object toggle = on.get(null);
+                toggleGet = toggle.getClass().getMethod("get");
+                toggleSet = toggle.getClass().getMethod("set", boolean.class);
+                skeletonToggle = toggle;
+            }
+            // Checked every frame, not once: the mod reads its settings again (a world load) and turns it back on.
             // Never saved in its release builds, so this lasts for the session only
-            set.invoke(toggle, !takeOver);
-            PZOLogger.info("[SharedPatchTakeover] zombie posing: " + (takeOver ? "BoneBatch" : "left to the 3D camera mod"));
+            if ((Boolean) toggleGet.invoke(skeletonToggle) == takeOver) toggleSet.invoke(skeletonToggle, !takeOver);
+            Boolean applied = skeletonApplied;
+            if (applied == null || applied != takeOver) {
+                skeletonApplied = takeOver;
+                PZOLogger.info("[SharedPatchTakeover] zombie posing: " + (takeOver ? "BoneBatch" : "left to the 3D camera mod"));
+            }
         } catch (Throwable t) {
             skeletonFailed = true;
             PZOLogger.warn("[SharedPatchTakeover] zombie posing toggle not found, left as it is: " + t);
+        }
+    }
+
+    /**
+     * BoneBatch, once a postupdate: true while the mod's own zombie posing is live. It copies ON into its private
+     * "on" only at the end of postupdate, so after ON flips it still poses for the rest of that loop, and BoneBatch
+     * deferring zombies in the same loop leaves holes in its batch (NPE in SkeletonPort.animated).
+     */
+    static boolean modPosing() {
+        if (posingUnknown) return true;
+        ClassLoader loader = ClassSightings.viewpointLoader;
+        if (loader == null) return false;
+        try {
+            MethodHandle h = posingFlag;
+            if (h == null) {
+                Field f = Class.forName(PKG + ".sim.SkeletonPort", true, loader).getDeclaredField("on");
+                f.setAccessible(true);
+                posingFlag = h = MethodHandles.lookup().unreflectGetter(f);
+            }
+            return (boolean) h.invoke();
+        } catch (Throwable t) {
+            // Another build of the mod: keep BoneBatch away from its zombies rather than guess
+            posingUnknown = true;
+            PZOLogger.warn("[SharedPatchTakeover] can't tell whether the 3D camera mod poses zombies, BoneBatch stays off next to it: " + t);
+            return true;
         }
     }
 

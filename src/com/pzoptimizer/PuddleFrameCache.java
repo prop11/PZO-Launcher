@@ -93,6 +93,12 @@ public final class PuddleFrameCache {
 
     private PuddleFrameCache() {}
 
+    static float[] renderVertices(int state, int player) {
+        if (!active || broken || dataField == null || player < 0 || player >= 4) return null;
+        Object[][] frames = (Object[][]) renderDataField.get(IsoPuddles.getInstance());
+        return state >= 0 && state < frames.length ? (float[]) dataField.get(frames[state][player]) : null;
+    }
+
     /** Start of FBORenderLevels.clearCachedSquares(level): the level group is being re-baked. */
     public static void baked(FBORenderLevels renderLevels, int level) {
         Levels s = states.get(renderLevels);

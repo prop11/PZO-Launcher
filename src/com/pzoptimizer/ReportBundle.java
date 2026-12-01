@@ -13,7 +13,8 @@ import java.util.zip.ZipOutputStream;
 /**
  * One zip with everything a bug report needs, made from the bug report popup: console.txt, pzo_engine.log (and the one from the session before), the PZO
  * settings and status files, the game's launch config and a summary (Lua's mod list and engine state plus the
- * diagnostics report), the mod lists, plus any JVM crash logs (hs_err_pid*.log) from the last day. Saved in the Zomboid folder and
+ * diagnostics report), the mod lists, plus any JVM crash logs (hs_err_pid*.log) and Windows' crash records of the game
+ * (crash/windows_events.txt) from the last day. Saved in the Zomboid folder and
  * shown in the file manager so it can be dragged into an issue.
  *
  * Reports get posted in public, so every file is scrubbed on the way in: the user folder name in paths, Steam IDs,
@@ -73,6 +74,10 @@ public final class ReportBundle {
                 addFile(z, new File(gameDir, ZomboidConfigMigrator.TARGET_JSON_NAME), ZomboidConfigMigrator.TARGET_JSON_NAME, steamName);
                 for (File crash : recentCrashLogs(gameDir)) {
                     addFile(z, crash, "crash/" + crash.getName(), steamName);
+                }
+                java.util.List<String> records = WindowsCrashEvents.since(System.currentTimeMillis() - CRASH_LOG_MAX_AGE_MS, "");
+                if (!records.isEmpty()) {
+                    addText(z, "crash/windows_events.txt", scrubText(String.join("\n", records) + "\n", steamName));
                 }
             }
             PZOLogger.info("[ReportBundle] Wrote " + out.getAbsolutePath());

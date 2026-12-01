@@ -200,6 +200,17 @@ public final class BenchmarkHarness {
                 LuaJit.active = luaJitForced;
                 notes.add("Lua compiler " + (luaJitForced ? "on" : "off") + " (luajit=" + cfg.get("luajit") + ")");
             }
+            if (cfg.containsKey("methodcache")) {
+                methodCacheForced = "1".equals(cfg.get("methodcache"));
+                LuaLookupCache.active = methodCacheForced;
+                notes.add("Lua method lookup cache " + (methodCacheForced ? "on" : "off") + " (methodcache=" + cfg.get("methodcache") + ")");
+            }
+            alifeScene = "1".equals(cfg.get("alife_scene"));
+            if ("1".equals(cfg.get("luasample"))) {
+                long us = cfg.containsKey("luasample_us") ? Long.parseLong(cfg.get("luasample_us").trim()) : 1000L;
+                LuaSampler.start(us);
+                notes.add("Lua sampler every " + us + " us during routes (luasample=1)");
+            }
             if (cfg.containsKey("luadirect")) {
                 luaDirectForced = "1".equals(cfg.get("luadirect"));
                 LuaJit.directCalls = luaDirectForced;
@@ -328,6 +339,7 @@ public final class BenchmarkHarness {
     static volatile boolean new18ForcedOff = false;
     // luajit=0/1: the Lua compiler held off or on whatever the Lua settings send; null when the run doesn't say
     static volatile Boolean luaJitForced = null;
+    static volatile Boolean methodCacheForced = null;
     static volatile Boolean luaDirectForced = null;
     static final java.util.Set<String> NEW_18_KEYS = java.util.Set.of("JVM_UsingPlayerTrack", "JVM_TranslucentNearBake",
         "JVM_LightInfoOnce", "JVM_CollapseMemo", "JVM_CutawayVisitTrim", "JVM_FogWalkSkip", "JVM_FirstBakeBudget");
@@ -411,6 +423,7 @@ public final class BenchmarkHarness {
 
     private static void enter(Phase p) {
         phase = p;
+        LuaSampler.measuring = p == Phase.ROUTE;
         phaseStart = System.nanoTime();
         PZOLogger.info("[BenchmarkHarness] -> " + p + (p == Phase.SETTLE ? " (zoom " + zooms[zoomIndex]
             + (plan.isEmpty() ? "" : ", segment " + segmentName()) + ")" : ""));
@@ -419,6 +432,27 @@ public final class BenchmarkHarness {
     private static String stateName() {
         Object s = GameWindow.states != null ? GameWindow.states.current : null;
         return s == null ? "" : s.getClass().getSimpleName();
+    }
+
+    // alife_scene=1: Project A-Life's own perf lab scene (fixed seed: 100 zombies and 8 NPCs in a ring around the
+    // player), so every launch measures the same fight. The lab only opens with A-Life's Diagnostics option on, so its
+    // permission check is passed over for this one call; the save is a throwaway bench copy.
+    private static boolean alifeScene;
+
+    private static void startALifeScene() {
+        try {
+            Object[] r = runLua("local lab = ProjectALife and ProjectALife.PerfLab "
+                + "if lab == nil or type(lab.sceneStart) ~= 'function' then return 'no A-Life perf lab' end "
+                + "local allowed = lab.allowed "
+                + "lab.allowed = function() return true end "
+                + "local ok, ran, why = pcall(lab.sceneStart) "
+                + "lab.allowed = allowed "
+                + "if not ok then return 'error: ' .. tostring(ran) end "
+                + "return tostring(ran) .. ' ' .. tostring(why)");
+            notes.add("A-Life perf scene: " + (r.length > 0 ? r[0] : "?"));
+        } catch (Throwable t) {
+            notes.add("A-Life perf scene failed: " + t);
+        }
     }
 
     private static Object[] runLua(String code) throws Exception {
@@ -662,6 +696,7 @@ public final class BenchmarkHarness {
                         notes.add(String.format(Locale.ROOT, "start tile %.0f,%.0f,%d", startX, startY, startZ));
                         normalizeScene();
                         enter(Phase.WARMUP);
+                        if (alifeScene) startALifeScene();
                     }
                     break;
                 case WARMUP:
@@ -853,6 +888,7 @@ public final class BenchmarkHarness {
     private static synchronized void finish(boolean ok) {
         if (phase == Phase.DONE) return;
         phase = Phase.DONE;
+        String luaSampler = LuaSampler.finish(outDir);
         try (PrintWriter w = new PrintWriter(new FileWriter(new File(outDir, "results.json")))) {
             StringBuilder ns = new StringBuilder();
             for (String n : notes) {
@@ -893,6 +929,10 @@ public final class BenchmarkHarness {
             w.println("  \"action_pre_read_hits\": " + ActionParallel.preReadHits.get() + ",");
             w.println("  \"action_pre_read_checks\": " + ActionParallel.checks.get() + ",");
             w.println("  \"action_pre_read_mismatches\": " + ActionParallel.mismatches.get() + ",");
+            w.println("  \"anim_condition_walks\": " + AnimConditionMemo.calls + ",");
+            w.println("  \"anim_condition_reads_saved\": " + AnimConditionMemo.reused + ",");
+            w.println("  \"anim_condition_checks\": " + AnimConditionMemo.checks.get() + ",");
+            w.println("  \"anim_condition_mismatches\": " + AnimConditionMemo.mismatches.get() + ",");
             w.println("  \"chunk_bakes_held\": " + ChunkBakeBudget.bakesHeld.get() + ",");
             w.println("  \"puddle_shader_units_rewritten\": " + ShaderEarlyDepth.unitsRewritten.get() + ",");
             w.println("  \"bone_batch_zombies\": " + BoneBatch.deferred.get() + ",");
@@ -907,9 +947,18 @@ public final class BenchmarkHarness {
             w.println("  \"luajit_direct_calls\": " + LuaJit.directCalls + ",");
             w.println("  \"luajit_compiled\": " + LuaJit.compiled.sum() + ",");
             w.println("  \"luajit_interpreted\": " + LuaJit.failed.sum() + ",");
+            w.println("  \"luajit_split\": " + LuaJit.split.sum() + ",");
+            w.println("  \"luajit_pieces\": " + LuaJit.pieces.sum() + ",");
+            w.println("  \"luajit_too_big\": " + LuaJit.tooBigCount.sum() + ",");
+            w.println("  \"luajit_largest_method\": " + LuaJit.largestPiece.get() + ",");
+            w.println("  \"luajit_hot_requested\": " + LuaJitHot.requested + ",");
+            w.println("  \"luajit_hot_samples\": " + LuaJitHot.samples + ",");
             w.println("  \"luajit_excluded\": " + LuaJit.excluded.sum() + ",");
             w.println("  \"luajit_errors_skipped\": " + LuaJit.errorsSkipped.sum() + ",");
             w.println("  \"lua_handler_ms\": " + LuaEventPatches.report(40) + ",");
+            w.println("  \"lua_sampler\": " + luaSampler + ",");
+            w.println("  \"fast_java_calls\": \"" + esc(FastJavaCalls.report()) + "\",");
+            w.println("  \"lua_method_cache\": \"" + esc(LuaLookupCache.report()) + "\",");
             w.println("  \"translucent_draws_by_reason\": " + TranslucentStats.reasonsJson() + ",");
             w.println("  \"translucent_draws_by_sprite\": " + TranslucentStats.spritesJson() + ",");
             w.println("  \"script_lookup_fills\": " + ScriptLookupCache.fills.sum() + ",");

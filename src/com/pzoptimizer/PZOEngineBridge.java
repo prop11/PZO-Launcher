@@ -235,6 +235,10 @@ public class PZOEngineBridge {
 
     public static void setJvmOption(String key, boolean value) {
         try {
+            if (LaunchOptimization.save(key, value)) {
+                logOptionIfChanged("setJvmOption", key, value);
+                return;
+            }
             String heldBy = value ? ModApi.standdownOf(key) : null;
             if (heldBy != null) {
                 value = false;
@@ -343,6 +347,8 @@ public class PZOEngineBridge {
                 WeatherParticleGovernor.active = value;
             } else if ("JVM_ActionReadParallel".equals(key)) {
                 ActionParallel.setActive(value);
+            } else if ("JVM_AnimConditionMemo".equals(key)) {
+                AnimConditionMemo.active = value;
             } else if ("JVM_ChunkBakeBudget".equals(key) || "Combat_BurstSmoother".equals(key)) {
                 ChunkBakeBudget.setActive(value);
             } else if ("JVM_PuddleEarlyDepth".equals(key)) {
@@ -424,6 +430,11 @@ public class PZOEngineBridge {
                 // Not JVM_LuaJit: 1.9 shipped that one on, and players' saved files still say true
                 Boolean forced = BenchmarkHarness.luaJitForced;
                 LuaJit.active = forced != null ? forced : value;
+            } else if ("JVM_FastJavaCalls".equals(key)) {
+                FastJavaCalls.active = value;
+            } else if ("JVM_LuaMethodCache".equals(key)) {
+                Boolean forced = BenchmarkHarness.methodCacheForced;
+                LuaLookupCache.active = forced != null ? forced : value;
             } else if ("JVM_LuaDirectCalls".equals(key)) {
                 Boolean forced = BenchmarkHarness.luaDirectForced;
                 LuaJit.directCalls = forced != null ? forced : value;
@@ -1639,7 +1650,7 @@ public class PZOEngineBridge {
                                 "    local modalH = math.min(540, scrH - 60)\n" +
                                 "    local modalX = (scrW - modalW) / 2\n" +
                                 "    local modalY = (scrH - modalH) / 2\n" +
-                                "    local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or \"3.0\"\n" +
+                                "    local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or \"3.5\"\n" +
                                 "    local fsrActive = (PZOEngine and PZOEngine.isWorldUpscalerActive and PZOEngine.isWorldUpscalerActive()) or false\n" +
                                 "    if MPOptim and MPOptim.MainMenu and MPOptim.MainMenu.ShowEngineNotice then\n" +
                                 "        MPOptim.MainMenu.ShowEngineNotice(ver, fsrActive, function()\n" +
@@ -1908,7 +1919,7 @@ public class PZOEngineBridge {
                                 "            local btnH = hS + 10\n" +
                                 "            local x0 = 24\n" +
                                 "            local maxW = math.max(320, self:getWidth() - x0 - 32)\n" +
-                                "            local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or '3.0'\n" +
+                                "            local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or '3.5'\n" +
                                 "            local standdownActive, viewpointDetected, standdownMode = false, false, 'AUTO'\n" +
                                 "            local fsrActive, fsrScale, fsrSharp = false, 0.75, 0.8\n" +
                                 "            if PZOEngine then\n" +

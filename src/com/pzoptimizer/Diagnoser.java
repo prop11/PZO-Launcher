@@ -16,7 +16,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Works out what most likely caused a crash from console.txt, pzo_engine.log and any JVM crash logs.
+ * Works out what most likely caused a crash from console.txt, pzo_engine.log, any JVM crash logs and Windows' own crash
+ * records of the game.
  *
  * Every rule lives in diagnose_rules.json (packed into the jar from the repo root), which the Discord bot reads too,
  * so the two can't disagree. The file's "_doc" entry describes how a rule is applied; this class is that description
@@ -52,17 +53,25 @@ final class Diagnoser {
     private Diagnoser() {}
 
     static Result diagnose(File console, File engineLog, List<File> hsErr) {
+        return diagnose(console, engineLog, hsErr, List.of());
+    }
+
+    static Result diagnose(File console, File engineLog, List<File> hsErr, List<String> windowsEvents) {
         try (InputStream in = Diagnoser.class.getResourceAsStream("diagnose_rules.json")) {
             if (in == null) throw new IllegalStateException("diagnose_rules.json is not in the jar");
-            return diagnose(new String(in.readAllBytes(), StandardCharsets.UTF_8), console, engineLog, hsErr);
+            return diagnose(new String(in.readAllBytes(), StandardCharsets.UTF_8), console, engineLog, hsErr, windowsEvents);
         } catch (Throwable t) {
             PZOLogger.warn("[Diagnoser] could not diagnose: " + t);
             return new Result();
         }
     }
 
-    @SuppressWarnings("unchecked")
     static Result diagnose(String rulesJson, File console, File engineLog, List<File> hsErr) {
+        return diagnose(rulesJson, console, engineLog, hsErr, List.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    static Result diagnose(String rulesJson, File console, File engineLog, List<File> hsErr, List<String> windowsEvents) {
         Map<String, Object> root = (Map<String, Object>) MiniJson.parse(rulesJson);
         List<Object> rules = (List<Object>) root.get("rules");
 
@@ -72,6 +81,7 @@ final class Diagnoser {
         if (hsErr != null) {
             for (File f : hsErr) hsLines.addAll(crashThreadPart(f));
         }
+        List<String> windowsLines = windowsEvents == null ? List.of() : windowsEvents;
         Set<String> rewritten = rewrittenMethods(engineLines);
 
         Result best = new Result();
@@ -79,7 +89,7 @@ final class Diagnoser {
         List<String[]> matched = new ArrayList<>();
         for (Object o : rules) {
             Map<String, Object> rule = (Map<String, Object>) o;
-            String[] hit = apply(rule, consoleLines, engineLines, hsLines, rewritten);
+            String[] hit = apply(rule, consoleLines, engineLines, hsLines, windowsLines, rewritten);
             if (hit == null) continue;
             int priority = ((Number) rule.getOrDefault("priority", 0.0)).intValue();
             String title = String.valueOf(rule.getOrDefault("title", rule.get("id")));
@@ -109,7 +119,8 @@ final class Diagnoser {
 
     // {evidence line, mod name} of the last match, or null
     @SuppressWarnings("unchecked")
-    private static String[] apply(Map<String, Object> rule, List<String> console, List<String> engine, List<String> hs, Set<String> rewritten) {
+    private static String[] apply(Map<String, Object> rule, List<String> console, List<String> engine, List<String> hs, List<String> windows,
+                                  Set<String> rewritten) {
         boolean frames = "rewritten_frame".equals(rule.get("kind"));
         Pattern p = null;
         if (!frames) {
@@ -126,8 +137,9 @@ final class Diagnoser {
 
         String[] hit = null;
         for (Object file : (List<Object>) rule.getOrDefault("files", List.of())) {
-            List<String> lines = "console".equals(file) ? console : "engine".equals(file) ? engine : "hs_err".equals(file) ? hs : List.of();
-            int from = "hs_err".equals(file) ? 0 : Math.max(0, lines.size() - tailLines);
+            List<String> lines = "console".equals(file) ? console : "engine".equals(file) ? engine : "hs_err".equals(file) ? hs
+                : "windows".equals(file) ? windows : List.of();
+            int from = "hs_err".equals(file) || "windows".equals(file) ? 0 : Math.max(0, lines.size() - tailLines);
             for (int i = from; i < lines.size(); i++) {
                 String line = lines.get(i);
                 if (frames) {

@@ -21,10 +21,14 @@ public final class Extensions {
     private static final String ALIFE_MOD_ID = "PZOAmodOptim";
     private static final String ALIFE_JAR = "42" + File.separator + "pzoalife" + File.separator + "PZOAmodOptim.jar";
     private static final String ALIFE_CLASS = "com.pzoptimizer.alife.ALifeExtension";
+    private static final String HORDES_MOD_ID = "PZOHordes";
+    private static final String HORDES_JAR = "42" + File.separator + "pzohordes" + File.separator + "PZOHordes.jar";
+    private static final String HORDES_CLASS = "com.pzoptimizer.hordes.HordesExtension";
     static final String ATTR_CLASS = "PZO-Extension-Class", ATTR_API = "PZO-Extension-Api";
 
     private static final List<Extension> loaded = new ArrayList<>();
     private static volatile Extension[] active = new Extension[0];
+
     private static final Set<String> early = new HashSet<>();
     // For the PZOE cards: loaded, off, missing, api=<n>, error
     private static volatile String pzoeStatus = "missing";
@@ -35,6 +39,8 @@ public final class Extensions {
         pzoeStatus = loadPzoe(inst);
         File alife = findCompanionJar(ALIFE_MOD_ID, ALIFE_JAR, null, isEnabled(ALIFE_MOD_ID));
         if (alife != null) loadJar(inst, alife, ALIFE_CLASS, ALIFE_MOD_ID);
+        File hordes = findCompanionJar(HORDES_MOD_ID, HORDES_JAR, null, isEnabled(HORDES_MOD_ID));
+        if (hordes != null) loadJar(inst, hordes, HORDES_CLASS, "PZO Hordes");
     }
 
     private static String loadPzoe(Instrumentation inst) {

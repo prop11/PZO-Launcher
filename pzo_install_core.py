@@ -30,7 +30,11 @@ RELEASE_API = "https://api.github.com/repos/prop11/PZO-Launcher/releases"
 RELEASE_COUNT = 5
 NATIVE_VERSION = "1.9.7"
 LINUX_NATIVE_SHA256 = "f5333959f6843e3294d3328dc7b638ae074f56ef125ad4f8793da86c6743aa67"
-SCRIPT = "ProjectZomboid64_PZO.bat"
+SCRIPT = "ProjectZomboid64.bat"
+LEGACY_SCRIPT = "ProjectZomboid64_PZO.bat"
+BATCH_ARGS = "pzo-launcher.args"
+BATCH_START = b"@rem PZO launcher begin\r\n"
+BATCH_END = b"@rem PZO launcher end\r\n"
 JSON_FILE = "ProjectZomboid64.json"
 HOME_DIR = Path.home()
 COLLECTORS = {
@@ -89,12 +93,12 @@ class Plan:
     notes: list
 
 
-def run(args, timeout=15):
+def run(args, timeout=15, *, cwd=None):
     env = dict(os.environ)
     for key in ("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"):
         env.pop(key, None)
     return subprocess.run([str(a) for a in args], capture_output=True, text=True,
-                          errors="replace", timeout=timeout, env=env,
+                          errors="replace", timeout=timeout, env=env, cwd=cwd,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -241,7 +245,71 @@ def source_file(name):
 FETCH_DEADLINE = 60
 
 
+def describe(error):
+    reason = getattr(error, "reason", None)
+    text = str(reason if reason is not None and not isinstance(error, HTTPError) else error).strip()
+    return text or type(error).__name__
+
+
+# Some PCs can browse GitHub but Python's own TLS/proxy handling fails there: antivirus HTTPS scanning, PAC or
+# auto-detect proxies, odd firewalls. .NET's WebClient goes through the Windows network stack instead (system proxy
+# with default credentials, Windows certificate store), so I retry through it. Certificate checks stay on.
+WINDOWS_FETCH = (
+    "$ErrorActionPreference='Stop';"
+    "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
+    "$c=New-Object Net.WebClient;"
+    "$c.Proxy=[Net.WebRequest]::GetSystemWebProxy();"
+    "$c.Proxy.Credentials=[Net.CredentialCache]::DefaultNetworkCredentials;"
+    "$c.Headers.Add('User-Agent','PZO-Installer');"
+    "if($env:PZO_FETCH_ACCEPT){$c.Headers.Add('Accept',$env:PZO_FETCH_ACCEPT)};"
+    "$c.DownloadFile($env:PZO_FETCH_URL,$env:PZO_FETCH_OUT)"
+)
+windows_fetch_preferred = False
+
+
+def fetch_windows(url, limit, accept):
+    with tempfile.TemporaryDirectory(prefix="pzo-fetch-") as folder:
+        out = Path(folder) / "response"
+        env = dict(os.environ, PZO_FETCH_URL=url, PZO_FETCH_OUT=str(out), PZO_FETCH_ACCEPT=accept or "")
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-Command", WINDOWS_FETCH],
+                capture_output=True, text=True, errors="replace", timeout=FETCH_DEADLINE, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError(f"no answer within {FETCH_DEADLINE} seconds") from error
+        if result.returncode != 0 or not out.is_file():
+            lines = [line.strip() for line in (result.stderr or result.stdout).splitlines() if line.strip()]
+            raise OSError(lines[0] if lines else f"PowerShell exited with code {result.returncode}")
+        if out.stat().st_size > limit:
+            raise ValueError("The GitHub response was empty or exceeded the expected size.")
+        return out.read_bytes()
+
+
 def fetch(url, limit=100 * 1024 * 1024, *, accept=None):
+    global windows_fetch_preferred
+    if sys.platform == "win32" and windows_fetch_preferred:
+        data = fetch_windows(url, limit, accept)
+    else:
+        try:
+            data = fetch_python(url, limit, accept)
+        except HTTPError:
+            raise
+        except OSError as error:
+            if sys.platform != "win32":
+                raise
+            try:
+                data = fetch_windows(url, limit, accept)
+            except (OSError, ValueError) as fallback:
+                raise OSError(f"{describe(error)}; Windows network fallback: {describe(fallback)}") from error
+            windows_fetch_preferred = True
+    if not data or len(data) > limit:
+        raise ValueError("The GitHub response was empty or exceeded the expected size.")
+    return data
+
+
+def fetch_python(url, limit, accept):
     headers = {"User-Agent": "PZO-Installer"}
     if accept:
         headers["Accept"] = accept
@@ -261,10 +329,7 @@ def fetch(url, limit=100 * 1024 * 1024, *, accept=None):
         raise TimeoutError(f"GitHub did not answer within {FETCH_DEADLINE} seconds.")
     if "error" in outcome:
         raise outcome["error"]
-    data = outcome.get("data")
-    if not data or len(data) > limit:
-        raise ValueError("The GitHub response was empty or exceeded the expected size.")
-    return data
+    return outcome.get("data")
 
 
 def release_json(suffix):
@@ -277,7 +342,8 @@ def release_json(suffix):
             raise ValueError("GitHub is rate limiting release requests. Try again later.") from error
         raise ValueError(f"GitHub could not return PZO releases (HTTP {error.code}). Try again.") from error
     except (OSError, HTTPException, ValueError) as error:
-        raise ValueError("Could not read PZO releases from GitHub. Check your connection and try again.") from error
+        raise ValueError(f"Could not read PZO releases from GitHub ({describe(error)}). "
+                         "Check your connection and try again.") from error
 
 
 def parse_engine_release(record):
@@ -330,7 +396,7 @@ def download_engine(release):
     try:
         data = fetch(url, limit=release.size)
     except (OSError, HTTPException, ValueError) as error:
-        raise ValueError(f"Could not download PZO {release.tag} from GitHub. Try again.") from error
+        raise ValueError(f"Could not download PZO {release.tag} from GitHub ({describe(error)}). Try again.") from error
     if len(data) != release.size:
         raise ValueError(f"The PZO {release.tag} download was incomplete. Try again.")
     if release.digest and f"sha256:{hashlib.sha256(data).hexdigest()}" != release.digest:
@@ -480,7 +546,9 @@ def retained_jvm_settings(game, preference_files=None):
         return None, None
     try:
         if game.platform == "Windows" and previous_mode(game) == "alternative":
-            argfile = (game.root / SCRIPT).with_suffix(".args")
+            argfile = game.root / BATCH_ARGS
+            if not batch_marked(file_bytes(game.root / SCRIPT)):
+                argfile = (game.root / LEGACY_SCRIPT).with_suffix(".args")
             args = [json.loads(line) for line in argfile.read_text(encoding="utf-8").splitlines()]
         else:
             config = launcher.read_config(game.configs[0])
@@ -522,16 +590,30 @@ def marked(data):
     )))
 
 
-def installed(game):
-    return any((p / launcher.ENGINE).is_file() for p in game.jar_dirs) or any(
-        marked(file_bytes(p)) for p in game.configs
-    ) or (game.root / SCRIPT).is_file()
+def batch_marked(data):
+    return bool(data and data.startswith(BATCH_START))
+
+
+def stock_batch(data):
+    if not batch_marked(data):
+        return data
+    _, end, original = data[len(BATCH_START):].partition(BATCH_END)
+    if not end or not original:
+        raise ValueError(f"The PZO block in {SCRIPT} is incomplete. Verify game files in Steam, then retry.")
+    return original
 
 
 def previous_mode(game):
-    if game.platform == "Windows" and (game.root / SCRIPT).is_file():
+    if game.platform == "Windows" and (
+            batch_marked(file_bytes(game.root / SCRIPT)) or (game.root / LEGACY_SCRIPT).is_file()):
         return "both" if marked(file_bytes(game.configs[0])) else "alternative"
     return "standard"
+
+
+def installed(game):
+    return any((p / launcher.ENGINE).is_file() for p in game.jar_dirs) or any(
+        marked(file_bytes(p)) for p in game.configs
+    ) or previous_mode(game) != "standard"
 
 
 def backup_location(game, path):
@@ -631,7 +713,7 @@ def uninstall_config(game, path, current):
     return launcher.encode(path, config)
 
 
-def alt_launcher(config, game, file):
+def alt_launcher(config, game, file, original):
     if game.java is None:
         raise ValueError("The bundled Java executable is required for the alternative launcher.")
     # -cp below sets the class path, so a pinned -Djava.class.path would only fight it
@@ -641,14 +723,16 @@ def alt_launcher(config, game, file):
     # Store arguments in a Java argfile so cmd never interprets paths or JVM property values.
     values = [*args, "-cp", ";".join(config["classpath"]), launcher.ENTRY.replace("/", ".")]
     escaped = ['"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"' for value in values]
-    argfile = file.with_suffix(".args")
+    argfile = file.with_name(BATCH_ARGS)
     batch = [
         "@echo off", "setlocal DisableDelayedExpansion", 'cd /d "%~dp0"',
         "set _JAVA_OPTIONS=", "set JAVA_TOOL_OPTIONS=", "set JDK_JAVA_OPTIONS=",
         f'"{game.java.relative_to(file.parent)}" @"%~dp0{argfile.name}" %*', "exit /b %ERRORLEVEL%",
     ]
-    return {file: ("\r\n".join(batch) + "\r\n").encode("ascii"),
-            argfile: ("\n".join(escaped) + "\n").encode("utf-8")}
+    # Keep the original script byte-for-byte after the managed block for restoration.
+    block = ("\r\n".join(batch) + "\r\n").encode("ascii")
+    return {argfile: ("\n".join(escaped) + "\n").encode("utf-8"),
+            file: BATCH_START + block + BATCH_END + original}
 
 
 def native_files(game, notes, allow_download):
@@ -739,13 +823,35 @@ def game_running(game):
         query = ("Get-CimInstance Win32_Process -Filter \"Name = 'java.exe' OR Name = 'javaw.exe'\" | "
                  "ForEach-Object { $_.CommandLine }")
         result = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query])
-        return any("projectzomboid" in line.lower() or "pzoentrypoint" in line.lower()
-                   for line in result.stdout.splitlines())
+        return any(token in line.lower() for line in result.stdout.splitlines()
+                   for token in ("projectzomboid", "pzoentrypoint", BATCH_ARGS))
     result = run(["ps", "-A", "-o", "command="])
     return any((str(game.root).lower() in line.lower() and
                 ("projectzomboid" in line.lower() or "pzoentrypoint" in line.lower()))
                or "zombie.gamestates.mainscreenstate" in line.lower()
                for line in result.stdout.splitlines())
+
+
+def migrate_config(game):
+    if game.platform != "Windows" or not game.engine.is_file():
+        raise ValueError("The Config Migrator requires an installed Windows PZO engine.")
+    if not game.java or not game.java.is_file():
+        raise ValueError("The game's bundled Java runtime is missing.")
+    if game_running(game):
+        raise ValueError("Close Project Zomboid before running the Config Migrator.")
+
+    config = game.configs[0]
+    before = config.read_bytes()
+    result = run([game.java, "-cp", os.pathsep.join((".", str(game.engine), "projectzomboid.jar")),
+                  "com.pzoptimizer.ZomboidConfigMigrator", config.parent], timeout=30, cwd=config.parent)
+    output = "\n".join((result.stdout, result.stderr)).strip()
+    # Installed migrators can log an error and still return exit code zero.
+    error = next((line for line in output.splitlines()
+                  if "[ZomboidConfigMigrator]" in line and any(marker in line for marker in
+                      ("[ERROR]", "Notice checking ", "Non-fatal notice during startup configuration check"))), None)
+    if error or result.returncode:
+        raise ValueError(error or output or f"Config Migrator exited with code {result.returncode}.")
+    return config.read_bytes() != before
 
 
 def probe_config(config, game):
@@ -784,10 +890,18 @@ def make_plan(game, action, mode, progress=lambda message: None, *,
     version = next((v for p in game.jar_dirs if (v := installed_version(p / launcher.ENGINE))), "Unknown version")
     notes = []
     files = {}
-    bat = game.root / SCRIPT
-    files.update({bat: None, bat.with_suffix(".args"): None})
     if action != "install" and not installed(game):
         raise ValueError("No PZO installation was found. Choose Install.")
+    if game.platform == "Windows":
+        bat = game.root / SCRIPT
+        current_batch = file_bytes(bat)
+        original_batch = stock_batch(current_batch)
+        if action == "uninstall" or mode == "standard":
+            if batch_marked(current_batch):
+                files[bat] = original_batch
+            files[game.root / BATCH_ARGS] = None
+        elif not original_batch:
+            raise ValueError(f"Missing or empty {SCRIPT}. Verify game files in Steam, then retry.")
     if action == "uninstall":
         for p, data in current.items():
             if pristine(game, p, data) is None:
@@ -908,14 +1022,19 @@ def make_plan(game, action, mode, progress=lambda message: None, *,
                 files[backup_location(game, p)] = stock
             files[p] = output if mode != "alternative" else uninstall_config(game, p, existing)
             if index == 0 and mode in ("both", "alternative"):
-                files.update(alt_launcher(roundtrip, game, bat))
+                files.update(alt_launcher(roundtrip, game, bat, original_batch))
         heap_name = " / ".join(sorted(heaps))
         files.update(user_data_files(game, {
             "optimized": True, "ram_gb": round(ram_gib()), "g1gc": gc == launcher.G1,
             "pretouch": not compat and game.platform != "macOS", "compat_mode": compat,
             "zombiebuddy": zombie_jar or zombie_agent, "version": version,
         }, preference_files=preference_files))
+    if game.platform == "Windows":
+        legacy = game.root / LEGACY_SCRIPT
+        files.update({legacy: None, legacy.with_suffix(".args"): None})
     originals = current | preference_files
+    if game.platform == "Windows":
+        originals[bat] = current_batch
     originals.update({p: file_bytes(p) for p in files if p not in originals})
     files = {p: data for p, data in files.items() if originals[p] != data}
     return Plan(game, action, version, mode, gc_name, heap_name, files, originals, notes)

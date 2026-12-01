@@ -2,11 +2,13 @@ package com.pzoptimizer;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Persistent preferences (beta opt-in, ignored versions, Java mod approvals) in pzo_config.json. */
 public final class PZOConfig {
     private static final String CONFIG_FILE = "pzo_config.json";
-    public static final String CURRENT_NOTICE_VERSION = "3.0";
+    public static final String CURRENT_NOTICE_VERSION = "3.5";
     private static volatile boolean betaOptIn = false;
     private static volatile String ignoredVersion = "";
     private static volatile boolean isolateConflictingFpsMods = true;
@@ -42,6 +44,7 @@ public final class PZOConfig {
     private static volatile boolean preserveGc = false;
     private static volatile boolean modPatchTakeover = true;
     private static volatile boolean classWarmup = true;
+    private static final Map<String, Boolean> launchOptimizations = new LinkedHashMap<>();
     private static final java.util.Set<String> approvedJavaMods = new java.util.LinkedHashSet<>();
     private static final java.util.Set<String> blockedJavaMods = new java.util.LinkedHashSet<>();
     private static volatile boolean loaded = false;
@@ -93,6 +96,11 @@ public final class PZOConfig {
                 hardwareOverride = hw == null ? "" : hw;
                 Object parsed = ZomboidConfigMigrator.JsonMini.parse(content);
                 preserveGc = parsed instanceof java.util.Map<?, ?> config && Boolean.TRUE.equals(config.get("preserve_gc"));
+                if (parsed instanceof Map<?, ?> config && config.get("launch_optimizations") instanceof Map<?, ?> options) {
+                    for (LaunchOptimization option : LaunchOptimization.values()) {
+                        if (options.get(option.key) instanceof Boolean value) launchOptimizations.put(option.key, value);
+                    }
+                }
                 String cm = extractJsonField(content, "compat_mode");
                 compatMode = ("on".equalsIgnoreCase(cm) || "off".equalsIgnoreCase(cm)) ? cm.toLowerCase() : "auto";
                 parseHashList(extractJsonField(content, "approved_java_mods"), approvedJavaMods);
@@ -109,7 +117,8 @@ public final class PZOConfig {
                 multithreadingNoticeAckVersion != null ? multithreadingNoticeAckVersion : "",
                 viewpointStanddownMode != null ? viewpointStanddownMode : "AUTO",
                 javaModsEnabled, fsrEnabled, powerShieldEnabled, luaCompileCache, fastLoad, gpuPrefWritten, textureHandoff, depthMapParallel, animImportCache, shaderCache, remoteCompatList, persistentSpriteVbo, requireLuaMod, luaModAutoEnableDone, crashWindow, hardwareOverride.replace("\"", "").replace("\\", ""), compatMode, preserveGc, modPatchTakeover, classWarmup, String.join(",", approvedJavaMods), String.join(",", blockedJavaMods));
-            Files.writeString(cfg.toPath(), json);
+            String options = ZomboidConfigMigrator.JsonMini.format(launchOptimizations).trim();
+            Files.writeString(cfg.toPath(), json.substring(0, json.length() - 1) + ",\"launch_optimizations\":" + options + "}");
         } catch (Throwable ignored) {}
     }
 
@@ -278,6 +287,17 @@ public final class PZOConfig {
         classWarmup = enabled;
         save();
         PZOLogger.info("[PZO Config] Class warm-up set to: " + enabled);
+    }
+
+    static synchronized boolean launchOptimization(LaunchOptimization option) {
+        load();
+        return launchOptimizations.getOrDefault(option.key, option.defaultEnabled);
+    }
+
+    static synchronized void setLaunchOptimization(LaunchOptimization option, boolean enabled) {
+        if (launchOptimization(option) == enabled) return;
+        launchOptimizations.put(option.key, enabled);
+        save();
     }
 
     public static boolean isModPatchTakeoverEnabled() {

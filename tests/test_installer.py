@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import call, patch
@@ -167,6 +168,53 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), self.stock)
         self.assertFalse(self.game.engine.exists())
         self.assertEqual(self.download_engine.call_count, 2)
+
+    def test_windows_batch_update_and_uninstall(self):
+        self.game = core.Game(self.game_root, "Windows", (self.config,), (self.game_root,),
+                              self.game_root / "jre64/bin/java.exe", self.game.user_data)
+        batch = self.game_root / core.SCRIPT
+        args = self.game_root / core.BATCH_ARGS
+        legacy = self.game_root / core.LEGACY_SCRIPT
+        legacy_args = legacy.with_suffix(".args")
+        stock = b"@echo off\r\n@rem customized: \xe9\n@exit /b 7"
+        with self.assertRaisesRegex(ValueError, "Missing or empty ProjectZomboid64"):
+            core.make_plan(self.game, "install", "both")
+        batch.write_bytes(stock)
+        self.assertFalse(core.installed(self.game))
+        legacy.write_bytes(b"@echo off\r\n")
+        legacy_args.write_bytes(b'"-XX:+UseSerialGC"\n"-Xmx3g"\n')
+        prefs = core.preferences_path(self.game.user_data[0])
+        prefs.parent.mkdir(parents=True)
+        prefs.write_text('{"preserve_gc":true}', encoding="ascii")
+
+        for obj, name, result in (
+                (core.sys, "getwindowsversion", SimpleNamespace(major=10, minor=0, build=22631)),
+                (core, "java_profile", (25, launcher.G1, 4096, False, True)),
+                (core, "supports_collector", True),
+                (core, "probe_config", None)):
+            mock = patch.object(obj, name, return_value=result, create=True)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.assertEqual(core.previous_mode(self.game), "alternative")
+        plan = core.make_plan(self.game, "update", "alternative")
+        self.assertEqual(batch.read_bytes(), stock)
+        core.apply(plan)
+        self.assertTrue(core.batch_marked(batch.read_bytes()))
+        self.assertEqual(core.stock_batch(batch.read_bytes()), stock)
+        self.assertEqual(core.retained_jvm_settings(self.game), ("serial", 3072))
+        self.assertFalse(legacy.exists())
+        self.assertFalse(legacy_args.exists())
+        self.assertEqual(self.config.read_bytes(), self.stock)
+        core.apply(core.make_plan(self.game, "repair", "both"))
+        self.assertEqual(core.previous_mode(self.game), "both")
+        core.apply(core.make_plan(self.game, "repair", "standard"))
+        self.assertEqual(batch.read_bytes(), stock)
+        self.assertFalse(args.exists())
+        core.apply(core.make_plan(self.game, "repair", "alternative"))
+        core.apply(core.make_plan(self.game, "uninstall", "standard"))
+        self.assertEqual(batch.read_bytes(), stock)
+        self.assertFalse(args.exists())
+        self.assertFalse(core.installed(self.game))
 
     def test_selected_release_drives_install_review(self):
         older = core.EngineRelease("V2.9", "2026-11-22", False, 1, "")
