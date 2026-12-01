@@ -84,6 +84,10 @@ public final class WaterWading {
         }
         if (returns == 0) return false;
         AsmSupport.prependCall(update, "com/pzoptimizer/pzoe/water/WaterWading", "update", "(Lzombie/characters/IsoPlayer;)V");
+        var footstep = AsmSupport.findMethod(node, "DoFootstepSound", "(Ljava/lang/String;)V");
+        if (footstep != null) {
+            AsmSupport.prependSkip(footstep, "com/pzoptimizer/pzoe/water/WaterSwimming", "muteFeet", "(Lzombie/characters/IsoPlayer;)Z");
+        }
         return true;
     }
 }

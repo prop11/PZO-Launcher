@@ -117,6 +117,42 @@ public final class WeatherRegional {
             sx -= (float) Math.cos(a) * pre * 0.8f;
             sy -= (float) Math.sin(a) * pre * 0.8f;
         }
+        easeStorm(sx, sy);
+    }
+
+    private static final WeatherGen.Wx GW = new WeatherGen.Wx(), GQ = new WeatherGen.Wx();
+
+    /** Living Weather: the storm side from the generator's own field round the player (8 ways, 2.5 and 5 km out). */
+    static void genStorm(float pre) {
+        local = 1f;
+        if (zombie.network.GameServer.server || (frame++ & 7) != 0) return;
+        zombie.characters.IsoPlayer pl = zombie.characters.IsoPlayer.getInstance();
+        if (pl == null) return;
+        double x = pl.getX(), y = pl.getY();
+        if (WeatherGen.at(x, y, GW) == null) return;
+        float here = GW.precip + 0.5f * GW.conv;
+        float sx = 0f, sy = 0f;
+        for (int i = 0; i < 8; i++) {
+            double a = i * Math.PI / 4.0;
+            float dx = (float) Math.cos(a), dy = (float) Math.sin(a);
+            float s = 0f;
+            for (int r = 1; r <= 2; r++) {
+                WeatherGen.at(x + dx * 2500.0 * r, y + dy * 2500.0 * r, GQ);
+                s += (GQ.precip + 0.5f * GQ.conv + 0.3f * GQ.dark) / r;
+            }
+            float w = Math.max(0f, s / 1.5f - here);
+            sx += dx * w;
+            sy += dy * w;
+        }
+        if (pre > 0.05f) {
+            double a = Math.toRadians(angleDeg);
+            sx -= (float) Math.cos(a) * pre * 0.8f;
+            sy -= (float) Math.sin(a) * pre * 0.8f;
+        }
+        easeStorm(sx, sy);
+    }
+
+    private static void easeStorm(float sx, float sy) {
         float len = (float) Math.sqrt(sx * sx + sy * sy);
         float tx = 0f, ty = 0f, ts = 0f;
         if (len > 1e-3f) {

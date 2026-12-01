@@ -25,8 +25,9 @@ import zombie.core.skinnedmodel.model.SkinningData;
  * Every rig can use bone-weighted wounds and cuts. Nearby stock bodies also reshape selected vertices around
  * validated mesh-space joints to form head injuries and stumps in the existing draw.
  *
- *   uniform vec4 PZOWound[8];   bone index + 1 in this model (0 = not on this piece), seed 0..1, kind, size
- *   uniform vec4 PZOGoreInfo;   wound count, decay 0..1, 0, flags (1 = some bones are gone)
+ *   uniform vec4 PZOWound[8];   bone index + 1 in this model (0 = not on this piece; negative = has a contact point),
+ *                               seed 0..1 + facing sector + 8 on clothing, kind + 0.4 x how new (stain still spreading), size
+ *   uniform vec4 PZOGoreInfo;   wound count, decay 0..1 + 10 x dry step (0 fresh .. 4 crusted), head shape, flags
  *   uniform vec4 PZOGoreCut;    bones that are gone: bits 0-19, 20-39, 40-59 of this model's bone indices
  */
 public final class GoreModel {
@@ -36,8 +37,10 @@ public final class GoreModel {
     private static long lastCheckNs;
     private static final int HEAD_PIVOT = 40, STUMPS = 44, MAX_STUMPS = 5;
     private static final int BODY_FX = STUMPS + MAX_STUMPS * 8, FLOW = BODY_FX + 4, POINTS = FLOW + 4;
-    private static final int SQUASH = POINTS + GoreState.MAX_WOUNDS * 4;
-    private static final float[] ZERO = new float[SQUASH + 4];
+    private static final int SQUASH = POINTS + GoreState.MAX_WOUNDS * 4, FLINCH = SQUASH + 4;
+    private static final float[] ZERO = new float[FLINCH + 8];
+    // A fresh stain spreads over this many seconds, in 4 steps
+    private static final float SPREAD_SECONDS = 4f;
     private static double worldHours;
 
     // Cut bits to the bone the cut starts at (it and everything under it go)
@@ -132,7 +135,7 @@ public final class GoreModel {
 
     // Built uniform blocks, per record and skeleton; replaced (never changed) when the record changes
     private static final class Built {
-        int version = Integer.MIN_VALUE, quality, flowStage, squash, effects;
+        int version = Integer.MIN_VALUE, quality, flowStage, squash, effects, spread, dry, flinch, burn;
         final Map<SkinningData, float[][]> data = new IdentityHashMap<>();
     }
 
@@ -158,8 +161,26 @@ public final class GoreModel {
         return false;
     }
 
-    private static float[] build(GoreState g, Bones b, SkinningData sd, int variant, int flowStage) {
+    private static int spreadStep(GoreState g, int i, float now) {
+        float age = now - g.openedAt[i];
+        return age >= SPREAD_SECONDS || age < 0f ? 4 : (int) (age / SPREAD_SECONDS * 4f);
+    }
+
+    private static int spreadKey(GoreState g, float now) {
+        int key = 0;
+        for (int i = 0; i < g.count; i++) key = key * 5 + spreadStep(g, i, now);
+        return key;
+    }
+
+    private static int dryStep(GoreState g, boolean corpse) {
+        if (g.woundHours < 0f) return corpse ? 3 : 0;
+        double h = worldHours - g.woundHours;
+        return h < 0.5 ? 0 : h < 2 ? 1 : h < 6 ? 2 : h < 24 ? 3 : 4;
+    }
+
+    private static float[] build(GoreState g, Bones b, SkinningData sd, int variant, int flowStage, boolean cloth, int dry, int burn) {
         float[] d = new float[ZERO.length];
+        float now = GoreCore.clock();
         boolean compatible = variant != 0, geometry = variant == 2;
         int max = quality <= 1 ? 4 : GoreState.MAX_WOUNDS, w = 0, used = 0;
         for (int pass = 0; pass < Math.min(g.count, max); pass++) {
@@ -188,13 +209,17 @@ public final class GoreModel {
                 d[at] = GoreImpact.x(point);
                 d[at + 1] = GoreImpact.y(point);
                 d[at + 2] = GoreImpact.z(point);
-                d[at + 3] = Math.min(0.094f, (g.kind[i] == GoreState.BUCKSHOT ? 0.036f : 0.014f) + g.size[i] * 0.028f);
+                int k = g.kind[i];
+                boolean shot = k == GoreState.BULLET || k == GoreState.EXIT || k == GoreState.BUCKSHOT;
+                d[at + 3] = shot ? Math.min(0.094f, (k == GoreState.BUCKSHOT ? 0.036f : 0.014f) + g.size[i] * 0.028f)
+                    : Math.min(0.11f, 0.02f + g.size[i] * 0.036f);
                 d[BODY_FX + 3] = 1f;
             }
             float turn = g.around[i] * 4f;
             float seed = (float) ((g.around[i] * 0.618 + g.along[i] * 0.377 + p * 0.131) % 1.0);
-            d[o + 1] = seed + (g.directed[i] ? Math.min(3, Math.max(0, Math.round(turn))) + 1f : 0f);
-            d[o + 2] = g.kind[i];
+            d[o + 1] = seed + (g.directed[i] ? Math.min(3, Math.max(0, Math.round(turn))) + 1f : 0f)
+                + (cloth && p != 8 && p != 9 ? 8f : 0f);
+            d[o + 2] = g.kind[i] + 0.1f * (4 - spreadStep(g, i, now));
             d[o + 3] = g.size[i];
             w++;
         }
@@ -220,17 +245,32 @@ public final class GoreModel {
             default -> 0f;
         };
         if (flowStage > 0) flow(d, g, b, sd, flowStage);
+        int fl = flinchStep(g);
+        if (fl > 0) {
+            float k = fl / 6f;
+            d[FLINCH] = g.flinchX;
+            d[FLINCH + 1] = g.flinchY;
+            d[FLINCH + 2] = g.flinchZ;
+            d[FLINCH + 3] = 0.075f;
+            d[FLINCH + 4] = g.flinchDX * k;
+            d[FLINCH + 5] = g.flinchDY * k;
+            d[FLINCH + 6] = g.flinchDZ * k;
+            d[FLINCH + 7] = 1f;
+        }
         d[32] = w;
-        d[33] = GoreFx.decayOn ? g.decay : 0f;
-        d[35] = bits != 0 ? 1f : 0f;
+        d[33] = (GoreFx.decayOn ? g.decay : 0f) + 10f * dry;
+        // Flags: 1 = some bones are gone, plus 2 x (char step 0-4, + 5 while it burns)
+        d[35] = (bits != 0 ? 1f : 0f) + 2f * burn;
         d[36] = (float) (bits & 0xFFFFF);
         d[37] = (float) ((bits >>> 20) & 0xFFFFF);
         d[38] = (float) ((bits >>> 40) & 0xFFFFF);
         if (shapes) {
-            if ((cut & GoreState.HEAD) == 0 && g.headStyle != 0) {
+            boolean jaw = g.lost(GoreState.JAW);
+            if ((cut & GoreState.HEAD) == 0 && (g.headStyle != 0 || jaw)) {
                 System.arraycopy(pivot, 0, d, HEAD_PIVOT, 3);
                 d[HEAD_PIVOT + 3] = head + 1;
-                d[34] = g.headStyle * 4 + g.headSide;
+                // Head shape, and +32 when the jaw hangs
+                d[34] = g.headStyle * 4 + g.headSide + (jaw ? 32 : 0);
             }
             d[39] = stumps(d, b, sd, cut, bits);
         }
@@ -358,7 +398,15 @@ public final class GoreModel {
                 int stage = !GoreCore.runoffLook ? 0 : corpse == null ? g.flowStage(worldHours) : g.corpseFlowStage;
                 int effects = (GoreCore.dismemberLook ? 1 : 0) | (GoreFx.decayOn ? 2 : 0);
                 int squash = corpse == null && g.squashPart >= 0 ? squashStep(g) : 0;
-                if (bt.version != g.version || bt.quality != quality || bt.flowStage != stage || bt.squash != squash || bt.effects != effects) {
+                float now = GoreCore.clock();
+                int spread = spreadKey(g, now), dry = dryStep(g, corpse != null), flinch = corpse == null ? flinchStep(g) : 0;
+                int burn = !GoreCore.charLook ? 0 : Math.min(4, Math.round(g.charred * 4f)) + (corpse == null && now - g.burningAt < 0.6f ? 5 : 0);
+                if (bt.version != g.version || bt.quality != quality || bt.flowStage != stage || bt.squash != squash || bt.effects != effects
+                    || bt.spread != spread || bt.dry != dry || bt.flinch != flinch || bt.burn != burn) {
+                    bt.burn = burn;
+                    bt.spread = spread;
+                    bt.dry = dry;
+                    bt.flinch = flinch;
                     bt.version = g.version;
                     bt.quality = quality;
                     bt.flowStage = stage;
@@ -370,12 +418,15 @@ public final class GoreModel {
                 int variant = variant(mi, sd, b, g, corpse == null ? owner : null);
                 float[][] cache = bt.data.get(sd);
                 if (cache == null) {
-                    cache = new float[3][];
+                    cache = new float[6][];
                     bt.data.put(sd, cache);
                 }
-                d = cache[variant];
+                // Clothing and hair hang under the body instance; wounds tear clothing open
+                boolean cloth = mi.parent != null && !stockBody(mi.model.mesh);
+                int slot = variant + (cloth ? 3 : 0);
+                d = cache[slot];
                 if (d == null) {
-                    cache[variant] = d = build(g, b, sd, variant, stage);
+                    cache[slot] = d = build(g, b, sd, variant, stage, cloth, dry, burn);
                     if (squash != 0) addSquash(d, sd, b, g.squashPart, squash);
                 }
                 g.lastSeen = com.pzoptimizer.pzoe.gore.GoreCore.clock();
@@ -384,6 +435,12 @@ public final class GoreModel {
             d = ZERO;
         }
         data.properties.SetFloatArray(DATA, d);
+    }
+
+    private static int flinchStep(GoreState g) {
+        if (!GoreCore.flinchLook) return 0;
+        float t = GoreCore.clock() - g.flinchAt;
+        return t < 0f || t >= 6f / 35f ? 0 : 6 - (int) (t * 35f);
     }
 
     private static int squashStep(GoreState g) {
@@ -422,7 +479,8 @@ public final class GoreModel {
                 GL20.glGetUniformLocation(prog, "PZOGoreCut"), GL20.glGetUniformLocation(prog, VEH),
                 GL20.glGetUniformLocation(prog, "PZOHeadPivot"), GL20.glGetUniformLocation(prog, "PZOStump"),
                 GL20.glGetUniformLocation(prog, "PZOBodyFx"), GL20.glGetUniformLocation(prog, "PZOFlowOrigin"),
-                GL20.glGetUniformLocation(prog, "PZOImpact"), GL20.glGetUniformLocation(prog, "PZOSquash")};
+                GL20.glGetUniformLocation(prog, "PZOImpact"), GL20.glGetUniformLocation(prog, "PZOSquash"),
+                GL20.glGetUniformLocation(prog, "PZOFlinch")};
             locs.put(prog, l);
         }
         if (l[3] >= 0) {
@@ -457,6 +515,11 @@ public final class GoreModel {
         if (l[7] >= 0 && v[BODY_FX + 2] > 0f) GL20.glUniform4f(l[7], v[FLOW], v[FLOW + 1], v[FLOW + 2], v[FLOW + 3]);
         if (l[9] >= 0 && (v[SQUASH + 3] > 0f || prior == null || prior[SQUASH + 3] > 0f)) {
             GL20.glUniform4f(l[9], v[SQUASH], v[SQUASH + 1], v[SQUASH + 2], v[SQUASH + 3]);
+        }
+        if (l[10] >= 0 && (v[FLINCH + 7] > 0f || prior == null || prior[FLINCH + 7] > 0f)) {
+            buf.clear();
+            buf.put(v, FLINCH, 8).flip();
+            GL20.glUniform4fv(l[10], buf);
         }
         if (l[8] >= 0 && v[BODY_FX + 3] > 0f) {
             buf.clear();

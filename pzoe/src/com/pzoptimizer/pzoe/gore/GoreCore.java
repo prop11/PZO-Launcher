@@ -60,6 +60,7 @@ public final class GoreCore {
     public static volatile boolean mapDraws;
     // Looks, from the client cards
     public static volatile boolean hitLook, deathLook, vehicleLook, woundsLook, runoffLook, dismemberLook, giblets;
+    public static volatile boolean flinchLook, charLook;
     public static volatile float sprayAmount = 1f;
 
     private static final ConcurrentLinkedQueue<int[]> cleaned = new ConcurrentLinkedQueue<>();
@@ -116,11 +117,14 @@ public final class GoreCore {
 
     // Weapon classes
     public static final int W_NONE = 0, W_BLUNT = 1, W_SMALL_BLADE = 2, W_AXE = 3, W_LONG_BLADE = 4, W_SPEAR = 5, W_GUN = 6,
-        W_SHOTGUN = 7, W_VEHICLE = 8;
+        W_SHOTGUN = 7, W_VEHICLE = 8, W_BLAST = 9;
+    // Gun calibre: small (.22, 9mm, .38), magnum (.357, .44, .45), rifle (.223, .308, 5.56, .30-30)
+    public static final int CAL_SMALL = 0, CAL_MAGNUM = 1, CAL_RIFLE = 2;
 
     public static int weaponClass(HandWeapon w) {
         if (w == null) return W_NONE;
         try {
+            if (w.getExplosionPower() > 0) return W_BLAST;
             if (w.isRanged()) return w.getProjectileCount() > 1 ? W_SHOTGUN : W_GUN;
             if (w.isOfWeaponCategory(WeaponCategory.AXE)) return W_AXE;
             if (w.isOfWeaponCategory(WeaponCategory.LONG_BLADE)) return W_LONG_BLADE;
@@ -130,6 +134,22 @@ public final class GoreCore {
         } catch (Throwable ignored) {
         }
         return W_BLUNT;
+    }
+
+    public static int calibre(HandWeapon w) {
+        if (w == null) return CAL_SMALL;
+        try {
+            Object ammo = w.getAmmoType();
+            String a = ammo == null ? "" : ammo.toString().toLowerCase(java.util.Locale.ROOT);
+            if (a.contains("308") || a.contains("223") || a.contains("556") || a.contains("3030") || a.contains("762")) return CAL_RIFLE;
+            if (a.contains("357") || a.contains("44") || a.contains("45") || a.contains("50")) return CAL_MAGNUM;
+            if (!a.isEmpty() && (a.contains("9mm") || a.contains("38") || a.contains("22"))) return CAL_SMALL;
+            // Modded rounds: go by the gun's damage
+            float d = w.getMaxDamage();
+            return d >= 2.2f ? CAL_RIFLE : d >= 1.6f ? CAL_MAGNUM : CAL_SMALL;
+        } catch (Throwable ignored) {
+            return CAL_SMALL;
+        }
     }
 
     private static HandWeapon weaponOf(IsoGameCharacter attacker) {
@@ -196,13 +216,18 @@ public final class GoreCore {
             };
             size += Math.min(0.30f, damage * 0.11f);
             float around = side * 0.25f;
-            GoreImpact contact = ranged ? GoreImpact.capture(victim, attacker, part, p, wc != W_SHOTGUN) : null;
+            GoreImpact contact = ranged ? GoreImpact.capture(victim, attacker, part, p, wc != W_SHOTGUN)
+                : woundsLook ? GoreImpact.captureMelee(victim, attacker, p) : null;
+            rememberBlow(attacker, p, wc, hit.hitHead() > 0 || isHead(p), contact);
+            if (flinchLook && contact != null) flinch(g, contact, wc, damage);
             long point = contact == null ? 0L : contact.bindPoint;
             float severity = woundsLook ? g.impact(p, buckshot ? GoreState.BUCKSHOT : kind, along, around, size, point) : 0f;
             beginBloodRun(g, p, kind, side, size, point);
             if (woundsLook) wounds++;
-            if (woundsLook && kind == GoreState.BULLET && !buckshot && !isHead(p) && random.nextFloat() < 0.35f) {
-                g.impact(p, GoreState.EXIT, along, (around + 0.5f) % 1f, size * 1.25f);
+            if (wc == W_GUN) g.lastCalibre = calibre(weapon);
+            if (woundsLook && kind == GoreState.BULLET && !isHead(p) && random.nextFloat() < exitChance(wc, g.lastCalibre, buckshot, distanceSquared)) {
+                g.impact(p, GoreState.EXIT, along, (around + 0.5f) % 1f, size * (g.lastCalibre == CAL_RIFLE ? 1.5f : 1.25f));
+                g.exitAt = now;
             }
             if (isHead(p) && dismemberLook) {
                 if (buckshot) g.shapeHead(GoreState.HEAD_BUCKSHOT, side);
@@ -216,6 +241,118 @@ public final class GoreCore {
         } catch (Throwable t) {
             warnOnce("resolved hit", t);
         }
+    }
+
+    // The last blow the game resolved (main thread), for blood on the one who struck it
+    private static IsoGameCharacter blowBy;
+    private static int blowPart, blowWeapon;
+    private static boolean blowHead, blowLow;
+    private static float blowAt = -100f;
+
+    private static void rememberBlow(IsoGameCharacter attacker, int part, int wc, boolean head, GoreImpact contact) {
+        blowBy = attacker;
+        blowPart = part;
+        blowWeapon = wc;
+        blowHead = head;
+        blowLow = part >= P_SHIN_L && part <= P_FOOT_R;
+        blowAt = clock();
+    }
+
+    /**
+     * Replaces the attacker's addBlood(null, ...) in CombatManager.attackCollisionCheck. Vanilla throws the splats on
+     * random parts; this puts them on the side that faced the blow. Same vanilla call, so saving and MP sync are as
+     * before, and the weapon still gets its blood.
+     */
+    public static void attackerBlood(IsoGameCharacter owner, BloodBodyPartType part, boolean scratched, boolean bitten, boolean all) {
+        if (part != null || !hitLook || owner == null || owner != blowBy || clock() - blowAt > 0.5f || bloodScale() <= 0f) {
+            if (owner != null) owner.addBlood(part, scratched, bitten, all);
+            return;
+        }
+        BloodBodyPartType chosen;
+        try {
+            HandWeapon w = weaponOf(owner);
+            boolean twoHands = w != null && w.isTwoHandWeapon();
+            float f = zombie.core.random.Rand.Next(1000) / 1000f;
+            boolean right = twoHands ? zombie.core.random.Rand.Next(2) == 0 : zombie.core.random.Rand.Next(10) < 7;
+            int p;
+            if (blowWeapon == W_NONE && blowLow) {
+                // Stomps: boots and shins first
+                p = f < 0.45f ? (right ? P_FOOT_R : P_FOOT_L) : f < 0.8f ? (right ? P_SHIN_R : P_SHIN_L) : P_TORSO_LOW;
+            } else if (f < 0.4f) p = right ? P_HAND_R : P_HAND_L;
+            else if (f < 0.65f) p = right ? P_FOREARM_R : P_FOREARM_L;
+            else if (f < (blowHead ? 0.82f : 0.88f)) p = P_TORSO_UP;
+            else if (blowHead || blowWeapon == W_SHOTGUN) p = f < 0.93f ? P_HEAD : P_NECK;
+            else p = right ? P_UPPERARM_R : P_UPPERARM_L;
+            chosen = BloodBodyPartType.FromIndex(p);
+            // Vanilla only bloodies the weapon on random-part splats
+            if (w != null && w.getBloodLevel() < 1f) {
+                w.setBloodLevel(Math.min(1f, w.getBloodLevel() + 0.02f * Math.max(1, w.getSplatNumber())));
+                owner.updateEquippedTextures = true;
+            }
+        } catch (Throwable t) {
+            warnOnce("attacker blood", t);
+            chosen = null;
+        }
+        owner.addBlood(chosen, scratched, bitten, all);
+    }
+
+    // The struck part gives a little: the contact point is pushed toward the bone's middle for a moment
+    private static void flinch(GoreState g, GoreImpact contact, int wc, float damage) {
+        long a = contact.bindPoint, c = contact.centerPoint;
+        if (a == 0L || c == 0L) return;
+        float dx = GoreImpact.x(c) - GoreImpact.x(a), dy = GoreImpact.y(c) - GoreImpact.y(a), dz = GoreImpact.z(c) - GoreImpact.z(a);
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-4f) return;
+        float push = (wc == W_BLUNT ? 0.026f : wc == W_SHOTGUN ? 0.022f : wc == W_GUN ? 0.012f : 0.018f)
+            * Math.min(1.4f, 0.6f + damage * 0.4f) / len;
+        g.flinchX = GoreImpact.x(a);
+        g.flinchY = GoreImpact.y(a);
+        g.flinchZ = GoreImpact.z(a);
+        g.flinchDX = dx * push;
+        g.flinchDY = dy * push;
+        g.flinchDZ = dz * push;
+        g.flinchAt = clock();
+        g.version++;
+    }
+
+    // How often a round goes through: rifles nearly always, small rounds only up close, buckshot only at point blank
+    private static float exitChance(int wc, int cal, boolean buckshot, float distanceSquared) {
+        if (wc == W_SHOTGUN) return buckshot && distanceSquared < 2.25f ? 0.4f : 0f;
+        if (wc != W_GUN) return 0f;
+        return cal == CAL_RIFLE ? 0.85f : cal == CAL_MAGNUM ? 0.55f : distanceSquared < 9f ? 0.3f : 0.08f;
+    }
+
+    // The lower part of an arm or leg the hit landed on (hand and forearm, shin and foot)
+    private static int lowerLimb(int p) {
+        return switch (p) {
+            case P_HAND_L, P_FOREARM_L, P_UPPERARM_L -> GoreState.ARM_L_LOW;
+            case P_HAND_R, P_FOREARM_R, P_UPPERARM_R -> GoreState.ARM_R_LOW;
+            case P_THIGH_L, P_SHIN_L, P_FOOT_L -> GoreState.LEG_L_LOW;
+            case P_THIGH_R, P_SHIN_R, P_FOOT_R -> GoreState.LEG_R_LOW;
+            default -> 0;
+        };
+    }
+
+    // Explosions: IsoTrap.explosion runs once per square in reach; the trap's own square is the blast centre
+    public static volatile float blastX, blastY, blastZ, blastAt = -100f;
+    public static volatile int blastPower;
+
+    /** Start of IsoTrap.explosion(square). */
+    public static void blast(zombie.iso.objects.IsoTrap trap) {
+        try {
+            if (trap == null || clock() - blastAt < 0.25f && Math.abs(trap.getX() - blastX) < 0.5f && Math.abs(trap.getY() - blastY) < 0.5f) return;
+            blastX = trap.getX();
+            blastY = trap.getY();
+            blastZ = trap.getZ();
+            blastPower = Math.min(100, trap.getExplosionPower());
+            blastAt = clock();
+        } catch (Throwable t) {
+            warnOnce("blast", t);
+        }
+    }
+
+    private static boolean recentBlast() {
+        return clock() - blastAt < 1.5f;
     }
 
     private static void beginBloodRun(GoreState g, int p, int kind, int side, float size, long point) {
@@ -373,6 +510,11 @@ public final class GoreCore {
             if (!z.isCrawling()) z.knockDown(false);
         }
         if (take == GoreState.JAW) g.wound(P_HEAD, GoreState.CUT, 0.15f, 0.5f, 1.1f);
+        if ((take & (GoreState.ARMS_L | GoreState.ARMS_R)) != 0 && sandboxBool("PZOEGore.Stagger", false) && !z.isOnFloor()) {
+            z.setStaggerBack(true);
+            // With both arms gone it goes down
+            if (g.lost(GoreState.ARMS_L) && g.lost(GoreState.ARMS_R) && !z.isKnockedDown()) z.knockDown(false);
+        }
         if (zombie.network.GameServer.server) {
             synchronized (outbox) {
                 if (outbox.length() > 0) outbox.append(',');
@@ -391,6 +533,7 @@ public final class GoreCore {
             if (chr instanceof IsoZombie z && (z.isReanimatedForGrappleOnly() || z.isOnKillDone() || z.isOnDeathDone())) return;
             GoreState g = GoreState.make(chr);
             if (g.deathEffects) return;
+            if (weapon != null && wielder != null && (weaponClass(weapon) == W_GUN)) g.lastCalibre = calibre(weapon);
             g.deathEffects = true;
             kills++;
             g.lastSeen = clock();
@@ -404,7 +547,7 @@ public final class GoreCore {
                 // A zombie finished off on the ground is hit in the head (that's what the game's ground attacks aim at)
                 boolean grounded = chr.isOnFloor() || (chr instanceof IsoZombie zz && zz.getHitHeadWhileOnFloor() > 0);
                 boolean resolved = g.lastWeapon == wc && clock() - g.resolvedAt < 0.35f;
-                if (!resolved && grounded && wc != W_GUN && wc != W_SHOTGUN) p = P_HEAD;
+                if (!resolved && grounded && wc != W_GUN && wc != W_SHOTGUN && wc != W_BLAST) p = P_HEAD;
                 boolean head = isHead(p);
                 int side = wielder == null ? g.headSide : impactSide(chr, wielder);
                 int limb = limbForPart(p);
@@ -418,18 +561,27 @@ public final class GoreCore {
                             g.shapeHead(GoreState.HEAD_CRUSHED, side);
                             g.impact(P_HEAD, GoreState.BLUNT, 0.52f, side * 0.25f, 1.4f);
                             burst = 2;
+                        } else if (head && wc == W_BLUNT && r.nextFloat() < 0.3f) {
+                            // Not smashed in: the jaw breaks and hangs
+                            g.sever(GoreState.JAW);
+                            g.shapeHead(GoreState.HEAD_DENT, side);
                         }
                     }
                     case W_AXE, W_LONG_BLADE -> {
                         if (head) {
                             if (f < (wc == W_LONG_BLADE ? 0.6f : 0.5f) + (crit ? 0.25f : 0f)) {
                                 taken = GoreState.HEAD;
+                            } else if ((side == 1 || side == 3) && f < 0.95f && r.nextFloat() < (crit ? 0.7f : 0.45f)) {
+                                // A blade from the side takes half the head
+                                g.shapeHead(GoreState.HEAD_HALF, side);
+                                g.impact(P_HEAD, GoreState.CUT, 0.52f, side * 0.25f, 1.7f);
+                                burst = 2;
                             } else if (wc == W_AXE && f < 0.9f) {
                                 // An axe that doesn't take the head splits it
                                 g.shapeHead(GoreState.HEAD_SPLIT, side);
                                 g.impact(P_HEAD, GoreState.CUT, 0.52f, side * 0.25f, 1.6f);
                                 burst = 2;
-                            }
+                            } else if (f < 0.97f) g.sever(GoreState.JAW);
                         } else if (limb != 0 && f < (crit ? 0.8f : 0.5f)) {
                             taken = limb;
                         } else if ((p == P_TORSO_UP || p == P_TORSO_LOW || p == P_GROIN) && crit && f < (wc == W_LONG_BLADE ? 0.3f : 0.15f)) {
@@ -438,12 +590,53 @@ public final class GoreCore {
                         }
                     }
                     case W_SHOTGUN -> {
-                        if (head && wielder != null && distanceSquared(chr, wielder) <= 16f
-                            && Math.abs(chr.getZ() - wielder.getZ()) < 0.5f) {
+                        boolean close = wielder != null && distanceSquared(chr, wielder) <= 16f && Math.abs(chr.getZ() - wielder.getZ()) < 0.5f;
+                        boolean pointBlank = close && distanceSquared(chr, wielder) <= 4f;
+                        if (head && close) {
                             taken = GoreState.HEAD;
                             g.impact(P_HEAD, GoreState.BUCKSHOT, 0.52f, side * 0.25f, 1.34f);
                             burst = 1;
-                        } else if (limb != 0 && limb != GoreState.HEAD && f < 0.3f) taken = limb;
+                        } else if (limb != 0 && limb != GoreState.HEAD && f < (pointBlank ? 0.45f : close ? 0.2f : 0.06f)) {
+                            taken = pointBlank ? lowerLimb(p) : limb;
+                        }
+                    }
+                    case W_GUN -> {
+                        int cal = g.lastCalibre;
+                        if (head) {
+                            float c = (cal == CAL_RIFLE ? 0.7f : cal == CAL_MAGNUM ? 0.4f : 0.1f) + (crit ? 0.15f : 0f);
+                            if (f < c) {
+                                taken = GoreState.HEAD;
+                                g.impact(P_HEAD, GoreState.BUCKSHOT, 0.52f, side * 0.25f, 1.2f);
+                                burst = 1;
+                            }
+                        } else if (limb != 0 && f < (cal == CAL_RIFLE ? 0.35f : cal == CAL_MAGNUM ? 0.1f : 0f)) {
+                            taken = lowerLimb(p);
+                        }
+                    }
+                    case W_BLAST -> {
+                        float bd = recentBlast() ? (float) Math.hypot(chr.getX() - blastX, chr.getY() - blastY) : 1.5f;
+                        float power = recentBlast() ? Math.max(0.4f, blastPower / 50f) : 1f;
+                        int[] any = {GoreState.ARM_L_UP, GoreState.ARM_R_UP, GoreState.LEG_L_UP, GoreState.LEG_R_UP, GoreState.ARM_L_LOW,
+                            GoreState.ARM_R_LOW, GoreState.LEG_L_LOW, GoreState.LEG_R_LOW};
+                        if (bd < 0.9f * power) {
+                            // On top of it: one to three limbs, sometimes the head, sometimes cut in two
+                            int n = 1 + r.nextInt(3);
+                            for (int i = 0; i < n; i++) taken |= any[r.nextInt(any.length)];
+                            if (r.nextFloat() < 0.25f) taken |= GoreState.HEAD;
+                            if (r.nextFloat() < 0.15f) {
+                                g.slice = 1;
+                                g.version++;
+                            }
+                            burst = 3;
+                        } else if (bd < 2f * power && f < 0.4f) {
+                            taken = any[r.nextInt(any.length)];
+                            burst = 3;
+                        }
+                        for (int i = 0; i < 3; i++) {
+                            int[] parts = {P_TORSO_UP, P_TORSO_LOW, P_THIGH_L, P_THIGH_R, P_UPPERARM_L, P_UPPERARM_R};
+                            g.wound(parts[r.nextInt(parts.length)], GoreState.BURN, 0.2f + 0.6f * r.nextFloat(), r.nextFloat(), 0.9f + 0.5f * r.nextFloat());
+                        }
+                        if (charLook) g.charred = Math.max(g.charred, bd < 0.9f * power ? 0.7f : 0.35f);
                     }
                     case W_VEHICLE -> {
                         if (f < 0.35f) {
@@ -459,8 +652,8 @@ public final class GoreCore {
                     if (g.sever(taken)) severed++;
                     else taken = 0;
                 }
-                if (burst == 2) severed++;
-                if (chr instanceof IsoZombie z && (taken != 0 || burst != 0 || g.slice != 0)) z.atlasTex = null;
+                if (burst == 2 || burst == 3) severed++;
+                if (chr instanceof IsoZombie z && (taken != 0 || burst != 0 || g.slice != 0 || g.cut != cutBefore)) z.atlasTex = null;
             }
             GoreListener l = fx;
             if (l != null) l.death(chr, wielder, g, taken, cutBefore, burst, wc, p, gory);
@@ -493,7 +686,7 @@ public final class GoreCore {
             GoreState.put(body, g);
             if (body.getAtlasTexture() != null) GoreAtlas.refreshTexture(body);
             g.lastSeen = clock();
-            if (g.cut != 0 || g.slice != 0 || g.count > 0 || g.headStyle != 0 || g.crush || g.flowPart >= 0) body.getModData().rawset("PZOE_Gore", g.encode());
+            if (g.cut != 0 || g.slice != 0 || g.count > 0 || g.headStyle != 0 || g.crush || g.flowPart >= 0 || g.charred > 0.01f) body.getModData().rawset("PZOE_Gore", g.encode());
             GoreListener l = fx;
             if (l != null) l.corpse(body, g);
         } catch (Throwable t) {
@@ -933,7 +1126,35 @@ public final class GoreCore {
     public static boolean patchCombat(ClassNode node) {
         boolean splash = patchCombatSplash(node);
         boolean location = patchCombatLocation(node);
-        return splash || location;
+        boolean attacker = patchCombatAttackerBlood(node);
+        return splash || location || attacker;
+    }
+
+    // attackCollisionCheck: the one owner.addBlood(null, false, false, false) goes through attackerBlood
+    private static boolean patchCombatAttackerBlood(ClassNode node) {
+        MethodNode m = null;
+        for (MethodNode c : node.methods) {
+            if ("attackCollisionCheck".equals(c.name)) {
+                if (m != null) return false;
+                m = c;
+            }
+        }
+        if (m == null) return false;
+        String desc = "(Lzombie/characterTextures/BloodBodyPartType;ZZZ)V";
+        MethodInsnNode site = null;
+        for (AbstractInsnNode in : m.instructions.toArray()) {
+            if (!(in instanceof MethodInsnNode mi) || mi.getOpcode() != Opcodes.INVOKEVIRTUAL || !"addBlood".equals(mi.name)
+                || !desc.equals(mi.desc)) continue;
+            AbstractInsnNode a = mi.getPrevious(), b = a == null ? null : a.getPrevious(), c = b == null ? null : b.getPrevious();
+            AbstractInsnNode part = c == null ? null : c.getPrevious();
+            if (part == null || part.getOpcode() != Opcodes.ACONST_NULL || a.getOpcode() != Opcodes.ICONST_0
+                || b.getOpcode() != Opcodes.ICONST_0 || c.getOpcode() != Opcodes.ICONST_0) continue;
+            if (site != null) return false;
+            site = mi;
+        }
+        if (site == null) return false;
+        m.instructions.set(site, call("attackerBlood", "(L" + CHARACTER + ";" + desc.substring(1)));
+        return true;
     }
 
     private static boolean patchCombatLocation(ClassNode node) {
@@ -1045,6 +1266,18 @@ public final class GoreCore {
             l.add(skip);
             return l;
         });
+        return true;
+    }
+
+    public static final String TRAP = "zombie/iso/objects/IsoTrap";
+
+    public static boolean patchTrap(ClassNode node) {
+        MethodNode m = AsmSupport.findMethod(node, "explosion", "(Lzombie/iso/IsoGridSquare;)V");
+        if (m == null) return false;
+        InsnList pre = new InsnList();
+        pre.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        pre.add(call("blast", "(L" + TRAP + ";)V"));
+        m.instructions.insert(pre);
         return true;
     }
 

@@ -71,6 +71,8 @@ public final class WeatherEvents {
         if (zombie.network.GameClient.client) return "Only the server can force weather";
         zombie.GameTime gt = zombie.GameTime.getInstance();
         if (gt == null || zombie.iso.weather.ClimateManager.getInstance() == null) return "No world loaded";
+        String gen = WeatherGen.force(name, hoursFor);
+        if (gen != null) return gen;
         double now = gt.getWorldAgeHours();
         double dur = Math.max(0.1, Math.min(96.0, hoursFor));
         switch (name) {
@@ -78,6 +80,8 @@ public final class WeatherEvents {
                 forcedEvents = List.of();
                 forcedHailUntil = forcedFreezeUntil = -1;
                 WeatherFronts.forcedPreUntil = -1;
+                WeatherGen.forcedLows = List.of();
+                WeatherGen.forcedBlocks = List.of();
                 // Fast snow's flurries go with the rest, so its hidden build-up has to stop too
                 com.pzoptimizer.pzoe.GroundSnow.devStop();
                 return "Forced weather cleared";
@@ -160,7 +164,11 @@ public final class WeatherEvents {
     static void climateTick(zombie.iso.weather.ClimateManager cm, double hours, float h) {
         seedBase = cm.getSimplexOffsetA();
         long day = dayIndex(hours);
-        if (day != scheduledDay) {
+        // Living Weather makes fog, overcast, gales, heat and storms from its own air masses: no dice rolls
+        if (WeatherGen.on()) {
+            if (!events.isEmpty()) events = List.of();
+            scheduledDay = Long.MIN_VALUE;
+        } else if (day != scheduledDay) {
             scheduledDay = day;
             List<Event> list = new ArrayList<>();
             // Yesterday too: a heat wave or overcast spell that started then can still be running
@@ -232,7 +240,10 @@ public final class WeatherEvents {
         boolean forcedFrz = hours < forcedFreezeUntil;
         // Not under another mod's rain, cold or snow: that storm is theirs
         boolean modWeather = WeatherAuthority.drives(WeatherAuthority.PRECIP) || WeatherAuthority.drives(WeatherAuthority.TEMP) || WeatherAuthority.drivesSnow();
-        boolean frz = forcedFrz || (!modWeather && running && freezeThisPeriod && p > 0.02f && t > -3f && t < 0.5f);
+        WeatherGen.Wx gw = WeatherGen.on() ? WeatherGen.ref() : null;
+        boolean frz = forcedFrz || (gw != null
+            ? !modWeather && gw.type == WeatherGen.FREEZING && p > 0.02f
+            : !modWeather && running && freezeThisPeriod && p > 0.02f && t > -3f && t < 0.5f);
         freezing = frz ? 1f : 0f;
         float i = ice;
         if (frz) i += h * Math.max(p, forcedFrz ? 0.5f : 0f) * 1.2f;
@@ -259,6 +270,8 @@ public final class WeatherEvents {
                 }
             }
         }
+        // Living Weather: hail from its strongest storm cells
+        if (gw != null && !modWeather && !cm.getPrecipitationIsSnow()) hl = Math.max(hl, gw.hail);
         // Afternoon storm: vanilla's thunder cloud once it gets going (Sim on, hot, no other rain)
         stormNow = false;
         for (Event e : all()) {
@@ -338,10 +351,17 @@ public final class WeatherEvents {
         float gale = level(GALE, hours);
         if (gale > 0f) m.wind = Math.max(m.wind, 0.62f + 0.3f * gale + 0.08f * m.gust);
         m.heat = level(HEATWAVE, hours);
-        if (sim && m.heat > 0f) {
-            // Most at mid afternoon, a little at night
-            float day = 0.4f + 0.6f * WeatherFronts.smooth(0f, 1f, (float) Math.sin(Math.PI * (hod - 9.0) / 12.0));
-            m.temp += m.heat * (4f + 3f * day);
+        if (WeatherGen.on()) {
+            // Living Weather's heat is in its temperature already: the look follows how hot it really is
+            m.heat = Math.max(m.heat, WeatherFronts.smooth(29f, 35f, m.temp));
+        } else if (sim && m.heat > 0f) {
+            // A heat wave is hot whatever vanilla's day was: pull toward 33-34 C afternoons and 26 C nights (at
+            // least 2 C over vanilla), with a still, clearing sky. The old flat +4..7 C left 19 C "heat waves".
+            float day = WeatherFronts.smooth(0f, 1f, (float) Math.sin(Math.PI * (hod - 9.0) / 12.0));
+            float target = 26f + 7.5f * day + 1.5f * m.heat;
+            m.temp += m.heat * Math.max(2f, target - m.temp);
+            m.cloud *= 1f - 0.5f * m.heat;
+            m.wind *= 1f - 0.35f * m.heat;
         }
         // Afternoon storm: a bell of heavy rain, gusts and dark cloud (gameplay rain, so Sim only)
         boolean stormF = forcedOn(STORM, hours);

@@ -489,6 +489,8 @@ public final class PuddleSplash {
      * from 0.25. Ice and PZOE snow lying on it don't splash.
      */
     public static float footMaterial2(float v, IsoGameCharacter c) {
+        // Swimmers: stroke splashes use the deep-puddle layer.
+        if (c instanceof zombie.characters.IsoPlayer player && com.pzoptimizer.pzoe.water.WaterSwimming.isSwimming(player)) return 3f;
         if (v != 0f && v != 2f && v != 3f) return v;
         try {
             IsoGridSquare sq = c == null ? null : c.getCurrentSquare();

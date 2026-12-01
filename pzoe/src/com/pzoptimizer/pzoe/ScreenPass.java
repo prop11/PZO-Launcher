@@ -708,7 +708,7 @@ public final class ScreenPass {
             // A storm off to one side (PZOE weather): screen direction and strength
             if (loc[7] >= 0) {
                 float[] st = flat ? NO_DIRECTION : com.pzoptimizer.pzoe.weather.WeatherRegional.storm();
-                GL20.glUniform4f(loc[7], st[0], st[1], st[2], 0f);
+                GL20.glUniform4f(loc[7], st[0], st[1], st[2], com.pzoptimizer.pzoe.weather.WeatherGen.haze());
             }
             if (TemporalPass.on || TemporalPass.historyAsked()) {
                 float[] v = texd.vars;

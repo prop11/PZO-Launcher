@@ -60,7 +60,7 @@ public final class GoreAtlas {
             if (g == null && GoreState.decayStage(decay) > 0) g = GoreState.make(b);
             if (g != null && b.getAtlasTexture() == null) updateStages(g, decay, GoreCore.runoffLook ? hours : Double.POSITIVE_INFINITY);
         } else if (body != null && GoreCore.woundsLook) g = GoreState.of(body);
-        if (g == null || (g.count == 0 && g.cut == 0 && g.slice == 0 && !g.crush && g.headStyle == 0 && g.decay < 0.2f && g.corpseFlowStage == 0)) byParams.remove(params);
+        if (g == null || (g.count == 0 && g.cut == 0 && g.slice == 0 && !g.crush && g.headStyle == 0 && g.decay < 0.2f && g.corpseFlowStage == 0 && g.charred < 0.13f)) byParams.remove(params);
         else byParams.put(params, g);
     }
 
@@ -94,7 +94,7 @@ public final class GoreAtlas {
 
     public static int look() {
         return (GoreCore.woundsLook ? 1 : 0) | (GoreCore.dismemberLook ? 2 : 0)
-            | (GoreCore.runoffLook ? 4 : 0) | (decayOn ? 8 : 0);
+            | (GoreCore.runoffLook ? 4 : 0) | (decayOn ? 8 : 0) | (GoreCore.charLook ? 16 : 0);
     }
 
     public static float decayOf(zombie.iso.objects.IsoDeadBody b, double hours) {
