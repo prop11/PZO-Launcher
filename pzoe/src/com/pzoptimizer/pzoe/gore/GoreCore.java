@@ -1160,8 +1160,10 @@ public final class GoreCore {
     private static boolean patchCombatLocation(ClassNode node) {
         String moving = "Lzombie/iso/IsoMovingObject;", character = "L" + CHARACTER + ";";
         String weapon = "Lzombie/inventory/types/HandWeapon;", hitData = "L" + COMBAT + "$HitData;";
-        MethodNode m = AsmSupport.findMethod(node, "getHitDamage",
-            "(" + character + weapon + moving + hitData + "I)L" + COMBAT + "$HitDamageData;");
+        String args = "(" + character + weapon + moving + hitData + "I";
+        String result = ")L" + COMBAT + "$HitDamageData;";
+        MethodNode m = AsmSupport.findMethod(node, "getHitDamage", args + "Z" + result);
+        if (m == null) m = AsmSupport.findMethod(node, "getHitDamage", args + result);
         if (m == null || count(m, COMBAT, "applyMeleeHitLocationDamage", "(" + character + weapon + "IIZF)F") != 1
             || count(m, COMBAT, "applyRangeHitLocationDamage", "(" + character + weapon + "IF)F") != 1) return false;
 

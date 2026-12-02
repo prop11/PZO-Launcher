@@ -226,7 +226,7 @@ public final class LiveProfiler {
         }
         if (h == null) {
             if (proto instanceof se.krka.kahlua.vm.Prototype p) {
-                String file = p.filename != null ? p.filename : p.file;
+                String file = LuaSource.originPath(p);
                 where = (file == null ? "?" : file.replace('\\', '/')) + ":" + p.name;
             }
             h = new Handler(proto, event == null ? "?" : event, where);

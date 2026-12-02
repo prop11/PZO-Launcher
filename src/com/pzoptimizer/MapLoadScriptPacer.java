@@ -668,7 +668,7 @@ public final class MapLoadScriptPacer {
         if (!(closure instanceof se.krka.kahlua.vm.LuaClosure lc) || lc.prototype == null) return false;
         Boolean cached = deferrable.get(lc.prototype);
         if (cached != null) return cached;
-        String file = lc.prototype.filename != null ? lc.prototype.filename : lc.prototype.file;
+        String file = LuaSource.originPath(lc.prototype);
         boolean ok = false;
         if (file != null) {
             String f = file.replace('\\', '/').toLowerCase(Locale.ROOT);

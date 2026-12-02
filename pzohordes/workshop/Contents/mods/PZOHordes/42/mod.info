@@ -1,0 +1,6 @@
+name=PZO Hordes
+id=PZOHordes
+require=\MPOptimizer
+versionMin=42.22.2
+modversion=0.2.0
+description=Occasional migrating herds using the native zombie population simulation. Requires a PZO engine build with PZO Hordes support.

@@ -1650,7 +1650,7 @@ public class PZOEngineBridge {
                                 "    local modalH = math.min(540, scrH - 60)\n" +
                                 "    local modalX = (scrW - modalW) / 2\n" +
                                 "    local modalY = (scrH - modalH) / 2\n" +
-                                "    local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or \"3.5\"\n" +
+                                "    local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or \"3.6\"\n" +
                                 "    local fsrActive = (PZOEngine and PZOEngine.isWorldUpscalerActive and PZOEngine.isWorldUpscalerActive()) or false\n" +
                                 "    if MPOptim and MPOptim.MainMenu and MPOptim.MainMenu.ShowEngineNotice then\n" +
                                 "        MPOptim.MainMenu.ShowEngineNotice(ver, fsrActive, function()\n" +
@@ -1919,7 +1919,7 @@ public class PZOEngineBridge {
                                 "            local btnH = hS + 10\n" +
                                 "            local x0 = 24\n" +
                                 "            local maxW = math.max(320, self:getWidth() - x0 - 32)\n" +
-                                "            local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or '3.5'\n" +
+                                "            local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or '3.6'\n" +
                                 "            local standdownActive, viewpointDetected, standdownMode = false, false, 'AUTO'\n" +
                                 "            local fsrActive, fsrScale, fsrSharp = false, 0.75, 0.8\n" +
                                 "            if PZOEngine then\n" +
@@ -2172,7 +2172,7 @@ public class PZOEngineBridge {
         if (closure == null) return false;
         try {
             Field protoField = closure.getClass().getField("prototype");
-            sanitizePrototype(protoField.get(closure), "media/lua/client/OptionScreens/MainScreen.lua");
+            LuaSource.ensureDebugSource(protoField.get(closure), "media/lua/client/OptionScreens/MainScreen.lua");
         } catch (Throwable ignored) {}
         Object caller = lmClass.getField("caller").get(null);
         Object thread = lmClass.getField("thread").get(null);
@@ -2193,35 +2193,6 @@ public class PZOEngineBridge {
         } catch (Throwable t) {
             return false;
         }
-    }
-
-    private static void sanitizePrototype(Object protoObj, String defaultFilename) {
-        if (protoObj == null) return;
-        try {
-            Class<?> protoClass = protoObj.getClass();
-            Field fnField = protoClass.getField("filename");
-            Object fnVal = fnField.get(protoObj);
-            if (fnVal == null) {
-                fnField.set(protoObj, defaultFilename != null ? defaultFilename : "media/lua/shared/event_callback.lua");
-            }
-            Field nameField = protoClass.getField("name");
-            Object nameVal = nameField.get(protoObj);
-            if (nameVal == null) {
-                nameField.set(protoObj, "dynamic_callback");
-            }
-            Field fileField = protoClass.getField("file");
-            Object fileVal = fileField.get(protoObj);
-            if (fileVal == null) {
-                fileField.set(protoObj, defaultFilename != null ? defaultFilename : "media/lua/shared/event_callback.lua");
-            }
-            Field protosField = protoClass.getField("prototypes");
-            Object[] subProtos = (Object[]) protosField.get(protoObj);
-            if (subProtos != null) {
-                for (Object sub : subProtos) {
-                    sanitizePrototype(sub, defaultFilename);
-                }
-            }
-        } catch (Throwable ignored) {}
     }
 }
 

@@ -9,7 +9,6 @@ import java.util.Set;
 import zombie.GameWindow;
 import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
-import zombie.core.PerformanceSettings;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoMovingObject;
 import zombie.iso.LightingJNI;
@@ -91,7 +90,7 @@ public final class PlayerSightBatch {
 
     public static Iterator<IsoMovingObject> prepare(Set<IsoMovingObject> list, IsoPlayer player) {
         if (Thread.currentThread() != GameWindow.gameThread || GameClient.client || GameServer.server
-            || IsoPlayer.numPlayers != 1 || !PerformanceSettings.fboRenderChunk || list.size() < 256
+            || IsoPlayer.numPlayers != 1 || !GameCompat.chunkRendererEnabled() || list.size() < 256
             || Fields.TICK == null || Fields.VIS == null) return list.iterator();
         int index = player.getIndex();
         if (index < 0 || index >= 4) return list.iterator();

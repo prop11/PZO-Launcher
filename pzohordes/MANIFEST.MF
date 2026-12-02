@@ -1,0 +1,4 @@
+Manifest-Version: 1.0
+Implementation-Title: PZO Hordes
+PZO-Extension-Class: com.pzoptimizer.hordes.HordesExtension
+PZO-Extension-Api: 1

@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import com.pzoptimizer.pzoe.gore.GoreCore;
 import com.pzoptimizer.pzoe.gore.GoreImpact;
 import com.pzoptimizer.pzoe.gore.GoreState;
@@ -10,7 +11,6 @@ import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
 import zombie.core.Core;
-import zombie.core.PerformanceSettings;
 import zombie.core.SpriteRenderer;
 import zombie.iso.Vector3;
 import zombie.core.skinnedmodel.model.Model;
@@ -36,7 +36,7 @@ public final class GoreKillCam {
     private GoreKillCam() {}
 
     static void start(IsoGameCharacter victim, IsoPlayer killer, GoreState gore, int part) {
-        if (!PerformanceSettings.fboRenderChunk || IsoPlayer.numPlayers != 1 || killer != IsoPlayer.players[0] || killer.getVehicle() != null
+        if (!GameCompat.chunkRendererEnabled() || IsoPlayer.numPlayers != 1 || killer != IsoPlayer.players[0] || killer.getVehicle() != null
             || !(victim instanceof IsoZombie) || victim.getCurrentSquare() == null
             || !victim.getCurrentSquare().isCouldSee(0) || (int) victim.getZ() != (int) killer.getZ()) return;
         float now = GoreCore.clock();
@@ -87,7 +87,7 @@ public final class GoreKillCam {
     static float remaining() {
         if (player == null) return 0f;
         float left = started + DURATION - GoreCore.clock();
-        if (left > 0f && PerformanceSettings.fboRenderChunk && player == IsoPlayer.players[0] && player.getVehicle() == null && !player.isDead()
+        if (left > 0f && GameCompat.chunkRendererEnabled() && player == IsoPlayer.players[0] && player.getVehicle() == null && !player.isDead()
             && IsoPlayer.numPlayers == 1 && IsoWorld.instance != null && player.getCell() == IsoWorld.instance.currentCell) return left;
         cancel();
         return 0f;

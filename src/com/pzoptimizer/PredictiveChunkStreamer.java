@@ -245,7 +245,7 @@ public final class PredictiveChunkStreamer {
         try {
             // Same path ChunkMapFilenames.getFilename builds. I don't call that from this thread: it adds to a plain
             // HashSet the game threads use and creates the map/<x> folder for chunks the player may never reach.
-            String world = zombie.core.Core.gameSaveWorld;
+            String world = GameCompat.saveWorld();
             String cacheDir = zombie.ZomboidFileSystem.instance.getGameModeCacheDir();
             if (world == null || world.isEmpty() || cacheDir == null) return;
             File inFile = new File(cacheDir + File.separator + world + File.separator + "map" + File.separator + wx

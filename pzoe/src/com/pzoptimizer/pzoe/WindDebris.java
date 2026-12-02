@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import com.pzoptimizer.PZOLogger;
 import com.pzoptimizer.pzoe.weather.WeatherLook;
 import java.io.BufferedInputStream;
@@ -77,7 +78,7 @@ final class WindDebris {
     }
 
     static boolean replacesLegacyLeaves() {
-        return ownsLeaves && !failed && zombie.core.PerformanceSettings.fboRenderChunk;
+        return ownsLeaves && !failed && GameCompat.chunkRendererEnabled();
     }
 
     static void render(int player, int z) {
@@ -85,7 +86,7 @@ final class WindDebris {
             if (world.get() != null || !active.isEmpty()) reset(null);
             return;
         }
-        if (!zombie.core.PerformanceSettings.fboRenderChunk || player != IsoCamera.frameState.playerIndex) return;
+        if (!GameCompat.chunkRendererEnabled() || player != IsoCamera.frameState.playerIndex) return;
         try {
             IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
             if (cell == null) return;

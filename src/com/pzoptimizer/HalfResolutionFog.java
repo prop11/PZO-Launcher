@@ -13,7 +13,6 @@ import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GLCapabilities;
 import org.lwjgl.system.MemoryStack;
 import zombie.core.Core;
-import zombie.core.PerformanceSettings;
 import zombie.core.ShaderHelper;
 import zombie.core.SpriteRenderer;
 import zombie.iso.weather.fog.FogShader;
@@ -39,7 +38,7 @@ public final class HalfResolutionFog {
     }
 
     public static boolean draw(ImprovedFogDrawer drawer) {
-        if (inside || Core.debug || !PerformanceSettings.fboRenderChunk
+        if (inside || Core.debug || !GameCompat.chunkRendererEnabled()
                 || WorldRenderScale.getRenderThreadScale() < 1f || ViewpointStanddownGovernor.isOwnViewActive()) return false;
         GLCapabilities caps = GL.getCapabilities();
         if (!caps.OpenGL30) return false;

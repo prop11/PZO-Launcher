@@ -171,7 +171,7 @@ public final class LuaEventPatches {
         Boolean cached = modPrototypeCache.get(lc.prototype);
         if (cached != null) return cached.booleanValue();
 
-        String file = lc.prototype.filename != null ? lc.prototype.filename : lc.prototype.file;
+        String file = LuaSource.originPath(lc.prototype);
         if (file == null) {
             modPrototypeCache.put(lc.prototype, Boolean.FALSE);
             return false;
@@ -364,7 +364,7 @@ public final class LuaEventPatches {
             long dt = System.nanoTime() - start;
             String where = "?";
             if (closure instanceof se.krka.kahlua.vm.LuaClosure lc && lc.prototype != null) {
-                String file = lc.prototype.filename != null ? lc.prototype.filename : lc.prototype.file;
+                String file = LuaSource.originPath(lc.prototype);
                 where = (file == null ? "?" : file.replace('\\', '/')) + ":" + lc.prototype.name;
             }
             long[] t = handlerTimes.computeIfAbsent(event + " " + where, k -> new long[2]);

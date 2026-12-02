@@ -123,7 +123,7 @@ public final class LuaSampler {
     private static String modOf(Prototype p) {
         String cached = modNames.get(p);
         if (cached != null) return cached;
-        String file = p.filename != null ? p.filename : p.file;
+        String file = LuaSource.originPath(p);
         String f = file == null ? "" : file.replace('\\', '/');
         String mod = "game";
         int at = f.indexOf("/mods/");
@@ -141,7 +141,7 @@ public final class LuaSampler {
     }
 
     private static String name(Prototype p) {
-        String file = p.filename != null ? p.filename : p.file;
+        String file = LuaSource.originPath(p);
         String f = file == null ? "?" : file.replace('\\', '/');
         int media = f.indexOf("/media/lua/");
         if (media >= 0) f = f.substring(media + 11);

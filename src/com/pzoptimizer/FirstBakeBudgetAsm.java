@@ -17,19 +17,25 @@ final class FirstBakeBudgetAsm {
 
     static boolean patchRenderCell(ClassNode node) {
         MethodNode m = null;
+        int playerSlot = 0;
         for (MethodNode mn : node.methods) {
-            // renderOneLevel(IsoChunk, int level, PerPlayerRender, int playerIndex, long, Shader, Shader)
-            if ("renderOneLevel".equals(mn.name) && mn.desc.startsWith("(Lzombie/iso/IsoChunk;ILzombie/iso/IsoCell$PerPlayerRender;IJ")) {
-                m = mn;
-                break;
+            if (!"renderOneLevel".equals(mn.name) || !mn.desc.endsWith(")V")) continue;
+            if (mn.desc.startsWith("(Lzombie/iso/IsoChunk;ILzombie/iso/IsoCell$PerPlayerRender;IJ")) {
+                playerSlot = 4;
+            } else if (mn.desc.startsWith("(Lzombie/iso/IsoChunk;IIJ")) {
+                playerSlot = 3;
+            } else {
+                continue;
             }
+            m = mn;
+            break;
         }
         if (m == null || (m.access & Opcodes.ACC_STATIC) != 0) return false;
         LabelNode go = new LabelNode();
         InsnList pre = new InsnList();
         pre.add(new VarInsnNode(Opcodes.ALOAD, 1));
         pre.add(new VarInsnNode(Opcodes.ILOAD, 2));
-        pre.add(new VarInsnNode(Opcodes.ILOAD, 4));
+        pre.add(new VarInsnNode(Opcodes.ILOAD, playerSlot));
         pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/FirstBakeBudget", "defer", "(Ljava/lang/Object;II)Z", false));
         pre.add(new JumpInsnNode(Opcodes.IFEQ, go));
         pre.add(new InsnNode(Opcodes.RETURN));

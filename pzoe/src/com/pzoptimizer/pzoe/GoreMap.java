@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import com.pzoptimizer.PZOLogger;
 import com.pzoptimizer.pzoe.gore.GoreCore;
 import java.nio.ByteBuffer;
@@ -186,7 +187,7 @@ public final class GoreMap {
         IsoChunkMap map = cell == null ? null : cell.getChunkMap(0);
         int opt = zombie.core.Core.getInstance().getOptionBloodDecals();
         // Split screen players see other ground than player 0's ring holds: they keep the game's own splats
-        boolean draws = wanted && map != null && !renderFailed && zombie.core.PerformanceSettings.fboRenderChunk
+        boolean draws = wanted && map != null && !renderFailed && GameCompat.chunkRendererEnabled()
             && zombie.characters.IsoPlayer.numPlayers <= 1 && opt != 0;
         if (!draws) {
             if (drawing) {

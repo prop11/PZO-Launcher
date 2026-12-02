@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import com.pzoptimizer.pzoe.weather.WeatherLook;
 import zombie.characters.IsoPlayer;
 import zombie.iso.IsoCamera;
@@ -324,7 +325,7 @@ final class SmokePlumes {
         float sw = IsoCamera.getScreenWidth(playerIndex), sh = IsoCamera.getScreenHeight(playerIndex);
         float tile = (IsoUtils.XToScreen(1f, 0f, 0f, 0) - IsoUtils.XToScreen(0f, 1f, 0f, 0)) / zoom;
         float[] out = null, depth = null;
-        var scene = player != null && IsoPlayer.numPlayers == 1 && zombie.core.PerformanceSettings.fboRenderChunk
+        var scene = player != null && IsoPlayer.numPlayers == 1 && GameCompat.chunkRendererEnabled()
             ? zombie.core.Core.getInstance().getOffscreenBuffer(playerIndex) : null;
         if (scene != null && (scene.getTexture() == null || scene.getTexture().getWidthHW() != texW
             || scene.getTexture().getHeightHW() != texH)) scene = null;

@@ -191,14 +191,14 @@ public final class LuaJit {
     }
 
     private static String sourceName(Prototype p) {
-        String f = p.filename != null ? p.filename : p.file;
+        String f = LuaSource.originPath(p);
         int line = p.lines != null && p.lines.length > 0 ? p.lines[0] : 0;
         return (f != null ? f : "?") + ":" + line;
     }
 
     private static boolean isExcluded(Prototype p) {
         if (excludedPaths.isEmpty()) return false;
-        String f = p.filename != null ? p.filename : p.file;
+        String f = LuaSource.originPath(p);
         if (f == null) return false;
         String lower = f.replace('\\', '/').toLowerCase(Locale.ROOT);
         for (String token : excludedPaths) {

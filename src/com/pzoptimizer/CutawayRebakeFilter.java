@@ -48,7 +48,7 @@ public final class CutawayRebakeFilter {
     public static void begin(zombie.iso.fboRenderChunk.FBORenderCutaways cutaways) {
         // A visit that threw before the end left re-bakes behind; run them all like vanilla would have
         flushAll();
-        holding = active && zombie.core.PerformanceSettings.fboRenderChunk;
+        holding = active && GameCompat.chunkRendererEnabled();
         lastSquare = null;
     }
 

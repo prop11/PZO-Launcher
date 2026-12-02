@@ -1,0 +1,214 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PZO Setup | Project Zomboid Optimizer" Width="1026" Height="738"
+        MinWidth="866" MinHeight="648" WindowStartupLocation="CenterScreen"
+        Background="#101513" Foreground="#f3f6ed" FontFamily="Segoe UI" FontSize="14">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Bg" Color="#101513"/>
+    <SolidColorBrush x:Key="Panel" Color="#18201c"/>
+    <SolidColorBrush x:Key="Edge" Color="#34453d"/>
+    <SolidColorBrush x:Key="Text" Color="#f3f6ed"/>
+    <SolidColorBrush x:Key="Muted" Color="#acbcb1"/>
+    <SolidColorBrush x:Key="Accent" Color="#c9f36b"/>
+    <SolidColorBrush x:Key="Ink" Color="#1c2a13"/>
+    <SolidColorBrush x:Key="Warn" Color="#ffb68c"/>
+    <Style TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="{StaticResource Panel}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Edge}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="17,13"/>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="{StaticResource Panel}"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="18,9"/>
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Surface" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                    BorderBrush="{TemplateBinding Background}" BorderThickness="1">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.8"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource Muted}"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{StaticResource Accent}"/>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="{StaticResource Bg}"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="CaretBrush" Value="{StaticResource Accent}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Edge}"/>
+      <Setter Property="Padding" Value="8,6"/>
+      <Setter Property="FontSize" Value="16"/>
+      <Setter Property="MinHeight" Value="38"/>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Background" Value="{StaticResource Panel}"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Padding" Value="8,7"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="ItemBg" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="ItemBg" Property="Background" Value="{StaticResource Edge}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Height" Value="35"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton Focusable="False" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="{StaticResource Bg}" BorderBrush="{StaticResource Edge}" BorderThickness="1">
+                      <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0"
+                            Fill="{StaticResource Accent}" Data="M 0 0 L 8 0 L 4 5 Z"/>
+                    </Border>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter IsHitTestVisible="False" Margin="9,0,31,0" VerticalAlignment="Center"
+                                Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+              <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
+                <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Edge}" BorderThickness="1"
+                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                  <ScrollViewer MaxHeight="260"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Grid Background="{StaticResource Bg}">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="235"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid Grid.Column="0" Background="#151d18" ClipToBounds="True">
+      <Canvas x:Name="Contours" IsHitTestVisible="False" Height="216" VerticalAlignment="Bottom"/>
+      <StackPanel Margin="27,29,27,0">
+        <StackPanel Orientation="Horizontal">
+          <Image x:Name="BrandIcon" Width="48" Height="48"/>
+          <StackPanel Margin="12,5,0,0">
+            <TextBlock Text="PZO SETUP" FontSize="21" FontWeight="Bold" TextWrapping="NoWrap"/>
+            <TextBlock Text="PROJECT ZOMBOID" FontFamily="Consolas" FontSize="10" Foreground="{StaticResource Muted}"/>
+          </StackPanel>
+        </StackPanel>
+        <Border Height="1" Background="{StaticResource Edge}" Margin="0,27,0,27"/>
+        <Grid x:Name="Steps">
+          <Border Background="{StaticResource Edge}" Width="2" Height="204" HorizontalAlignment="Left"
+                  VerticalAlignment="Top" Margin="12,19,0,0"/>
+          <StackPanel x:Name="StepRows"/>
+        </Grid>
+      </StackPanel>
+      <TextBlock Text="BUILD 42  /  CLIENT" Margin="27,0,0,21" VerticalAlignment="Bottom"
+                 FontFamily="Consolas" FontSize="12" Foreground="{StaticResource Muted}"/>
+    </Grid>
+    <Grid Grid.Column="1" Margin="35,27,35,24">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel Grid.Row="0" Margin="0,0,0,21">
+        <TextBlock x:Name="TitleText" FontSize="36" FontWeight="Bold"/>
+        <TextBlock x:Name="Description" Margin="0,12,0,0" Foreground="{StaticResource Muted}" FontSize="15"/>
+      </StackPanel>
+      <Grid Grid.Row="1">
+        <ScrollViewer x:Name="DetectPane" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+          <StackPanel>
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <DockPanel LastChildFill="True">
+                  <Button x:Name="Browse" DockPanel.Dock="Right" Content="Browse..."/>
+                  <TextBlock Text="Project Zomboid" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <ComboBox x:Name="GamePicker" Margin="0,10,0,7"/>
+                <TextBlock x:Name="Detected" Foreground="{StaticResource Accent}"/>
+              </StackPanel>
+            </Border>
+            <TextBlock x:Name="DetectError" Foreground="{StaticResource Warn}" Margin="0,8,0,0"/>
+            <StackPanel x:Name="DetectOptions" Margin="0,7,0,0">
+              <TextBlock Text="Setup action" FontWeight="SemiBold" Margin="0,0,0,7"/>
+              <WrapPanel x:Name="Actions"/>
+              <TextBlock x:Name="ActionDescription" Margin="0,7,0,0" Foreground="{StaticResource Muted}"/>
+              <CheckBox x:Name="Latest" Margin="0,8,0,0" Foreground="{StaticResource Text}"
+                        Content="Download the latest release from GitHub"/>
+              <StackPanel x:Name="ModePane" Margin="0,14,0,0">
+                <TextBlock Text="Launch method" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                <ComboBox x:Name="LaunchMode"/>
+              </StackPanel>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+        <ScrollViewer x:Name="ConfigurePane" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+          <StackPanel>
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <TextBlock Text="Garbage collector" FontWeight="SemiBold" Margin="0,2,0,9"/>
+                <ComboBox x:Name="CollectorPicker"/>
+                <TextBlock Text="Maximum heap (GiB)" FontWeight="SemiBold" Margin="0,17,0,9"/>
+                <TextBox x:Name="HeapInput"/>
+                <TextBlock x:Name="Recommended" Margin="0,11,0,1" Foreground="{StaticResource Muted}"/>
+              </StackPanel>
+            </Border>
+            <TextBlock x:Name="HeapError" Foreground="{StaticResource Warn}" Margin="0,8,0,0"/>
+          </StackPanel>
+        </ScrollViewer>
+        <Grid x:Name="ReviewPane" Visibility="Collapsed">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <Border Grid.Row="0" Style="{StaticResource Card}">
+            <UniformGrid Columns="3">
+              <StackPanel><TextBlock Text="ENGINE" FontSize="12" Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
+                <TextBlock x:Name="ReviewVersion" Margin="0,5,9,0" FontSize="17" FontWeight="Bold"/></StackPanel>
+              <StackPanel><TextBlock Text="COLLECTOR" FontSize="12" Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
+                <TextBlock x:Name="ReviewGC" Margin="0,5,9,0" FontSize="17" FontWeight="Bold"/></StackPanel>
+              <StackPanel><TextBlock Text="MAX HEAP" FontSize="12" Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
+                <TextBlock x:Name="ReviewHeap" Margin="0,5,0,0" FontSize="17" FontWeight="Bold"/></StackPanel>
+            </UniformGrid>
+          </Border>
+          <TextBlock Grid.Row="1" x:Name="ReviewMode" Foreground="{StaticResource Accent}" FontWeight="Bold" Margin="0,9,0,0"/>
+          <TextBlock Grid.Row="2" x:Name="ReviewCount" FontWeight="Bold" Margin="0,11,0,0"/>
+          <Border Grid.Row="3" Margin="0,12,0,0" Style="{StaticResource Card}" Padding="13,9">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><TextBlock x:Name="ReviewDetails" Foreground="{StaticResource Muted}" FontSize="13"/></ScrollViewer>
+          </Border>
+        </Grid>
+        <StackPanel x:Name="ProgressPane" Visibility="Collapsed">
+          <ProgressBar IsIndeterminate="True" Height="8" Foreground="{StaticResource Accent}"
+                       Background="{StaticResource Panel}" BorderThickness="0" Margin="0,4,0,14"/>
+          <TextBlock x:Name="Activity" Foreground="{StaticResource Accent}"/>
+        </StackPanel>
+        <Border x:Name="MessagePane" Style="{StaticResource Card}" Visibility="Collapsed">
+          <ScrollViewer VerticalScrollBarVisibility="Auto"><TextBlock x:Name="MessageText" Foreground="{StaticResource Muted}"/></ScrollViewer>
+        </Border>
+      </Grid>
+      <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
+        <Button x:Name="Back" DockPanel.Dock="Left"/>
+        <Button x:Name="Next" DockPanel.Dock="Right" Style="{StaticResource Primary}"/>
+        <Button x:Name="Secondary" DockPanel.Dock="Right" Margin="0,0,8,0"/>
+      </DockPanel>
+    </Grid>
+  </Grid>
+</Window>
