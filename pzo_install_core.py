@@ -806,8 +806,6 @@ def user_data_files(game, status=None, *, preference_files=None):
             if settings.get("preserve_gc") is not True:
                 settings["preserve_gc"] = True
                 result[settings_path] = (json.dumps(settings, indent=2, ensure_ascii=True) + "\n").encode("ascii")
-            if game.platform != "macOS":
-                result[home / "Lua/pzo_status.json"] = json.dumps(status, ensure_ascii=True).encode("ascii")
         if game.platform == "macOS" or status is None:
             path = home / "debug-options.ini"
             data = file_bytes(path)
@@ -815,6 +813,11 @@ def user_data_files(game, status=None, *, preference_files=None):
                 for key in reset:
                     data = data.replace((key + "=true").encode(), (key + "=false").encode())
                 result[path] = data
+    if status is not None and game.platform != "macOS":
+        # Proton uses the Wine profile. It may not exist before the first launch.
+        if game.platform != "Proton" or len(game.user_data) > 1:
+            home = game.user_data[-1]
+            result[home / "Lua/pzo_status.json"] = json.dumps(status, ensure_ascii=True).encode("ascii")
     return result
 
 

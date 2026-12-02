@@ -21,9 +21,10 @@ public final class ZomboidDir {
     private ZomboidDir() {}
 
     /** Called first thing in PZOEntrypoint.main, before anything asks for the folder. */
-    static void setArgs(String[] args) {
+    static synchronized void setArgs(String[] args) {
         if (args == null) return;
         mainArgs = args.clone();
+        resolved = null;
     }
 
     public static File get() {
@@ -35,7 +36,7 @@ public final class ZomboidDir {
         }
     }
 
-    /** "launch option", "command line", "zomboid.cachedir" or "user.home", for the log. */
+    /** The source of the resolved cache directory, for the log. */
     public static String source() {
         get();
         return source;
@@ -51,24 +52,21 @@ public final class ZomboidDir {
         if (args != null) {
             dir = fromArgs(args);
             if (dir != null) source = "launch option";
-        }
-        if (dir == null) {
+        } else {
             dir = fromCommandLine(System.getProperty("sun.java.command"));
             if (dir != null) source = "command line";
         }
-        if (dir == null) {
-            String prop = System.getProperty("zomboid.cachedir");
-            if (prop != null && !prop.trim().isEmpty()) {
-                dir = prop.trim();
-                source = "zomboid.cachedir";
-            }
-        }
-        if (dir != null) return new File(dir);
-        source = "user.home";
+        if (dir != null) return new File(dir).getAbsoluteFile();
+
         // Same as the game: deployment.user.cachedir only counts off Windows
         String root = System.getProperty("deployment.user.cachedir");
         String os = System.getProperty("os.name", "");
-        if (root == null || os.startsWith("Win")) root = System.getProperty("user.home");
+        if (root == null || os.startsWith("Win")) {
+            root = System.getProperty("user.home");
+            source = "user.home";
+        } else {
+            source = "deployment.user.cachedir";
+        }
         return new File(root, "Zomboid");
     }
 
@@ -77,8 +75,7 @@ public final class ZomboidDir {
         String dir = null;
         for (String a : args) {
             if (a == null || !a.startsWith(OPTION)) continue;
-            String v = unquote(a.substring(OPTION.length()).trim());
-            if (!v.isEmpty()) dir = v;
+            dir = a.replace(OPTION, "").trim();
         }
         return dir;
     }
@@ -92,8 +89,7 @@ public final class ZomboidDir {
             if (at > 0 && cmd.charAt(at - 1) != ' ') continue;
             int start = at + OPTION.length();
             int end = cmd.indexOf(" -", start);
-            String v = unquote((end < 0 ? cmd.substring(start) : cmd.substring(start, end)).trim());
-            if (!v.isEmpty()) dir = v;
+            dir = unquote((end < 0 ? cmd.substring(start) : cmd.substring(start, end)).trim());
         }
         return dir;
     }

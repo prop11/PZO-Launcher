@@ -96,18 +96,15 @@ public class PZOEntrypoint {
             }
         } catch (Throwable ignored) {}
 
-        // Make the Zomboid user folders and write pzo_status.json to every Zomboid path I find
         try {
-            TelemetryReporter.refreshDiscoveredDirectories(args);
             long maxMemMB = Runtime.getRuntime().maxMemory() / (1024 * 1024);
             int ramGb = Math.max(2, (int) Math.round(maxMemMB / 1024.0));
             // Locale.ROOT: a decimal-comma locale wrote "timer_ms":0,50 and broke the JSON
             String json = String.format(java.util.Locale.ROOT, "{\"optimized\":true,\"ram_gb\":%d,\"g1gc\":true,\"pretouch\":true,\"version\":\"%s\",\"native\":%s,\"timer_ms\":%.2f}",
                 ramGb, UpdateChecker.CURRENT_VERSION, isNative ? "true" : "false", timerMs);
             TelemetryReporter.writeStatusFile(json);
-            PZOLogger.info("Broadcast live engine status bridge across all user drives and cachedir paths (RAM: " + ramGb + "GB | Native: " + isNative + ")");
         } catch (Throwable ignored) {}
-        StartupTimer.step("native load and status files");
+        StartupTimer.step("native load and status file");
 
         HotSpotJITCompilerTuner.tuneRuntimeProperties();
 

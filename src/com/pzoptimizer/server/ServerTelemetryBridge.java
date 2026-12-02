@@ -1,115 +1,18 @@
 package com.pzoptimizer.server;
 
-import java.io.File;
-import java.io.FileWriter;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.OperatingSystemMXBean;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
+
+import zombie.ZomboidFileSystem;
 
 /** Publishes TPS, memory, GC pause and thread metrics for server admins and Discord bots. */
 public class ServerTelemetryBridge {
-    private static final java.util.Set<File> telemetryFiles = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
-
-    static {
-        refreshDiscoveredDirectories(null);
-    }
-
-    public static void refreshDiscoveredDirectories(String[] cliArgs) {
-        try {
-            if (cliArgs != null) {
-                for (int i = 0; i < cliArgs.length; i++) {
-                    String arg = cliArgs[i];
-                    if (arg != null) {
-                        if (arg.startsWith("-cachedir=")) {
-                            registerZomboidDir(new File(arg.substring("-cachedir=".length()).trim()));
-                        } else if (arg.equalsIgnoreCase("-cachedir") && i + 1 < cliArgs.length) {
-                            registerZomboidDir(new File(cliArgs[i + 1].trim()));
-                        }
-                    }
-                }
-            }
-
-            String propCache = System.getProperty("zomboid.cachedir");
-            if (propCache != null && !propCache.trim().isEmpty()) {
-                registerZomboidDir(new File(propCache.trim()));
-            }
-
-            String envCache = System.getenv("ZOMBOID_CACHEDIR");
-            if (envCache != null && !envCache.trim().isEmpty()) {
-                registerZomboidDir(new File(envCache.trim()));
-            }
-
-            registerZomboidDir(com.pzoptimizer.ZomboidDir.get());
-            String userHome = System.getProperty("user.home");
-            if (userHome != null) {
-                registerZomboidDir(new File(userHome, "Zomboid"));
-                registerZomboidDir(new File(userHome, "Documents" + File.separator + "Zomboid"));
-                registerZomboidDir(new File(userHome, "OneDrive" + File.separator + "Documents" + File.separator + "Zomboid"));
-            }
-
-            String userProfile = System.getenv("USERPROFILE");
-            if (userProfile != null && !userProfile.equalsIgnoreCase(userHome)) {
-                registerZomboidDir(new File(userProfile, "Zomboid"));
-                registerZomboidDir(new File(userProfile, "Documents" + File.separator + "Zomboid"));
-            }
-
-            registerZomboidDir(new File("Zomboid"));
-            registerZomboidDir(new File("."));
-
-            try {
-                File[] roots = File.listRoots();
-                if (roots != null) {
-                    for (File r : roots) {
-                        if (r != null && r.exists()) {
-                            File zRoot = new File(r, "Zomboid");
-                            if (zRoot.exists()) registerZomboidDir(zRoot);
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {}
-
-            queryZomboidFileSystem();
-        } catch (Throwable ignored) {}
-    }
-
-    private static void queryZomboidFileSystem() {
-        try {
-            Class<?> zfsClass = Class.forName("zombie.ZomboidFileSystem");
-            Object instance = zfsClass.getField("instance").get(null);
-            if (instance != null) {
-                try {
-                    Method getLuaDir = zfsClass.getMethod("getLuaDir");
-                    Object luaDir = getLuaDir.invoke(instance);
-                    if (luaDir instanceof String) {
-                        File ld = new File((String) luaDir);
-                        if (!ld.exists()) ld.mkdirs();
-                        telemetryFiles.add(new File(ld, "pzo_server_telemetry.json"));
-                    }
-                } catch (Throwable ignored) {}
-
-                try {
-                    Method getCacheDir = zfsClass.getMethod("getCacheDir");
-                    Object cacheDir = getCacheDir.invoke(instance);
-                    if (cacheDir instanceof String) {
-                        registerZomboidDir(new File((String) cacheDir));
-                    }
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    public static void registerZomboidDir(File zDir) {
-        if (zDir == null) return;
-        try {
-            File luaDir = new File(zDir, "Lua");
-            if (!luaDir.exists()) luaDir.mkdirs();
-            telemetryFiles.add(new File(luaDir, "pzo_server_telemetry.json"));
-        } catch (Throwable ignored) {}
-    }
-
     public static void startTelemetryDaemon() {
         Thread t = new Thread(() -> {
             while (true) {
@@ -130,6 +33,10 @@ public class ServerTelemetryBridge {
 
     private static void writeTelemetry() {
         try {
+            ZomboidFileSystem fileSystem = ZomboidFileSystem.instance;
+            // GameServer processes -cachedir before initializing the filesystem.
+            if (!fileSystem.isInitialized()) return;
+            Path luaDir = Path.of(fileSystem.getCacheDir(), "Lua");
             Runtime rt = Runtime.getRuntime();
             long maxMem = rt.maxMemory() / (1024 * 1024);
             long totalMem = rt.totalMemory() / (1024 * 1024);
@@ -154,16 +61,13 @@ public class ServerTelemetryBridge {
             long avgPause = gcCount > 0 ? (gcTimeMs / gcCount) : 0;
             double cpuLoad = getProcessCpuLoad();
 
-            String json = String.format(
+            String json = String.format(Locale.ROOT,
                 "{\"server_optimized\": true, \"max_mb\": %d, \"used_mb\": %d, \"free_mb\": %d, \"gc_count\": %d, \"gc_pause_avg_ms\": %d, \"threads\": %d, \"cpu_percent\": %.1f, \"timestamp\": %d}",
                 maxMem, usedMem, freeMem, gcCount, avgPause, Thread.activeCount(), cpuLoad, System.currentTimeMillis()
             );
 
-            for (File tf : telemetryFiles) {
-                try (FileWriter fw = new FileWriter(tf, false)) {
-                    fw.write(json);
-                } catch (Throwable ignored) {}
-            }
+            Files.createDirectories(luaDir);
+            Files.writeString(luaDir.resolve("pzo_server_telemetry.json"), json);
         } catch (Throwable ignored) {}
     }
 
