@@ -1,0 +1,5 @@
+version=1
+title=PZO Hordes
+description=Occasional migrating zombie herds for Build 42. Requires a PZO engine build with PZO Hordes support.
+tags=Build 42;Gameplay
+visibility=private

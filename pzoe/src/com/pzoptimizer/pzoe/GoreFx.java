@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import com.pzoptimizer.PZOLogger;
 import com.pzoptimizer.pzoe.gore.GoreAtlas;
 import com.pzoptimizer.pzoe.gore.GoreCore;
@@ -354,7 +355,7 @@ public final class GoreFx implements GoreListener {
 
             boolean shortened = GoreParts.shortened(root, cutBefore);
             int appearance = close && detailedParts < MAX_DETAILED_PARTS ? GoreParts.snapshot(victim, root, shortened) : -1;
-            GoreDetached.Part capture = detailedGibsOn && close && quality >= 2 && GoreCore.dismemberLook && zombie.core.PerformanceSettings.fboRenderChunk
+            GoreDetached.Part capture = detailedGibsOn && close && quality >= 2 && GoreCore.dismemberLook && GameCompat.chunkRendererEnabled()
                 ? GoreDetached.request(victim, root, shortened) : null;
             rememberPart(i, cell, chunk, chunkId, root, shortened, appearance, capture);
         }
@@ -1354,7 +1355,7 @@ public final class GoreFx implements GoreListener {
     private static boolean isDrop(int kind) { return kind == DROP || kind == WEAPON_DROP; }
 
     private static void draw(int player, int z) {
-        if (!zombie.core.PerformanceSettings.fboRenderChunk) return;
+        if (!GameCompat.chunkRendererEnabled()) return;
         IsoCamera.FrameState fs = IsoCamera.frameState;
         if (fs.playerIndex != player) return;
         IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;

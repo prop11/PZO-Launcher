@@ -49,6 +49,8 @@ public final class PzoeExtension implements Extension {
         for (String t : PixelLight.TARGETS) s.add(t.replace('/', '.'));
         for (String t : ModelSnow.TARGETS) s.add(t.replace('/', '.'));
         for (String t : MuzzleFlashHooks.TARGETS) s.add(t.replace('/', '.'));
+        s.add(GameHudPatch.CLOCK.replace('/', '.'));
+        s.add(GameHudPatch.MOODLES.replace('/', '.'));
         s.add(PUDDLES.replace('/', '.'));
         s.add(PUDDLES_SHADER.replace('/', '.'));
         s.add(WaterWaves.TARGET.replace('/', '.'));
@@ -100,6 +102,9 @@ public final class PzoeExtension implements Extension {
             if (flash != null) out = cur = flash;
         }
         byte[] own = switch (cn) {
+            case GameHudPatch.CLOCK, GameHudPatch.MOODLES -> logged(
+                AsmSupport.transform(cur, loader, "PZOE HUD " + cn, GameHudPatch::patch),
+                cn + ": PZOE HUD renderer");
             case PUDDLES -> {
                 byte[] splash = logged(AsmSupport.transform(cur, loader, "IsoPuddles splash frame", PuddleSplash::patchPuddles),
                     "IsoPuddles: puddle splash frame hook");
@@ -325,6 +330,9 @@ public final class PzoeExtension implements Extension {
     @Override
     public Object modApi(String op, Object a, Object b, Object c) {
         switch (op) {
+            case "gameUI":
+                GameHud.setEnabled(Boolean.TRUE.equals(a));
+                return Boolean.TRUE;
             // Bake passes (PZOApi.addBakePass): staged like shader patches, live on shaderCommit
             case "bakePass":
                 return Boolean.valueOf(a != null && b != null && BakePass.add(a.toString(), b.toString()));

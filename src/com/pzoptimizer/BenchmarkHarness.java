@@ -853,8 +853,8 @@ public final class BenchmarkHarness {
     private static void protectPlayer(IsoPlayer p) {
         try {
             // The unforced setters check a debug/admin role capability and switch the cheat OFF without it
-            if (!p.isGodMod()) p.setGodMod(true, true);
-            if (p.isInvisible() == threat) p.setInvisible(!threat, true);
+            if (!p.isGodMod()) GameCompat.setBenchmarkCheat(p, true, true);
+            if (p.isInvisible() == threat) GameCompat.setBenchmarkCheat(p, false, !threat);
             if (p.isZombiesDontAttack() == threat) p.getCheats().set(zombie.characters.CheatType.ZOMBIES_DONT_ATTACK, !threat);
             if (p.getBodyDamage() != null && (p.getBodyDamage().isInfected() || p.getBodyDamage().getHealth() < 90.0f)) {
                 p.getBodyDamage().setInfected(false);

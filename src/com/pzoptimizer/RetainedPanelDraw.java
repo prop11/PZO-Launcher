@@ -35,7 +35,7 @@ public final class RetainedPanelDraw {
 
     private static boolean builtin(Object callback, String file) {
         if (!(callback instanceof LuaClosure closure)) return false;
-        String name = closure.prototype.filename == null ? closure.prototype.file : closure.prototype.filename;
+        String name = LuaSource.originPath(closure.prototype);
         if (name == null) return false;
         String path = name.replace('\\', '/').toLowerCase(Locale.ROOT);
         return path.endsWith(file) && !path.contains("/mods/") && !path.contains("/workshop/");

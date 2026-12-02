@@ -46,8 +46,8 @@ def log(text):
 
 
 MODE_NAMES = {
-    "standard": "Steam / game launcher",
-    "both": "Steam and alternative batch",
+    "standard": "Normal Start",
+    "both": "Normal Start and alternative batch",
     "alternative": "Alternative batch only",
 }
 

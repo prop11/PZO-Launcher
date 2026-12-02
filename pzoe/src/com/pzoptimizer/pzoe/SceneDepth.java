@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -41,7 +42,7 @@ final class SceneDepth {
 
     /** Main thread: whether this player's view has a depth image the screen pass can read. */
     static boolean usable(int playerIndex) {
-        return playerIndex == 0 && IsoPlayer.numPlayers == 1 && zombie.core.PerformanceSettings.fboRenderChunk
+        return playerIndex == 0 && IsoPlayer.numPlayers == 1 && GameCompat.chunkRendererEnabled()
             && IsoPlayer.players[0] != null && !unavailable;
     }
 

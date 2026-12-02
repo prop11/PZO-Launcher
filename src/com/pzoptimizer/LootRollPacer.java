@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import zombie.characters.IsoPlayer;
 import zombie.inventory.ItemContainer;
+import zombie.iso.ContainerOverlays;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
 import zombie.iso.IsoWorld;
@@ -25,7 +26,8 @@ import zombie.iso.objects.IsoWorldInventoryObject;
  * When a chunk comes in, the game fills every unexplored container in it right away (ItemPickerJava.fillContainer:
  * the loot tables, plus every mod's OnFillContainer handler) inside the frame that took the chunk in. A town chunk
  * with a few shops and houses is a lot of rolls in one frame. Squares with an unexplored container are now held and
- * rolled after the chunk update, nearest to the player first, about 1 ms a frame.
+ * rolled after the chunk update, nearest to the player first, about 1 ms a frame. Squares with container overlays
+ * run during chunk loading so the first render sees the filled contents.
  *
  * Nothing is held within 12 tiles of a player, and a held square is rolled at once when a player comes that close, so
  * no container is opened before it's filled. A square waits while the map load pacer still holds mods' LoadGridsquare
@@ -55,23 +57,28 @@ public final class LootRollPacer {
     public static boolean defer(IsoGridSquare sq) {
         if (!active || rolling || sq == null || zombie.network.GameClient.client || zombie.network.GameServer.server) return false;
         if (Thread.currentThread() != zombie.GameWindow.gameThread || zombie.gameStates.IngameState.loading) return false;
-        if (sq.isOverlayDone() || held.size() >= MAX_HELD || !hasUnexplored(sq) || nearPlayer(sq)) return false;
+        if (sq.isOverlayDone() || held.size() >= MAX_HELD || nearPlayer(sq) || !canDeferLoot(sq)) return false;
         held.add(sq);
         heldTotal++;
         if (held.size() > peak) peak = held.size();
         return true;
     }
 
-    // The same test the game's roll makes before it fills a container
-    private static boolean hasUnexplored(IsoGridSquare sq) {
-        List<IsoObject> objects = sq.getObjects();
+    private static boolean canDeferLoot(IsoGridSquare sq) {
+        List<IsoObject> objects = GameCompat.objects(sq);
+        boolean hasUnexplored = false;
         for (int i = 0, n = objects.size(); i < n; i++) {
-            IsoObject o = objects.get(i);
-            if (o instanceof IsoWorldInventoryObject) continue;
-            ItemContainer c = o.getContainer();
-            if (c != null && !c.isExplored() && o.getSprite() != null && o.getSprite().getName() != null) return true;
+            IsoObject object = objects.get(i);
+            if (object instanceof IsoWorldInventoryObject) continue;
+            ItemContainer container = object.getContainer();
+            if (container == null) continue;
+            // Deferring the square also defers existing containers' overlays.
+            if (ContainerOverlays.instance.hasOverlays(object)) return false;
+            if (!container.isExplored() && object.getSprite() != null && object.getSprite().getName() != null) {
+                hasUnexplored = true;
+            }
         }
-        return false;
+        return hasUnexplored;
     }
 
     private static float nearestPlayer2(IsoGridSquare sq) {

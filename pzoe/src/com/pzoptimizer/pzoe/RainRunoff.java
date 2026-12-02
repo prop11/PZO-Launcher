@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import com.pzoptimizer.AsmSupport;
 import com.pzoptimizer.PZOLogger;
 import com.pzoptimizer.shaded.asm.Opcodes;
@@ -689,7 +690,7 @@ public final class RainRunoff {
     // Drawing
 
     private static void draw(int player, int z) {
-        if (!zombie.core.PerformanceSettings.fboRenderChunk) return;
+        if (!GameCompat.chunkRendererEnabled()) return;
         IsoCamera.FrameState fs = IsoCamera.frameState;
         if (fs.playerIndex != player) return;
         IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;

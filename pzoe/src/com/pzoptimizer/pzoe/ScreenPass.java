@@ -1,5 +1,6 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.GameCompat;
 import com.pzoptimizer.pzoe.weather.WeatherLook;
 import com.pzoptimizer.AsmSupport;
 import com.pzoptimizer.ShaderPatchHost;
@@ -568,7 +569,7 @@ public final class ScreenPass {
                 boolean live = false;
                 float scale = com.pzoptimizer.WorldRenderScale.getRenderThreadScale();
                 // The offscreen buffer's depth is the isometric world's, not the 3D camera mod's 3D scene
-                if (fl != null && fl.seq == seq && fl.player == 0 && fl.singlePlayerView && !fl.ownView && zombie.core.PerformanceSettings.fboRenderChunk) {
+                if (fl != null && fl.seq == seq && fl.player == 0 && fl.singlePlayerView && !fl.ownView && GameCompat.chunkRendererEnabled()) {
                     var scene = Core.getInstance().getOffscreenBuffer(0);
                     if (scene != null && scene.getTexture() != null && scene.getTexture().getWidthHW() == texd.col2
                         && scene.getTexture().getHeightHW() == texd.col3) {

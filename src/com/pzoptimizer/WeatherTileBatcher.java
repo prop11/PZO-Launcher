@@ -25,7 +25,6 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import zombie.core.SpriteRenderer;
-import zombie.core.PerformanceSettings;
 import zombie.core.opengl.ShaderProgram;
 import zombie.core.opengl.VBOLinesShader;
 import zombie.core.opengl.VBORenderer;
@@ -157,7 +156,7 @@ public final class WeatherTileBatcher {
 
     /** Replaces the body of ParticleRectangle.render when it returns true. */
     public static boolean renderTiled(ParticleRectangle rect) {
-        if (!active || !drawerPatched || !PerformanceSettings.fboRenderChunk || (boolean) H.FX_DEBUG_BOUNDS.get()) return false;
+        if (!active || !drawerPatched || !GameCompat.chunkRendererEnabled() || (boolean) H.FX_DEBUG_BOUNDS.get()) return false;
         WeatherParticle[] particles = (WeatherParticle[]) H.PR_PARTICLES.get(rect);
         if (particles == null) return false;
         int width = (int) H.PR_WIDTH.get(rect);

@@ -3,6 +3,9 @@ package com.pzoptimizer;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import zombie.characters.IsoGameCharacter;
+import zombie.core.Core;
+import zombie.core.PerformanceSettings;
 import java.util.List;
 
 /**
@@ -51,6 +54,73 @@ public final class GameCompat {
                 PZOLogger.warn("[GameCompat] IsoPlayer.teleportTo(x, y, z) not found: " + t);
                 return null;
             }
+        }
+    }
+
+    private static final class BuildApi {
+        static final MethodHandle CHUNK_RENDERER = staticGetter(PerformanceSettings.class, "fboRenderChunk", boolean.class);
+        static final MethodHandle SAVE_WORLD = saveWorldGetter();
+        static final MethodHandle GOD_MODE = cheat("setGodMod");
+        static final MethodHandle INVISIBLE = cheat("setInvisible");
+
+        private static MethodHandle saveWorldGetter() {
+            try {
+                return MethodHandles.publicLookup().findStatic(Core.class, "gameSaveWorld", MethodType.methodType(String.class));
+            } catch (ReflectiveOperationException e) {
+                return staticGetter(Core.class, "gameSaveWorld", String.class);
+            }
+        }
+
+        private static MethodHandle staticGetter(Class<?> owner, String name, Class<?> type) {
+            try {
+                return MethodHandles.publicLookup().findStaticGetter(owner, name, type);
+            } catch (ReflectiveOperationException e) {
+                return null;
+            }
+        }
+
+        private static MethodHandle cheat(String name) {
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            try {
+                MethodHandle old = lookup.findVirtual(IsoGameCharacter.class, name,
+                    MethodType.methodType(void.class, boolean.class, boolean.class));
+                return MethodHandles.insertArguments(old, 2, true);
+            } catch (ReflectiveOperationException e) {
+                try {
+                    return lookup.findVirtual(IsoGameCharacter.class, name, MethodType.methodType(void.class, boolean.class));
+                } catch (ReflectiveOperationException missing) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    public static boolean chunkRendererEnabled() {
+        // 42.23 removed the alternate renderer and always uses FBORenderCell.
+        if (BuildApi.CHUNK_RENDERER == null) return true;
+        try {
+            return (boolean) BuildApi.CHUNK_RENDERER.invokeExact();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static String saveWorld() {
+        if (BuildApi.SAVE_WORLD == null) return null;
+        try {
+            return (String) BuildApi.SAVE_WORLD.invokeExact();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static void setBenchmarkCheat(IsoGameCharacter player, boolean godMode, boolean enabled) {
+        MethodHandle setter = godMode ? BuildApi.GOD_MODE : BuildApi.INVISIBLE;
+        if (setter == null) return;
+        try {
+            setter.invokeExact(player, enabled);
+        } catch (Throwable t) {
+            PZOLogger.warn("[GameCompat] Benchmark character setting failed: " + t);
         }
     }
 

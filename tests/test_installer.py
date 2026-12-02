@@ -11,6 +11,25 @@ import pzo_install_core as core
 import pzo_launcher_config as launcher
 
 
+class SteamLaunchOptionsTests(unittest.TestCase):
+    def test_zombie_agent_must_be_in_project_zomboid_launch_options(self):
+        with tempfile.TemporaryDirectory() as temp:
+            steam = Path(temp)
+            config = steam / "userdata/123/config/localconfig.vdf"
+            config.parent.mkdir(parents=True)
+            template = (
+                '\t"108600"\n\t{{\n\t\t"cloud"\n\t\t{{\n\t\t}}\n'
+                '\t\t"LaunchOptions" "{options}"\n\t}}\n'
+                '\t"123456"\n\t{{\n\t\t"LaunchOptions" "-agentlib:zbNative --"\n\t}}\n'
+            )
+            with patch.object(core, "steam_roots", return_value=[steam]):
+                config.write_text(template.format(options="-debug"), encoding="ascii")
+                self.assertFalse(core.steam_zombie_agent())
+                config.write_text(template.format(options="-agentlib:zbNative=policy=prompt -- -debug"),
+                                  encoding="ascii")
+                self.assertTrue(core.steam_zombie_agent())
+
+
 class CollectorTests(unittest.TestCase):
     def test_json_removes_selectors_from_every_launcher_list(self):
         data = {
@@ -205,8 +224,22 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(legacy.exists())
         self.assertFalse(legacy_args.exists())
         self.assertEqual(self.config.read_bytes(), self.stock)
+        (self.game_root / "ZombieBuddy.jar").touch()
+        (self.game_root / "zbNative.dll").touch()
         core.apply(core.make_plan(self.game, "repair", "both"))
         self.assertEqual(core.previous_mode(self.game), "both")
+        configured = json.loads(self.config.read_bytes())
+        self.assertIn("ZombieBuddy.jar", configured["classpath"])
+        self.assertEqual(configured["vmArgs"].count("-agentlib:zbNative"), 1)
+        self.assertEqual(args.read_text().count('"-agentlib:zbNative"'), 1)
+        self.assertIn("ZombieBuddy.jar", args.read_text())
+        with patch.object(core, "steam_zombie_agent", return_value=True):
+            core.apply(core.make_plan(self.game, "repair", "both"))
+            configured = json.loads(self.config.read_bytes())
+            self.assertIn("ZombieBuddy.jar", configured["classpath"])
+            self.assertNotIn("-agentlib:zbNative", configured["vmArgs"])
+            self.assertEqual(args.read_text().count('"-agentlib:zbNative"'), 1)
+            self.assertFalse(core.make_plan(self.game, "repair", "both").files)
         core.apply(core.make_plan(self.game, "repair", "standard"))
         self.assertEqual(batch.read_bytes(), stock)
         self.assertFalse(args.exists())

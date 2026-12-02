@@ -149,11 +149,14 @@ def steam_libraries():
 
 
 def steam_zombie_agent():
-    option = re.compile(r'"LaunchOptions"\s+"(?:\\.|[^"\r\n])*(?:zbNative|ZombieBuddy)', re.I)
+    app = re.compile(r'(?ms)^([ \t]*)"108600"[ \t]*\r?\n\1\{(.*?)^\1\}')
+    option = re.compile(r'"LaunchOptions"[ \t]+"(?:\\.|[^"\r\n])*'
+                        r'(?<=[\s"])-agentlib:zbNative(?=[=\s"])', re.I)
     for folder in steam_roots():
         for path in folder.glob("userdata/*/config/localconfig.vdf"):
             try:
-                if option.search(path.read_text(encoding="utf-8", errors="replace")):
+                if any(option.search(match[2]) for match in
+                       app.finditer(path.read_text(encoding="utf-8", errors="replace"))):
                     return True
             except OSError:
                 continue
@@ -713,11 +716,13 @@ def uninstall_config(game, path, current):
     return launcher.encode(path, config)
 
 
-def alt_launcher(config, game, file, original):
+def alt_launcher(config, game, file, original, needs_zombie_agent=False):
     if game.java is None:
         raise ValueError("The bundled Java executable is required for the alternative launcher.")
     # -cp below sets the class path, so a pinned -Djava.class.path would only fight it
     args = [a for a in effective_args(config, game) if not a.startswith(launcher.CLASS_PATH)]
+    if needs_zombie_agent:
+        args.append("-agentlib:zbNative")
     if sum(bool(launcher.SELECTOR.fullmatch(a)) for a in args) != 1:
         raise ValueError("The alternative launcher must use one collector.")
     # Store arguments in a Java argfile so cmd never interprets paths or JVM property values.
@@ -983,6 +988,7 @@ def make_plan(game, action, mode, progress=lambda message: None, *,
         for index, (p, existing) in enumerate(current.items()):
             stock = pristine(game, p, existing)
             config = load_config(game, p, existing, stock, notes)
+            steam_supplies_zombie_agent = False
             # Use the equivalent GiB spelling for a manually selected 3 GiB heap. Older
             # engines treat the stock spelling (-Xmx3072m) as an unset maximum.
             heap_arg = f"-Xmx{heap // 1024}g" if explicit_heap and heap == 3072 else f"-Xmx{heap}m"
@@ -1003,8 +1009,9 @@ def make_plan(game, action, mode, progress=lambda message: None, *,
                 )
                 has_zombie_agent = any((p.parent / suffix).is_file() for suffix in library)
                 zombie_agent |= has_zombie_agent
+                steam_supplies_zombie_agent = has_zombie_agent and external_zombie_agent
                 if launcher.patch_json(config, game.platform, gc, start_arg, heap_arg, major, native, compat,
-                                       zombie_jar, has_zombie_agent and not external_zombie_agent, p.parent):
+                                       zombie_jar, has_zombie_agent and not steam_supplies_zombie_agent, p.parent):
                     notes.append(f"Another mod pinned the class path in {p.name} to the "
                                  "game jar alone. Setup adds PZO's jars to it so the game can start, and PZO "
                                  "checks it again each time the game closes.")
@@ -1022,7 +1029,7 @@ def make_plan(game, action, mode, progress=lambda message: None, *,
                 files[backup_location(game, p)] = stock
             files[p] = output if mode != "alternative" else uninstall_config(game, p, existing)
             if index == 0 and mode in ("both", "alternative"):
-                files.update(alt_launcher(roundtrip, game, bat, original_batch))
+                files.update(alt_launcher(roundtrip, game, bat, original_batch, steam_supplies_zombie_agent))
         heap_name = " / ".join(sorted(heaps))
         files.update(user_data_files(game, {
             "optimized": True, "ram_gb": round(ram_gib()), "g1gc": gc == launcher.G1,

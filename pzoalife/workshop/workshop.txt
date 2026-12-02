@@ -1,0 +1,7 @@
+version=1
+id=3849611811
+title=PZO A-Life Optimised
+description=Java acceleration for Project A-Life: combat perception, entrance queries and the per-zombie and per-square update hooks.
+description=Requires Project Zomboid Optimiser 3.0 or newer and Project A-Life. A-Life files it does not recognise run unchanged.
+tags=Build 42;QoL;WIP
+visibility=private

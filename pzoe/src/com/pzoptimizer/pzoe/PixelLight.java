@@ -2177,9 +2177,14 @@ public final class PixelLight {
                     changes++;
                 }
                 MethodNode render = AsmSupport.findMethod(node, "performRenderTiles", "(Lzombie/iso/IsoCell$PerPlayerRender;IJ)V");
+                int playerSlot = 2;
+                if (render == null) {
+                    render = AsmSupport.findMethod(node, "performRenderTiles", "(IJ)V");
+                    playerSlot = 1;
+                }
                 if (render != null) {
                     InsnList pre = new InsnList();
-                    pre.add(new VarInsnNode(Opcodes.ILOAD, 2));
+                    pre.add(new VarInsnNode(Opcodes.ILOAD, playerSlot));
                     pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/pzoe/CharShadows", "frame", "(I)V", false));
                     render.instructions.insert(pre);
                     changes++;

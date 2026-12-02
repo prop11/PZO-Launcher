@@ -31,12 +31,10 @@ import se.krka.kahlua.vm.Prototype;
 /**
  * Keeps compiled Lua between launches (JVM_LuaCompileCache, applies next launch).
  *
- * Every launch and every save load, the game compiles every Lua file it runs, its own and every mod's, from source. The
- * result only depends on the source, the file name the compiler stamps into each function (FuncState.currentFile /
- * currentfullFile) and Core.debug (local variable lines), so I keep it in Zomboid/PZO/luacache.bin under a SHA-1 of
- * the text plus those three. Every Prototype field is stored (Kahlua's own dump drops the file names and locals), the
- * closure is made with the same constructor, and anything unreadable just gets compiled. The file is thrown away when
- * projectzomboid.jar changes, and only the process holding the lock writes to it.
+ * The key covers the Lua text, source metadata, event rewriting and Core.debug (local variable lines).
+ * Kahlua's own dump drops the file names and locals, so the cache restores those along with the bytecode.
+ * Unreadable entries are compiled from source. A change to projectzomboid.jar invalidates the cache,
+ * and only the process holding the lock writes to it.
  */
 public final class LuaCompileCache {
 
@@ -45,7 +43,7 @@ public final class LuaCompileCache {
     public static final AtomicLong hitNanos = new AtomicLong(), compileNanos = new AtomicLong();
 
     private static final int MAGIC = 0x505A4C43; // "PZLC"
-    private static final int FORMAT = 1;
+    private static final int FORMAT = 2;
     private static final long MAX_FILE_BYTES = 256L << 20;
 
     private static HashMap<String, byte[]> entries;
@@ -55,28 +53,32 @@ public final class LuaCompileCache {
 
     private LuaCompileCache() {}
 
-    /** Replaces LuaCompiler.loadis(reader, name, env) in LuaManager.RunLuaInternal. */
+    /** Replaces LuaSource.compile(reader, name, env, origin) in LuaManager.RunLuaInternal. */
     public static LuaClosure loadis(Reader reader, String name, KahluaTable env) throws IOException {
-        String path = org.luaj.kahluafork.compiler.FuncState.currentfullFile;
+        return loadis(reader, name, env, null);
+    }
+
+    public static LuaClosure loadis(Reader reader, String name, KahluaTable env, Object origin) throws IOException {
+        String path = LuaSource.currentPath(origin);
         Extension readerExtension = Extensions.luaSourceReader(path);
-        if ((!active || broken) && readerExtension == null) return LuaCompiler.loadis(reader, name, env);
+        if ((!active || broken) && readerExtension == null) return LuaSource.compile(reader, name, env, origin);
         String source = readAll(reader);
         if (readerExtension != null) {
             try {
                 String rewritten = readerExtension.rewriteLuaSource(path, source);
                 if (rewritten != source) {
-                    return LuaCompiler.loadis(new StringReader(rewritten), name, env);
+                    return LuaSource.compile(new StringReader(rewritten), name, env, origin);
                 }
             } catch (Exception e) {
                 PZOLogger.warn("[Extensions] Using original Lua for " + path + ": " + e);
             }
         }
-        if (!active || broken) return LuaCompiler.loadis(new StringReader(source), name, env);
+        if (!active || broken) return LuaSource.compile(new StringReader(source), name, env, origin);
         String key;
         try {
-            key = key(source);
+            key = key(source, name, origin);
         } catch (Throwable t) {
-            return LuaCompiler.loadis(new StringReader(source), name, env);
+            return LuaSource.compile(new StringReader(source), name, env, origin);
         }
         synchronized (LuaCompileCache.class) {
             open();
@@ -84,7 +86,7 @@ public final class LuaCompileCache {
             if (blob != null) {
                 long t0 = System.nanoTime();
                 try {
-                    Prototype p = readPrototype(new DataInputStream(new ByteArrayInputStream(blob)));
+                    Prototype p = readPrototype(new DataInputStream(new ByteArrayInputStream(blob)), origin);
                     LuaClosure c = new LuaClosure(p, env);
                     hits.incrementAndGet();
                     hitNanos.addAndGet(System.nanoTime() - t0);
@@ -96,7 +98,7 @@ public final class LuaCompileCache {
         }
         long t0 = System.nanoTime();
         // Compile errors come through exactly as before and nothing gets stored
-        LuaClosure c = LuaCompiler.loadis(new StringReader(source), name, env);
+        LuaClosure c = LuaSource.compile(new StringReader(source), name, env, origin);
         compileNanos.addAndGet(System.nanoTime() - t0);
         misses.incrementAndGet();
         store(key, c.prototype);
@@ -119,15 +121,23 @@ public final class LuaCompileCache {
         return sb.toString();
     }
 
-    private static String key(String source) throws Exception {
+    private static String key(String source, String name, Object origin) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-1");
         byte[] d = md.digest(source.getBytes(StandardCharsets.UTF_16LE));
         StringBuilder sb = new StringBuilder(64);
         for (byte b : d) sb.append(Character.forDigit((b >> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
         sb.append('|').append(zombie.core.Core.debug ? '1' : '0');
-        sb.append('|').append(org.luaj.kahluafork.compiler.FuncState.currentFile);
-        sb.append('|').append(org.luaj.kahluafork.compiler.FuncState.currentfullFile);
+        sb.append(LuaCompiler.rewriteEvents ? '1' : '0');
+        appendKeyPart(sb, name);
+        appendKeyPart(sb, LuaSource.currentFile(origin));
+        appendKeyPart(sb, LuaSource.currentPath(origin));
+        appendKeyPart(sb, LuaSource.modId(origin));
         return sb.toString();
+    }
+
+    private static void appendKeyPart(StringBuilder key, String value) {
+        key.append('|').append(value == null ? -1 : value.length()).append(':');
+        if (value != null) key.append(value);
     }
 
     // File
@@ -274,8 +284,8 @@ public final class LuaCompileCache {
         writeInts(d, p.lines);
         d.writeInt(p.numUpvalues);
         d.writeInt(p.maxStacksize);
-        writeString(d, p.file);
-        writeString(d, p.filename);
+        writeString(d, LuaSource.file(p));
+        writeString(d, LuaSource.filename(p));
         d.writeInt(p.locvars == null ? -1 : p.locvars.length);
         if (p.locvars != null) {
             for (String s : p.locvars) writeString(d, s);
@@ -283,7 +293,7 @@ public final class LuaCompileCache {
         writeInts(d, p.locvarlines);
     }
 
-    static Prototype readPrototype(DataInputStream d) throws IOException {
+    static Prototype readPrototype(DataInputStream d, Object origin) throws IOException {
         Prototype p = new Prototype();
         p.code = readInts(d);
         int nk = d.readInt();
@@ -304,7 +314,7 @@ public final class LuaCompileCache {
         int np = d.readInt();
         if (np >= 0) {
             p.prototypes = new Prototype[np];
-            for (int i = 0; i < np; i++) p.prototypes[i] = readPrototype(d);
+            for (int i = 0; i < np; i++) p.prototypes[i] = readPrototype(d, origin);
         }
         p.numParams = d.readInt();
         p.isVararg = d.readBoolean();
@@ -312,8 +322,7 @@ public final class LuaCompileCache {
         p.lines = readInts(d);
         p.numUpvalues = d.readInt();
         p.maxStacksize = d.readInt();
-        p.file = readString(d);
-        p.filename = readString(d);
+        LuaSource.restore(p, readString(d), readString(d), origin);
         int nl = d.readInt();
         if (nl >= 0) {
             p.locvars = new String[nl];
@@ -371,15 +380,19 @@ public final class LuaCompileCache {
     static boolean patchLuaManager(ClassNode node) {
         MethodNode m = AsmSupport.findMethod(node, "RunLuaInternal", "(Ljava/lang/String;Z)Ljava/lang/Object;");
         if (m == null) return false;
-        int n = 0;
-        for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            if (insn instanceof MethodInsnNode mi && mi.getOpcode() == Opcodes.INVOKESTATIC
-                    && "se/krka/kahlua/luaj/compiler/LuaCompiler".equals(mi.owner) && "loadis".equals(mi.name)
-                    && "(Ljava/io/Reader;Ljava/lang/String;Lse/krka/kahlua/vm/KahluaTable;)Lse/krka/kahlua/vm/LuaClosure;".equals(mi.desc)) {
-                mi.owner = "com/pzoptimizer/LuaCompileCache";
-                n++;
-            }
+        String args = "(Ljava/io/Reader;Ljava/lang/String;Lse/krka/kahlua/vm/KahluaTable;";
+        String result = ")Lse/krka/kahlua/vm/LuaClosure;";
+        MethodInsnNode target = null;
+        for (AbstractInsnNode insn : m.instructions) {
+            if (!(insn instanceof MethodInsnNode mi) || mi.getOpcode() != Opcodes.INVOKESTATIC
+                    || !"se/krka/kahlua/luaj/compiler/LuaCompiler".equals(mi.owner) || !"loadis".equals(mi.name)) continue;
+            if (!mi.desc.equals(args + result) && !mi.desc.equals(args + "Lse/krka/kahlua/vm/ChunkOrigin;" + result)) continue;
+            if (target != null) return false;
+            target = mi;
         }
-        return n == 1;
+        if (target == null) return false;
+        target.owner = "com/pzoptimizer/LuaCompileCache";
+        if (!target.desc.equals(args + result)) target.desc = args + "Ljava/lang/Object;" + result;
+        return true;
     }
 }

@@ -1,0 +1,15 @@
+{
+    "Sandbox_PZOHordes": "PZO Hordes",
+    "Sandbox_PZOHordes_Enabled": "Enable migrating hordes",
+    "Sandbox_PZOHordes_Enabled_tooltip": "Allow new herds to travel near populated areas.",
+    "Sandbox_PZOHordes_IntervalHours": "Hours between migrations",
+    "Sandbox_PZOHordes_IntervalHours_tooltip": "Base interval in in-game hours. The addon varies the interval and waits for a suitable route.",
+    "Sandbox_PZOHordes_MaxZombies": "Maximum zombies per herd",
+    "Sandbox_PZOHordes_MaxZombies_tooltip": "The addon chooses a herd size between half of this value and the maximum.",
+    "Sandbox_PZOHordes_FollowNoise": "Herds follow noise",
+    "Sandbox_PZOHordes_FollowNoise_tooltip": "Recent loud sounds near a player can draw the next migration toward where the noise occurred.",
+    "Sandbox_PZOHordes_AfterDark": "Herds move after dark",
+    "Sandbox_PZOHordes_AfterDark_tooltip": "New migrations can start only at night. Herds already on the move can continue after sunrise.",
+    "Sandbox_PZOHordes_BreathingRoom": "Breathing room after fights",
+    "Sandbox_PZOHordes_BreathingRoom_tooltip": "Five zombie deaths close together within one in-game hour can delay nearby migrations for three in-game hours."
+}

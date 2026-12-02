@@ -1,0 +1,53 @@
+VERSION = 1,
+
+option PZOHordes.Enabled
+{
+    type = boolean,
+    default = true,
+    page = PZOHordes,
+    translation = PZOHordes_Enabled,
+}
+
+option PZOHordes.IntervalHours
+{
+    type = integer,
+    min = 24,
+    max = 168,
+    default = 48,
+    page = PZOHordes,
+    translation = PZOHordes_IntervalHours,
+}
+
+option PZOHordes.MaxZombies
+{
+    type = integer,
+    min = 1,
+    max = 48,
+    default = 24,
+    page = PZOHordes,
+    translation = PZOHordes_MaxZombies,
+}
+
+option PZOHordes.FollowNoise
+{
+    type = boolean,
+    default = false,
+    page = PZOHordes,
+    translation = PZOHordes_FollowNoise,
+}
+
+option PZOHordes.AfterDark
+{
+    type = boolean,
+    default = false,
+    page = PZOHordes,
+    translation = PZOHordes_AfterDark,
+}
+
+option PZOHordes.BreathingRoom
+{
+    type = boolean,
+    default = false,
+    page = PZOHordes,
+    translation = PZOHordes_BreathingRoom,
+}
