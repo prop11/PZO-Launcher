@@ -217,7 +217,9 @@ public final class ShaderCache {
 
     /** Replaces GL20.glLinkProgram(id) in ShaderProgram.compile; owner is the ShaderProgram. */
     public static void linkProgram(int program, Object owner) {
-        link(program, owner);
+        boolean probing = probe != null;
+        boolean ok = link(program, owner);
+        if (!probing) ShaderPatchHost.linked(owner, ok);
     }
 
     public static void linkProgram(int program) {
@@ -241,27 +243,31 @@ public final class ShaderCache {
         }
     }
 
-    private static void link(int program, Object owner) {
+    // True when the program ended up linked (or, for a probe, was handed over without linking)
+    private static boolean link(int program, Object owner) {
         int[] shaders = attached(program);
         List<Object[]> attribs = bindings.remove(program);
         boolean anyHeld = false;
-        for (int s : shaders) anyHeld |= held.get(s);
+        boolean[] wasHeld = new boolean[shaders.length];
+        for (int i = 0; i < shaders.length; i++) {
+            wasHeld[i] = held.get(shaders[i]);
+            anyHeld |= wasHeld[i];
+        }
         if (probe != null) {
             // A probe's program: never linked, the probe throws it away
             for (int s : shaders) held.clear(s);
-            if (!anyHeld) return;
+            if (!anyHeld) return true;
             try {
                 String k = key(shaders);
                 probe.accept(stored.contains(k) ? new Capture(k, null, null, null) : capture(k, shaders, attribs));
             } catch (Throwable t) {
                 PZOLogger.warn("[ShaderCache] couldn't key a probed program: " + t);
             }
-            return;
+            return true;
         }
         if (!anyHeld) {
             WorldRenderScale.glLinkProgram(program);
-            if (GL20C.glGetProgrami(program, GL_LINK_STATUS) == 0) logFailedLink(program, shaders);
-            return;
+            return GL20C.glGetProgrami(program, GL_LINK_STATUS) != 0 || linkFailed(program, shaders, wasHeld, owner, null);
         }
         long start = System.nanoTime();
         String key = null;
@@ -277,7 +283,7 @@ public final class ShaderCache {
                 if (adopt(owner, program, ready, shaders)) {
                     for (int s : shaders) held.clear(s);
                     poolTaken.incrementAndGet();
-                    return;
+                    return true;
                 }
                 GL20C.glDeleteProgram(ready);
             }
@@ -287,7 +293,7 @@ public final class ShaderCache {
             WorldRenderScale.programRelinked(program);
             hits.incrementAndGet();
             hitNanos.addAndGet(System.nanoTime() - start);
-            return;
+            return true;
         }
         for (int s : shaders) {
             if (held.get(s)) {
@@ -297,27 +303,78 @@ public final class ShaderCache {
         }
         if (key != null) programParameter(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
         WorldRenderScale.glLinkProgram(program);
-        if (GL20C.glGetProgrami(program, GL_LINK_STATUS) == 0) {
-            logFailedLink(program, shaders);
-        } else if (key != null) {
-            save(program, key);
+        boolean ok = GL20C.glGetProgrami(program, GL_LINK_STATUS) != 0;
+        if (ok) {
+            if (key != null) save(program, key);
+        } else {
+            ok = linkFailed(program, shaders, wasHeld, owner, key);
         }
         misses.incrementAndGet();
         missNanos.addAndGet(System.nanoTime() - start);
         lastMissNanos = System.nanoTime();
+        return ok;
+    }
+
+    public static final AtomicLong relinked = new AtomicLong();
+
+    // A shader that reaches the link uncompiled fails it with an empty driver log (AMD: "Program Link Failed for
+    // unknown reason") and the game never rebuilds a failed program, so everything drawn with it is gone for the
+    // session. Happened with the skinned character shader after a PZOE card change on the menu. Any attached shader
+    // that never compiled gets compiled here and the program links once more.
+    private static boolean linkFailed(int program, int[] shaders, boolean[] wasHeld, Object owner, String key) {
+        int compiled = 0;
+        try {
+            for (int s : shaders) {
+                if (GL20C.glGetShaderi(s, GL20C.GL_COMPILE_STATUS) != 0) continue;
+                held.clear(s);
+                GL20C.glCompileShader(s);
+                compiled++;
+            }
+            if (compiled > 0) {
+                WorldRenderScale.glLinkProgram(program);
+                if (GL20C.glGetProgrami(program, GL_LINK_STATUS) != 0) {
+                    relinked.incrementAndGet();
+                    PZOLogger.warn("[ShaderCache] " + programName(owner, program) + " reached its link with " + compiled
+                        + " uncompiled shader(s) " + heldList(shaders, wasHeld) + "; compiled them and it linked");
+                    if (key != null) save(program, key);
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            PZOLogger.warn("[ShaderCache] retry of a failed link threw: " + t);
+        }
+        logFailedLink(program, shaders, wasHeld, owner, compiled);
+        return false;
+    }
+
+    private static String programName(Object owner, int program) {
+        String name = owner instanceof zombie.core.opengl.ShaderProgram sp ? sp.getName() : null;
+        return name == null ? "program " + program : "program " + program + " (" + name + ")";
+    }
+
+    private static String heldList(int[] shaders, boolean[] wasHeld) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < shaders.length; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(shaders[i]).append(wasHeld[i] ? " held" : " not held");
+        }
+        return sb.append(']').toString();
     }
 
     // The game only reports a failed link on its Shader debug channel, which is normally off, so a broken shader
     // (a mod patch the driver rejects) just drew nothing. Logged here with the driver's own messages.
-    private static void logFailedLink(int program, int[] shaders) {
+    private static void logFailedLink(int program, int[] shaders, boolean[] wasHeld, Object owner, int recompiled) {
         try {
-            StringBuilder sb = new StringBuilder("[ShaderCache] program ").append(program).append(" failed to link: ")
+            StringBuilder sb = new StringBuilder("[ShaderCache] ").append(programName(owner, program)).append(" failed to link")
+                .append(recompiled > 0 ? " (also after compiling " + recompiled + " uncompiled shader(s))" : "").append(": ")
                 .append(GL20C.glGetProgramInfoLog(program).trim());
-            for (int s : shaders) {
+            for (int i = 0; i < shaders.length; i++) {
+                int s = shaders[i];
                 String src = GL20C.glGetShaderSource(s);
                 int nl = src.indexOf("\n", src.indexOf("\n") + 1);
-                sb.append(" | shader ").append(s).append(" compiled=").append(GL20C.glGetShaderi(s, GL20C.GL_COMPILE_STATUS))
-                    .append(" (").append(nl > 0 ? src.substring(0, Math.min(nl, 60)) : "").append("): ")
+                sb.append(" | shader ").append(s).append(wasHeld[i] ? " held" : "").append(" compiled=")
+                    .append(GL20C.glGetShaderi(s, GL20C.GL_COMPILE_STATUS))
+                    .append(" (").append(nl > 0 ? src.substring(0, Math.min(nl, 60)).trim() : "").append("): ")
                     .append(GL20C.glGetShaderInfoLog(s).trim());
             }
             String msg = sb.toString();

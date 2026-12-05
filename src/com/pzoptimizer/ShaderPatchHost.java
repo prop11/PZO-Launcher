@@ -74,6 +74,10 @@ public final class ShaderPatchHost {
     // Base file name -> programs that compiled it
     private static final Map<String, Map<ShaderProgram, Boolean>> programsByFile = new HashMap<>();
     private static final Set<ShaderProgram> pendingRefresh = new LinkedHashSet<>();
+    // Patch ids in each program's current build, and programs that build without patches because a patched build
+    // failed to link. A failed program is never rebuilt by the game, so without this whatever it draws is gone.
+    private static final Map<ShaderProgram, Set<String>> patchedBuild = new WeakHashMap<>();
+    private static final Set<ShaderProgram> stockOnly = Collections.newSetFromMap(new WeakHashMap<>());
 
     private static final class H {
         static final MethodHandle PARENT = parentGetter();
@@ -199,6 +203,12 @@ public final class ShaderPatchHost {
             if (!signature(prev, f).equals(signature(next, f))) changedFiles.add(f);
         }
         committed = next;
+        if (!changedFiles.isEmpty()) {
+            // A new mix of patches gets another try
+            synchronized (stockOnly) {
+                stockOnly.clear();
+            }
+        }
         boolean live = false;
         for (Patch p : next.patches.values()) live |= p.on;
         anyLive = live;
@@ -290,9 +300,14 @@ public final class ShaderPatchHost {
         buildGeneration++;
         if (code == null || fileName == null) return code;
         String base = baseName(fileName);
-        remember(unit, base);
+        ShaderProgram prog = remember(unit, base);
         State s = committed;
         if (s.patches.isEmpty()) return code;
+        if (prog != null) {
+            synchronized (stockOnly) {
+                if (stockOnly.contains(prog)) return code;
+            }
+        }
 
         List<Patch> applied = new ArrayList<>(2);
         String out = patch(s, base, code, applied);
@@ -305,8 +320,41 @@ public final class ShaderPatchHost {
             return code;
         }
         for (Patch p : applied) status.put(p.id, APPLIED);
+        if (prog != null) {
+            synchronized (stockOnly) {
+                Set<String> set = patchedBuild.computeIfAbsent(prog, k -> new LinkedHashSet<>());
+                for (Patch p : applied) set.add(p.id);
+            }
+        }
         PZOLogger.info("[ShaderPatch] " + base + ": " + ids(applied));
         return out;
+    }
+
+    /** Render thread, after ShaderProgram.compile's link. A patched program that didn't link is rebuilt stock. */
+    static void linked(Object owner, boolean ok) {
+        if (!(owner instanceof ShaderProgram prog)) return;
+        Set<String> ids;
+        synchronized (stockOnly) {
+            ids = patchedBuild.remove(prog);
+            if (ok || ids == null || ids.isEmpty() || !stockOnly.add(prog)) return;
+        }
+        for (String id : ids) status.put(id, COMPILE_FAILED);
+        PZOLogger.warn("[ShaderPatch] " + prog.getName() + " didn't link with " + String.join(", ", ids)
+            + ", rebuilding it with the game's shader");
+        if (H.CHANGED == null) return;
+        try {
+            // compile() clears this flag before it starts, so set now it marks the next getShaderID for a rebuild
+            H.CHANGED.invokeExact(prog, true);
+        } catch (Throwable t) {
+            PZOLogger.warn("[ShaderPatch] couldn't flag " + prog.getName() + " for a rebuild: " + t);
+            return;
+        }
+        boolean queue;
+        synchronized (pendingRefresh) {
+            queue = pendingRefresh.isEmpty();
+            pendingRefresh.add(prog);
+        }
+        if (queue) RenderThread.queueInvokeOnRenderContext(ShaderPatchHost::refreshPrograms);
     }
 
     // The live patches for this file applied to code; the ones that matched go into applied. Every patch is matched
@@ -358,15 +406,17 @@ public final class ShaderPatchHost {
         return out;
     }
 
-    private static void remember(ShaderUnit unit, String base) {
-        if (H.PARENT == null || unit == null) return;
+    private static ShaderProgram remember(ShaderUnit unit, String base) {
+        if (H.PARENT == null || unit == null) return null;
         try {
             ShaderProgram prog = (ShaderProgram) H.PARENT.invokeExact(unit);
-            if (prog == null) return;
+            if (prog == null) return null;
             synchronized (programsByFile) {
                 programsByFile.computeIfAbsent(base, k -> new WeakHashMap<>()).put(prog, Boolean.TRUE);
             }
+            return prog;
         } catch (Throwable ignored) {
+            return null;
         }
     }
 
