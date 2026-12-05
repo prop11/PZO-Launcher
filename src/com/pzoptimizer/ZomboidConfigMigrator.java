@@ -587,6 +587,11 @@ public final class ZomboidConfigMigrator {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (java.nio.file.AtomicMoveNotSupportedException e) {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AccessDeniedException e) {
+                // The file can't be swapped while something holds it open without delete sharing (seen launching
+                // from Steam). Writing over it in place still works then, and the file is small
+                Files.writeString(target, content, StandardCharsets.UTF_8);
+                PZOLogger.info("[ZomboidConfigMigrator] " + target.getFileName() + " was in use; written in place");
             }
         } finally {
             Files.deleteIfExists(temp);
@@ -604,6 +609,12 @@ public final class ZomboidConfigMigrator {
     /** Early in PZOEntrypoint: brings the game folder's ProjectZomboid64.json up to date for next launch. */
     public static void checkAndMigrateCurrentInstallation(File gameDir) {
         try {
+            // A mod manager started the JVM itself, so this session's args say nothing about the json. Reading them as
+            // Steam launch options once took ZombieBuddy out of it and broke the next plain Steam launch
+            if (Boolean.getBoolean("pzo.managed")) {
+                PZOLogger.info("[ZomboidConfigMigrator] Launched by a mod manager; " + TARGET_JSON_NAME + " left as it is");
+                return;
+            }
             if (gameDir == null) gameDir = new File(".").getAbsoluteFile();
             File jsonFile = new File(gameDir, TARGET_JSON_NAME);
             if (jsonFile.exists() && isMigrationNeeded(jsonFile)) {
