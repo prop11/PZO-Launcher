@@ -14,8 +14,23 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Smart App Control or a company App Control policy runs untrusted scripts in Constrained Language Mode, where the
+# window and file calls below all fail with errors that say nothing useful. Bypass doesn't lift it.
+if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+    Write-Host ''
+    Write-Host 'Windows is running PZO Setup in restricted mode (Smart App Control or an App Control policy),'
+    Write-Host 'so it cannot open its window or change game files.'
+    Write-Host 'Delete this folder, right-click PZO-Setup.zip, choose Properties, tick Unblock, click OK,'
+    Write-Host 'then Extract All again and run install.bat from the new folder.'
+    exit 1
+}
 $script:SetupRoot = $PSScriptRoot
 $script:CoreScript = Join-Path $script:SetupRoot 'pzo_windows_core.ps1'
+# Files from a downloaded zip carry the internet mark, and PowerShell asks before running them in a cmd window
+# most people never look at. install.bat passes Bypass; this covers starting the .ps1 some other way.
+foreach ($name in 'pzo_windows_setup.ps1', 'pzo_windows_core.ps1', 'pzo_windows_setup.xaml') {
+    try { Unblock-File -LiteralPath (Join-Path $script:SetupRoot $name) -ErrorAction Stop } catch {}
+}
 . $script:CoreScript
 
 function Invoke-SetupCli {
@@ -267,12 +282,13 @@ function Show-Failure([string]$ErrorText) {
 }
 
 function New-SetupRunspace {
-    $runspace = [RunspaceFactory]::CreateRunspace($Host)
+    # No console host: a trust prompt here waited in the cmd window behind the wizard. Without a host it fails
+    # straight away and the error shows in a message box instead.
+    $runspace = [RunspaceFactory]::CreateRunspace()
     $initializer = [PowerShell]::Create()
     try {
         $runspace.Open()
         $initializer.Runspace = $runspace
-        # The console host can show a trust prompt while loading a downloaded script.
         $null = $initializer.AddScript({
             param($coreScript)
             $ErrorActionPreference = 'Stop'

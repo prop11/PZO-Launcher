@@ -79,7 +79,7 @@ Stock Project Zomboid does nearly all of its per-frame work on one game thread. 
 
 ### Windows
 1. Download **`PZO-Setup.zip`** from [GitHub Releases](https://github.com/prop11/PZO-Launcher/releases).
-2. Right-click the trusted ZIP and choose **Properties**. If you see **Unblock**, check it and click **OK**.
+2. Right-click the trusted ZIP and choose **Properties**. If you see **Unblock**, check it and click **OK**. Do this **before** extracting: with Smart App Control on, Windows otherwise blocks **install.bat** without saying why.
 3. Right-click the ZIP and choose **Extract All**. Open the extracted folder and double-click **install.bat** (it may appear as **install**).
 4. Select your game, keep the suggested settings, and choose **Review changes**, then **Install PZO**. The wizard tells you how to start the game when it finishes.
 
