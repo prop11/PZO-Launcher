@@ -144,6 +144,10 @@ public final class ActionParallel {
         active = value;
     }
 
+    static boolean isActive() {
+        return active;
+    }
+
     static final int PATCH_CHARACTER = 1, PATCH_ZOMBIE = 2, PATCH_BUCKET = 4, PATCH_CONDITION = 8;
     private static int patchedBits;
 
@@ -267,6 +271,7 @@ public final class ActionParallel {
         if (read) {
             read = readOnWorkers(keys);
         }
+        if (!read) ThreadingDiagnostics.Phase.ACTION_READS.fallback();
         try {
             for (int i = 0; i < n; i++) {
                 IsoZombie z = queue.get(i);
@@ -313,7 +318,7 @@ public final class ActionParallel {
             }
         }
         int chunks = Math.min(FrameWorkers.workerCount() + 1, (n + 15) / 16);
-        Throwable failure = FrameWorkers.run(chunks, c -> {
+        Throwable failure = FrameWorkers.run(ThreadingDiagnostics.Phase.ACTION_READS, chunks, c -> {
             int from = n * c / chunks, to = n * (c + 1) / chunks;
             for (int i = from; i < to; i++) {
                 preReadZombie(queue.get(i), keys, snapKeys[i], snapVals[i]);

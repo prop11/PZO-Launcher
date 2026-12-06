@@ -97,8 +97,11 @@ public final class PlayerSightBatch {
         int tick = LightingJNI.getUpdateCounter(index);
         if (tick < 0) return list.iterator();
         Sight snapshot = new Sight(list, index, tick);
-        return FrameWorkers.run((snapshot.objects.length + BLOCK - 1) / BLOCK, snapshot::read) == null
-            ? snapshot : list.iterator();
+        Throwable failure = FrameWorkers.run(ThreadingDiagnostics.Phase.PLAYER_SIGHT,
+            (snapshot.objects.length + BLOCK - 1) / BLOCK, snapshot::read);
+        if (failure == null) return snapshot;
+        ThreadingDiagnostics.Phase.PLAYER_SIGHT.fallback();
+        return list.iterator();
     }
 
     public static boolean couldSee(IsoGridSquare square, int player, Iterator<?> iterator) {

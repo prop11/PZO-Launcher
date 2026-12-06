@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.Set;
 import se.krka.kahlua.j2se.KahluaTableImpl;
 import se.krka.kahlua.vm.JavaFunction;
+import se.krka.kahlua.vm.KahluaTable;
 
 public final class ALifeExtension implements Extension {
     @Override public int apiVersion() { return API; }
@@ -13,12 +14,16 @@ public final class ALifeExtension implements Extension {
     @Override public void init() {}
     @Override public Set<String> earlyTargets() { return Set.of(); }
     @Override public void commit() {}
-    @Override public void reset() {}
+    @Override public void reset() { ALifeGate.reset(); }
 
     @Override
     public byte[] transform(ClassLoader loader, String internalName, byte[] bytes) {
-        if (!"zombie/Lua/Event".equals(internalName)) return null;
-        return AsmSupport.transform(bytes, loader, "PZOAmodOptim Event.trigger", EventPatch::patch);
+        return switch (internalName) {
+            case "zombie/Lua/Event" -> AsmSupport.transform(bytes, loader, "PZOAmodOptim Event.trigger", EventPatch::patch);
+            case "zombie/characters/ZombieFootstepManager" ->
+                AsmSupport.transform(bytes, loader, "PZOAmodOptim zombie footsteps", FootstepPatch::patch);
+            default -> null;
+        };
     }
 
     @Override
@@ -27,6 +32,13 @@ public final class ALifeExtension implements Extension {
         KahluaTableImpl bridge = new KahluaTableImpl(new HashMap<>());
         bridge.rawset("shortlist", (JavaFunction) new PerceptionBatch()::shortlist);
         bridge.rawset("opening", (JavaFunction) OpeningQuery::opening);
+        NoiseMarks marks = new NoiseMarks();
+        bridge.rawset("sweepMarks", (JavaFunction) marks::sweep);
+        bridge.rawset("echoMark", (JavaFunction) marks::echo);
+        bridge.rawset("skipSquares", (JavaFunction) SquareDrain::skip);
+        bridge.rawset("installFlags", (JavaFunction) (frame, n) -> frame.push(
+            n > 0 && frame.get(0) instanceof KahluaTable pa && FlagCheck.install(bridge, pa)));
+        ALifeGate.bind();
         return bridge;
     }
 
@@ -45,8 +57,72 @@ public final class ALifeExtension implements Extension {
         return switch (file) {
             case SourcePins.PERCEPTION -> patchPerception(normalized);
             case SourcePins.APPROACH -> patchApproach(normalized);
+            case SourcePins.ANIMATION_CLIENT -> patchPresentation(normalized);
+            case SourcePins.HORDE -> patchHorde(normalized);
+            case SourcePins.ANIM_TEST -> patchAnimTest(normalized);
+            case SourcePins.INVESTIGATION -> patchInvestigation(normalized);
+            case SourcePins.SQUARE_LOAD -> patchSquareLoad(normalized);
             default -> source;
         };
+    }
+
+    private static String patchAnimTest(String source) {
+        String gate = "        return T.allows(name, experiments.animTestBase)\n    end";
+        return replaceOnce(source, gate, gate + "; T.pzoAmodEnabled = experiments.enabled");
+    }
+
+    private static String patchInvestigation(String source) {
+        String patched = replaceOnce(source, "        for _, mark in ipairs(Investigation.marks) do",
+            "        local api = PZOAmodOptimBridge; local echo;"
+            + " if api and not api.disableMarks then echo = api.echoMark(Investigation.marks, now, x, y, z) end;"
+            + " if echo then return false end;"
+            + " if echo == nil then for _, mark in ipairs(Investigation.marks) do");
+        patched = replaceOnce(patched, "now - mark.atMs < 500 then return false end\n        end",
+            "now - mark.atMs < 500 then return false end\n        end end");
+        return replaceOnce(patched, "    local inherited\n    for index = #marks, 1, -1 do",
+            "    local inherited; local api, swept = PZOAmodOptimBridge, nil\n"
+            + "    if api and not api.disableMarks then"
+            + " swept, inherited = api.sweepMarks(marks, now, kind, x, y, z, region); count = swept or 0 end;"
+            + " for index = swept and 0 or #marks, 1, -1 do");
+    }
+
+    private static String patchSquareLoad(String source) {
+        String patched = replaceOnce(source, "    while SquareLoad.count > 0 do\n",
+            "    local api = gated and PZOAmodOptimBridge or nil;"
+            + " local skipSquares = api and not api.disableSquareDrain and SquareLoad.runGated == SquareLoad.pzoAmodRunGated"
+            + " and ProjectALife.Profiler.sampling ~= true and api.skipSquares or nil;"
+            + " while SquareLoad.count > 0 do"
+            + " local skipped = skipSquares and skipSquares(SquareLoad, done, minPerFrame, checkEvery) or 0;"
+            + " done = done + skipped; if skipped == 0 then\n");
+        patched = replaceOnce(patched, "        if not unlimited and done >= minPerFrame",
+            "        end; if not unlimited and done >= minPerFrame");
+        return replaceOnce(patched, "\nlocal Handlers = ProjectALife.Handlers\n",
+            "\nlocal Handlers = ProjectALife.Handlers; SquareLoad.pzoAmodRunGated = SquareLoad.runGated\n");
+    }
+
+    private static String patchHorde(String source) {
+        String callback = "local guardedZombie = Horde.fastEntry(Horde.guard(\"onZombieUpdate\", Horde.zombieEntry))";
+        return replaceOnce(source, callback, callback + "; Horde.pzoAmodZombieCallback = guardedZombie");
+    }
+
+    private static String patchPresentation(String source) {
+        // Native descriptor updates can overwrite the model after the same presentation has already been applied.
+        String patched = replaceOnce(source, "\n\nlocal function applyPresentation(shell, message)",
+            "\nlocal function pzoRepairSkin(shell, message)"
+            + " if not PZOAmodOptimBridge or Client.presented[shell] == nil then return end;"
+            + " pcall(function() local data = shell:getModData();"
+            + " if data.ProjectALifeOwned ~= true or data.ProjectALifeUID ~= message.uid"
+            + " or data.ProjectALifeGeneration ~= tonumber(message.generation) or shell:isDead() then return end;"
+            + " local visual, skin = shell:getHumanVisual(), data.ProjectALifeSkinTexture;"
+            + " if visual ~= nil and type(skin) == \"string\" and visual:getSkinTexture() ~= skin then"
+            + " visual:setSkinTextureName(skin); shell:resetModelNextFrame() end end) end"
+            + "\nlocal function applyPresentation(shell, message)");
+        patched = replaceOnce(patched, "    local presentation = message.presentation\n    if type(presentation) ~= \"table\" then return end",
+            "    local presentation = message.presentation\n    if type(presentation) ~= \"table\" then pzoRepairSkin(shell, message); return end");
+        patched = replaceOnce(patched, "    if Client.presented[shell] == signature then return end",
+            "    if Client.presented[shell] == signature then pzoRepairSkin(shell, message); return end");
+        return replaceOnce(patched, "        if visual ~= nil then\n            visual:clear()",
+            "        if visual == nil and PZOAmodOptimBridge then complete = false; return end; if visual ~= nil then\n            visual:clear()");
     }
 
     private static String patchApproach(String source) {
@@ -62,14 +138,16 @@ public final class ALifeExtension implements Extension {
             "    if PZOAmodOptimBridge then snapshot.pzoAmodRevision = {} end; Perception.zombieSnapshot = snapshot");
         String marker = "function Perception.nearbyActors(actor, shell, range, stance)";
         patched = replaceOnce(patched, "\n\n" + marker, "\n"
-            + "local pzoAmodCellOrder, pzoAmodBuildCells = Perception.cellOrder, Perception.buildCells\n" + marker);
+            + "local pzoAmodCellOrder, pzoAmodBuildCells, pzoAmodTakeRow, pzoAmodGiveRow = "
+            + "Perception.cellOrder, Perception.buildCells, Perception.takeRow, Perception.giveRow\n" + marker);
         String order = "                local order = Perception.cellOrder(snapshot, ox, oy, oz, range)";
         patched = replaceOnce(patched, order,
             "                local api = PZOAmodOptimBridge; local batch;"
             + " if api and not api.disablePerception and Perception.cellOrder == pzoAmodCellOrder"
-            + " and Perception.buildCells == pzoAmodBuildCells then"
+            + " and Perception.buildCells == pzoAmodBuildCells"
+            + " and (not recycle or (Perception.takeRow == pzoAmodTakeRow and Perception.giveRow == pzoAmodGiveRow)) then"
             + " batch = api.shortlist(snapshot, shell, ox, oy, oz, range, Perception.maximumZombieCandidates) end;"
-            + " if batch then for slot = 1, #batch, 2 do local body, distance = bodies[batch[slot]].body, batch[slot + 1];"
+            + " if batch then for slot = 1, #batch, 2 do local body, distance = batch[slot], batch[slot + 1];"
             + " shortlistCount = shortlistCount + 1;"
             + " if recycle then shortlist[shortlistCount] = Perception.takeRow(body, distance)"
             + " else shortlist[shortlistCount] = { body = body, flat = distance } end end else " + order.stripLeading());

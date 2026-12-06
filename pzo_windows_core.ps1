@@ -8,7 +8,9 @@ $script:BatchEnd = "@rem PZO launcher end" + [Environment]::NewLine
 $script:BatchEncoding = [Text.Encoding]::GetEncoding(28591)
 $script:Entry = 'com/pzoptimizer/PZOEntrypoint'
 $script:StockEntry = 'zombie/gameStates/MainScreenState'
-$script:ReleaseUrl = 'https://github.com/prop11/PZO-Launcher/releases/latest/download/PZOptimEngine.jar'
+$script:ReleaseUrl = 'https://github.com/prop11/PZO-Launcher/releases'
+$script:ReleaseApi = 'https://api.github.com/repos/prop11/PZO-Launcher/releases'
+$script:MaxEngineBytes = 100MB
 $script:Utf8 = [Text.UTF8Encoding]::new($false)
 $script:Selector = '^-XX:[+-]?Use(?:G1|Parallel(?:Old)?|Serial|ParNew|ConcMarkSweep|Z|Shenandoah|Epsilon|Graal)GC(?:=.*)?$'
 $script:GcTuning = '^-XX:[+-]?(?:Z[A-Z]\w*|Shenandoah\w*|G1\w*|SoftMaxHeapSize|InitiatingHeapOccupancyPercent)(?:=.*)?$'
@@ -170,10 +172,11 @@ function Quote-Argument([string]$Value) {
     return '"' + ($Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
 }
 
-function Invoke-Java($Game, [string[]]$Flags) {
+function Invoke-Java($Game, [string[]]$Flags, [switch]$RunClass) {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $Game.Java
-    $info.Arguments = (@(foreach ($arg in ($Flags + @('-version'))) { Quote-Argument $arg }) -join ' ')
+    if (!$RunClass) { $Flags += '-version' }
+    $info.Arguments = (@(foreach ($arg in $Flags) { Quote-Argument $arg }) -join ' ')
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -184,7 +187,8 @@ function Invoke-Java($Game, [string[]]$Flags) {
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(15000)) { $process.Kill(); throw 'The game Java probe timed out.' }
+        $timeout = if ($RunClass) { 30000 } else { 15000 }
+        if (!$process.WaitForExit($timeout)) { $process.Kill(); throw 'The game Java command timed out.' }
         [pscustomobject]@{ Success = $process.ExitCode -eq 0; Output = ($stderr.Result + $stdout.Result).Trim() }
     } finally { $process.Dispose() }
 }
@@ -522,12 +526,98 @@ function Test-EqualBytes([byte[]]$Left, [byte[]]$Right) {
     return $Left.Length -eq $Right.Length -and [Convert]::ToBase64String($Left) -ceq [Convert]::ToBase64String($Right)
 }
 
+function Convert-EngineRelease($Record) {
+    if ($Record.draft -or !$Record.tag_name -or !$Record.published_at) { return }
+    $asset = $Record.assets | Where-Object { $_.name -ceq $script:Engine -and $_.state -eq 'uploaded' } |
+        Select-Object -First 1
+    if (!$asset -or $asset.size -le 0 -or $asset.size -gt $script:MaxEngineBytes) { return }
+    if ($asset.digest -and $asset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
+        throw "GitHub returned an invalid checksum for $($Record.tag_name)."
+    }
+    $label = if ($Record.prerelease) { "$($Record.tag_name) (prerelease)" } else { $Record.tag_name }
+    [pscustomobject]@{
+        Tag = $Record.tag_name; Label = $label; Published = $Record.published_at
+        Size = [long]$asset.size; Digest = $asset.digest
+    }
+}
+
+function Read-ReleaseMetadata([string]$Suffix) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try {
+        Invoke-RestMethod -Uri ($script:ReleaseApi + $Suffix) -UseBasicParsing -TimeoutSec 15 -UserAgent 'PZO-Installer'
+    } catch {
+        throw "Could not read PZO releases from GitHub. Check your connection and try again. $($_.Exception.Message)"
+    }
+}
+
+function Get-RecentEngineReleases {
+    $releases = @{}
+    for ($page = 1; $releases.Count -lt 5; $page++) {
+        $records = Read-ReleaseMetadata "?per_page=30&page=$page"
+        foreach ($record in $records) {
+            $release = Convert-EngineRelease $record
+            if ($release -and !$releases.ContainsKey($release.Tag)) { $releases[$release.Tag] = $release }
+        }
+        if ($records.Count -lt 30) { break }
+    }
+    $releases.Values | Sort-Object Published -Descending | Select-Object -First 5
+}
+
+function Get-EngineDownload($Release) {
+    if (!$Release) {
+        $Release = Convert-EngineRelease (Read-ReleaseMetadata '/latest')
+        if (!$Release) { throw 'The latest GitHub release has no PZO engine. Choose another release in Advanced options.' }
+    }
+    $tag = [Uri]::EscapeDataString($Release.Tag)
+    $request = [Net.HttpWebRequest]::Create("$script:ReleaseUrl/download/$tag/$script:Engine")
+    $request.UserAgent = 'PZO-Installer'
+    $request.Timeout = $request.ReadWriteTimeout = 15000
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $buffer = New-Object byte[] 65536
+    $out = [IO.MemoryStream]::new()
+    try {
+        $response = $request.GetResponse()
+        try {
+            $body = $response.GetResponseStream()
+            try {
+                while (($count = $body.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    if ($out.Length + $count -gt $Release.Size) { throw 'The download is larger than expected.' }
+                    $out.Write($buffer, 0, $count)
+                }
+            } finally { $body.Dispose() }
+        } finally { $response.Dispose() }
+        if ($out.Length -ne $Release.Size) { throw 'The download was incomplete.' }
+        $data = $out.ToArray()
+        if ($Release.Digest) {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $digest = [BitConverter]::ToString($sha.ComputeHash($data)).Replace('-', '') }
+            finally { $sha.Dispose() }
+            if ("sha256:$digest" -ne $Release.Digest) { throw 'The download failed its GitHub checksum.' }
+        }
+        [pscustomobject]@{ Bytes = $data; Tag = $Release.Tag }
+    } catch {
+        throw "Could not download PZO $($Release.Tag) from GitHub. $($_.Exception.Message) Try again."
+    } finally { $out.Dispose() }
+}
+
+function Invoke-ConfigMigration($Game) {
+    if (![IO.File]::Exists($Game.Engine)) { throw 'Config Migrator requires an installed PZO engine.' }
+    if (Test-GameRunning) { throw 'Close Project Zomboid before running Config Migrator.' }
+    $before = Read-Bytes $Game.Config
+    $result = Invoke-Java $Game @('-cp', ".;$($Game.Engine);projectzomboid.jar",
+        'com.pzoptimizer.ZomboidConfigMigrator', $Game.Root) -RunClass
+    if (!$result.Success -or $result.Output -match '\[ZomboidConfigMigrator\].*(\[ERROR\]|Notice checking |Non-fatal notice during startup configuration check)') {
+        throw "Config Migrator failed. $($result.Output)"
+    }
+    return !(Test-EqualBytes $before (Read-Bytes $Game.Config))
+}
+
 function New-SetupPlan($Game, [string]$Action, [string]$Mode, $Profile, [string]$Collector,
-                       [string]$MaxHeap, [bool]$Latest, [string]$AssetDirectory) {
+                       [string]$MaxHeap, [bool]$Latest, [string]$AssetDirectory, $Release = $null) {
     if ($Action -notin @('install', 'update', 'repair', 'uninstall') -or !$script:Modes.Contains($Mode)) {
         throw 'Choose a valid setup action and launch mode.'
     }
-    if ($Latest -and $Action -ne 'update') { throw 'Choose Update to download the latest release.' }
+    if (($Latest -or $Release) -and $Action -notin @('install', 'update')) { throw 'Choose Install or Update to download a release.' }
     $state = Get-GameState $Game
     if ($Action -ne 'install' -and !$state.Installed) { throw 'No PZO installation was found. Choose Install.' }
     $current = Read-Bytes $Game.Config
@@ -577,7 +667,7 @@ function New-SetupPlan($Game, [string]$Action, [string]$Mode, $Profile, [string]
         $source = $null
         if ($Action -eq 'repair') {
             $source = $Game.Engine
-        } elseif (!$Latest) {
+        } elseif (!$Latest -and !$Release) {
             foreach ($directory in @($AssetDirectory, (Join-Path $AssetDirectory 'dist'))) {
                 $candidate = Join-Path $directory $script:Engine
                 if ([IO.File]::Exists($candidate)) { $source = $candidate; break }
@@ -587,13 +677,9 @@ function New-SetupPlan($Game, [string]$Action, [string]$Mode, $Profile, [string]
             $engineBytes = Read-Bytes $source
             $notes.Add("Engine package from $source.")
         } else {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            $client = [Net.WebClient]::new()
-            try {
-                $client.Headers['User-Agent'] = 'PZO-Installer'
-                $engineBytes = $client.DownloadData($script:ReleaseUrl)
-            } finally { $client.Dispose() }
-            $notes.Add('Engine package from the latest GitHub release.')
+            $download = Get-EngineDownload $Release
+            $engineBytes = $download.Bytes
+            $notes.Add("Engine package from GitHub release $($download.Tag).")
         }
         $jar = Get-JarInfo $engineBytes
         if (!$jar) {

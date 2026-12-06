@@ -47,7 +47,8 @@ public class PZOptimAgent {
         "zombie.iso.IsoDepthHelper", "zombie.iso.IsoDirections", "zombie.iso.IsoGridSquare", "zombie.iso.IsoMetaGrid",
         "zombie.iso.IsoMovingObject", "zombie.iso.IsoPuddles", "zombie.iso.IsoWorld", "zombie.iso.PuddlesShader",
         "zombie.iso.weather.WeatherShader",
-        "zombie.iso.LightingJNI$JNILighting", "zombie.iso.LotHeader", "zombie.iso.PlayerCamera",
+        "zombie.core.skinnedmodel.animation.AnimationPlayer$SkinTransformData",
+        "zombie.iso.LightingJNI", "zombie.iso.LightingJNI$JNILighting", "zombie.iso.LotHeader", "zombie.iso.PlayerCamera",
         "zombie.iso.WorldStreamer", "zombie.iso.fboRenderChunk.FBORenderCell",
         "zombie.iso.fboRenderChunk.FBORenderChunk", "zombie.iso.fboRenderChunk.FBORenderCutaways",
         "zombie.iso.fboRenderChunk.FBORenderLevels", "zombie.iso.fboRenderChunk.FBORenderLevels$NLevels",
@@ -72,7 +73,7 @@ public class PZOptimAgent {
             PZOLogger.warn("[PZO Agent] Startup check failed: no transformer registered, agent idle.");
             return;
         }
-        if (BenchmarkHarness.isStockBaselineRequested()) {
+        if (BenchConfig.isStockBaselineRequested()) {
             // Only the benchmark's render thread timer goes in, so stock and PZO runs get measured the same way
             inst.addTransformer(new java.lang.instrument.ClassFileTransformer() {
                 @Override
@@ -95,11 +96,14 @@ public class PZOptimAgent {
         try {
             // Load this before the transformer exists, since it calls into it for every class
             ClassSightings.note("");
-            // PZO Enhancements' engine goes in before the transformer, so its patches see every game class load
-            Extensions.load(inst);
+            Extensions.pzoeStatus();
             LaunchOptimization.capture();
             inst.addTransformer(new EngineTransformer(IncompatibleModGuard.clearance()), true);
             PZOLogger.success("[PZO Agent] Bytecode Transformer registered successfully");
+            // Extensions load after the transformer: their init pulls in IsoGameCharacter, IsoZombie, IsoPlayer and
+            // others, which loaded stock and only got a retransform (no new fields) when this ran first. Classes they
+            // load here miss the extension's own transform and come back through earlyTargets below.
+            Extensions.load(inst);
 
             if (inst.isRetransformClassesSupported()) {
                 Class<?>[] loaded = inst.getAllLoadedClasses();
@@ -534,7 +538,14 @@ public class PZOptimAgent {
                         "zombie model moving-object pass", ZombieModelBatch::patchCell);
                     if (batch != null) fc = batch;
                 }
-                if (BenchmarkHarness.isConfigured()) {
+                byte[] tsort = AsmSupport.transform(fc != null ? fc : classfileBuffer, loader, "FBORenderCell translucent sort", TranslucentSortPatch::patch);
+                if (tsort != null) {
+                    fc = tsort;
+                    PZOLogger.success("[PZO Agent] ASM-patched FBORenderCell.renderOneLevel_Translucent: see-through squares sorted on primitive keys"
+                        + ((TranslucentSortPatch.lastPatched & 2) != 0 ? ", deduped with an identity set" : ""));
+                }
+                // Per-object reason counting costs about half a percent of the game thread, so only when asked for
+                if (BenchConfig.flag("tstats")) {
                     byte[] ts = AsmSupport.transform(fc != null ? fc : classfileBuffer, loader, "FBORenderCell translucent stats", TranslucentStats::patchRenderCell);
                     if (ts != null) {
                         TranslucentStats.active = true;
@@ -591,12 +602,16 @@ public class PZOptimAgent {
                 return proto;
             }
             if ("se/krka/kahlua/vm/KahluaThread".equals(className) && classfileBuffer != null) {
-                boolean[] done = new boolean[2];
+                boolean[] done = new boolean[3];
                 byte[] thread = AsmSupport.transform(classfileBuffer, loader, "KahluaThread Lua compiler hook and method lookup cache", n -> {
                     done[0] = LuaJitPatch.patchThread(n);
                     done[1] = LuaLookupPatch.patchThread(n);
-                    return done[0] || done[1];
+                    done[2] = LuaBreakpointSkip.patchThread(n);
+                    return done[0] || done[1] || done[2];
                 });
+                if (thread != null && done[2]) {
+                    PZOLogger.success("[PZO Agent] ASM-patched KahluaThread.luaMainloop: -debug breakpoint lookup skipped while none are set");
+                }
                 if (thread != null && done[0]) {
                     PZOLogger.success("[PZO Agent] ASM-patched KahluaThread.luaMainloop: hot Lua functions can run compiled"
                         + (LuaJitPatch.inlineHook ? "" : " (call-only hook: Prototype was loaded before PZO)"));
@@ -691,6 +706,21 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoLightSwitch.hasElectricityAround: per-switch power answer cached for a few frames");
                 }
                 return ls;
+            }
+            if (BoneMapCachePatch.OWNER.equals(className) && classfileBuffer != null) {
+                byte[] bm = AsmSupport.transform(classfileBuffer, loader, "SkinTransformData bone map cache", BoneMapCachePatch::patch);
+                if (bm != null) {
+                    BoneMapCachePatch.applied = true;
+                    PZOLogger.success("[PZO Agent] ASM-patched AnimationPlayer$SkinTransformData.checkBoneMap: bone maps worked out once per skeleton pair");
+                }
+                return bm;
+            }
+            if ("zombie/iso/LightingJNI".equals(className) && classfileBuffer != null) {
+                byte[] lamp = AsmSupport.transform(classfileBuffer, loader, "LightingJNI lamp-post check", LampLightCheck::patchLighting);
+                if (lamp != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched LightingJNI.checkLights: lamp-post list checked with one set per tick");
+                }
+                return lamp;
             }
             if ("zombie/iso/LightingJNI$JNILighting".equals(className) && classfileBuffer != null) {
                 byte[] li = AsmSupport.transform(classfileBuffer, loader, "JNILighting light info once", LightInfoOnce::patchLighting);
@@ -871,9 +901,17 @@ public class PZOptimAgent {
                 return tex;
             }
             if ("zombie/core/SpriteRenderer".equals(className) && classfileBuffer != null) {
-                byte[] sr = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer texture hand-off", TextureHandoff::patchSpriteRenderer);
-                if (sr != null) {
+                boolean[] done = new boolean[2];
+                byte[] sr = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer texture hand-off and frame capture", n -> {
+                    done[0] = TextureHandoff.patchSpriteRenderer(n);
+                    done[1] = FrameCapturePatch.patchRenderer(n);
+                    return done[0] || done[1];
+                });
+                if (sr != null && done[0]) {
                     PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer.waitForReadyState: queued uploads flushed every 2 ms while loading");
+                }
+                if (sr != null && done[1]) {
+                    PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer.pushFrameDown: frame capture on request (Lua/pzo_framecapture.txt)");
                 }
                 return sr;
             }
@@ -1104,18 +1142,12 @@ public class PZOptimAgent {
                 }
                 return pt;
             }
-            if ("zombie/core/skinnedmodel/advancedanimation/AnimatedModel$AnimatedModelInstanceRenderData".equals(className) && classfileBuffer != null) {
-                byte[] st = BytecodeRedirect.virtualToStatic(classfileBuffer,
-                    "org/lwjgl/util/vector/Matrix4f", "store", "(Ljava/nio/FloatBuffer;)Lorg/lwjgl/util/vector/Matrix;",
-                    "com/pzoptimizer/PaletteBuffers", "store", "(Lorg/lwjgl/util/vector/Matrix4f;Ljava/nio/FloatBuffer;)Lorg/lwjgl/util/vector/Matrix;");
-                byte[] base = st != null ? st : classfileBuffer;
-                byte[] ld = BytecodeRedirect.virtualToStatic(base,
-                    "org/lwjgl/util/vector/Matrix4f", "load", "(Ljava/nio/FloatBuffer;)Lorg/lwjgl/util/vector/Matrix;",
-                    "com/pzoptimizer/PaletteBuffers", "load", "(Lorg/lwjgl/util/vector/Matrix4f;Ljava/nio/FloatBuffer;)Lorg/lwjgl/util/vector/Matrix;");
-                byte[] out = ld != null ? ld : st;
+            if (PalettePatch.OWNER.equals(className) && classfileBuffer != null) {
+                byte[] out = AsmSupport.transform(classfileBuffer, loader, "AnimatedModel render data palette", PalettePatch::patch);
                 if (out != null) {
-                    PZOLogger.success("[PZO Agent] Bytecode-patched AnimatedModel render data: matrix palette copied in bulk ("
-                        + (st != null ? "store" : "") + (st != null && ld != null ? ", " : "") + (ld != null ? "load" : "") + ")");
+                    int p = PalettePatch.lastPatched;
+                    PZOLogger.success("[PZO Agent] ASM-patched AnimatedModel render data: matrix palette copied whole ("
+                        + ((p & 1) != 0 ? "store" : "") + (p == 3 ? ", " : "") + ((p & 2) != 0 ? "load" : "") + ")");
                 }
                 return out;
             }
@@ -1200,7 +1232,7 @@ public class PZOptimAgent {
             if ("zombie/Lua/Event".equals(className) && classfileBuffer != null) {
                 byte[] ev = AsmSupport.transform(classfileBuffer, loader, "Lua Event.trigger", LuaEventPatches::patchEvent);
                 if (ev != null) {
-                    LuaEventPatches.timing = BenchmarkHarness.isConfigured();
+                    LuaEventPatches.timing = BenchConfig.isConfigured();
                     PZOLogger.success("[PZO Agent] ASM-patched Lua Event.trigger: cached profiler labels, no rescan after each callback"
                         + (LuaEventPatches.timing ? ", handler timing on for this benchmark" : ""));
                 }
@@ -1266,7 +1298,7 @@ public class PZOptimAgent {
             }
             if ("zombie/core/skinnedmodel/advancedanimation/AnimState".equals(className) && classfileBuffer != null) {
                 byte[] s = AsmSupport.transform(classfileBuffer, loader, "AnimState node conditions", AnimConditionMemoPatch::patchAnimState);
-                if (s != null) PZOLogger.success("[PZO Agent] ASM-patched AnimState.getAnimNodes: each animation variable read once per node pick");
+                if (s != null) PZOLogger.success("[PZO Agent] ASM-patched AnimState.getAnimNodes: nodes other mods add for their own characters are passed over together");
                 return s;
             }
             if ("zombie/characters/action/conditions/CharacterVariableCondition".equals(className) && classfileBuffer != null) {

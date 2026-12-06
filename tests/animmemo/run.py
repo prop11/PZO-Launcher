@@ -15,6 +15,7 @@ def main():
     parser.add_argument("--game", type=Path, required=True)
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--engine", type=Path, required=True)
+    parser.add_argument("--mod", type=Path, action="append", default=[], help="a mod's AnimSets folder, merged in as the game does")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     javac, jar_tool, java = (str(args.jdk / "bin" / t) for t in ("javac", "jar", "java"))
@@ -24,7 +25,7 @@ def main():
     with TemporaryDirectory(prefix="animmemo-") as tmp:
         work = Path(tmp)
         classes = work / "classes"
-        run([javac, "--release", "17", "-nowarn", "-cp", os.pathsep.join([*game_cp, engine]), "-d", str(classes),
+        run([javac, "--release", "17", "-nowarn", "-cp", os.pathsep.join([engine, *game_cp]), "-d", str(classes),
              *map(str, sorted((here / "src").rglob("*.java")))], check=True)
         manifest = work / "agent.mf"
         manifest.write_text("Premain-Class: com.pzoptimizer.AnimMemoAgent\n", encoding="ascii")
@@ -32,7 +33,7 @@ def main():
         run([jar_tool, "cfm", str(agent), str(manifest), "-C", str(classes), "com/pzoptimizer/AnimMemoAgent.class",
              "-C", str(classes), "com/pzoptimizer/AnimMemoAgent$1.class"], check=True)
         result = run([java, f"-javaagent:{agent}", "-cp", os.pathsep.join([str(classes), engine, *game_cp]),
-                      "com.pzoptimizer.AnimMemoCheck", str(args.game / "media" / "AnimSets")], cwd=str(args.game))
+                      "com.pzoptimizer.AnimMemoCheck", str(args.game / "media" / "AnimSets"), *map(str, args.mod)], cwd=str(args.game))
     return result.returncode
 
 

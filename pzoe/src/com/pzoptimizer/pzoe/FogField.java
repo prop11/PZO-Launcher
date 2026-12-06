@@ -190,9 +190,11 @@ final class FogField {
         float cx = ox + TILES * 0.5f, cy = oy + TILES * 0.5f, half = TILES * 0.5f + 2f;
         for (IsoMovingObject o : cell.getObjectList()) {
             if (n >= MAX_ENT) break;
-            if (!(o instanceof IsoGameCharacter c) || c.getZ() >= 1f || c.getVehicle() != null) continue;
+            // Position first: it shares a cache line with the object header, vehicle is far down the class, and most
+            // of a loaded cell is outside the window
+            if (!(o instanceof IsoGameCharacter c)) continue;
             float x = c.getX(), y = c.getY();
-            if (Math.abs(x - cx) > half || Math.abs(y - cy) > half) continue;
+            if (Math.abs(x - cx) > half || Math.abs(y - cy) > half || c.getZ() >= 1f || c.getVehicle() != null) continue;
             n = add(ent, n, o, x, y, dt, 0.32f, 0.75f);
         }
         for (BaseVehicle v : cell.getVehicles()) {

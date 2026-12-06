@@ -97,13 +97,30 @@ public final class FrameDropDiagnosticEngine {
         updateGcStats();
         pendingDiagnosticLogs.offer("=== [" + DATE_FORMAT.format(new Date()) + "] PZO debug diagnostics session " + UpdateChecker.CURRENT_VERSION + " ===");
 
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            synchronized (FrameDropDiagnosticEngine.class) {
+                running = false;
+                pendingDiagnosticLogs.offer(ThreadingDiagnostics.summary(true));
+                flushDiagnosticsToDisk();
+            }
+        }, "PZO-ThreadingDiagnosticsShutdown"));
+
         Thread loggerThread = new Thread(() -> {
             PZOLogger.success("FrameDropDiagnosticEngine: Active (debug launch, stutter and frame dip diagnostics)");
 
+            long nextThreadingSummary = System.nanoTime() + 30_000_000_000L;
             while (running) {
                 try {
                     Thread.sleep(1000);
-                    flushDiagnosticsToDisk();
+                    synchronized (FrameDropDiagnosticEngine.class) {
+                        if (!running) break;
+                        long now = System.nanoTime();
+                        if (now - nextThreadingSummary >= 0) {
+                            pendingDiagnosticLogs.offer(ThreadingDiagnostics.summary(false));
+                            nextThreadingSummary = now + 30_000_000_000L;
+                        }
+                        flushDiagnosticsToDisk();
+                    }
 
                     String statusJson = latestStatusJson;
                     if (statusJson != null) {

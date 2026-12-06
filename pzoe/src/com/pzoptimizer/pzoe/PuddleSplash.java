@@ -305,6 +305,8 @@ public final class PuddleSplash {
             if (d < 0) continue;
             IsoGridSquare sq = cell.getGridSquare(l.x, l.y, l.z);
             if (l.hydroPowered && (sq == null || !(sq.hasGridPower() || sq.haveElectricity()))) continue;
+            // The fire check walks the square's objects; skip it for a light that won't make the nearest MAX_LIGHTS
+            if (!takesLight(n, d)) continue;
             float height = sq != null && (sq.getFire() != null || sq.hasFireObject()) ? 0.25f : 0.9f;
             n = offerLight(n, x, y, l.z, height, l.r, l.g, l.b, Math.min(1f, 0.3f + l.radius / 12f), d);
         }
@@ -335,6 +337,15 @@ public final class PuddleSplash {
             if (d < RANGE_SQ && (best < 0 || d < best)) best = d;
         }
         return best;
+    }
+
+    // Whether offerLight would keep a light at distance d
+    private static boolean takesLight(int n, float d) {
+        if (n < MAX_LIGHTS) return true;
+        for (int i = 0; i < MAX_LIGHTS; i++) {
+            if (lightBest[i * 9 + 8] > d) return true;
+        }
+        return false;
     }
 
     // Keeps the nearest MAX_LIGHTS; slot layout x, y, level, height, r, g, b, brightness, distance

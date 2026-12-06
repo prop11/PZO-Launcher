@@ -17,7 +17,7 @@ Instead of replacing game classes on disk or relying on decompiled class overrid
 |---|---|
 | **Steam Workshop** | [Project Zomboid Optimiser (Item 3787481250)](https://steamcommunity.com/sharedfiles/filedetails/?id=3787481250) |
 | **Wiki & Guides** | [Official PZO Wiki](https://github.com/prop11/PZO-Launcher/wiki) • [Manual Linux](https://github.com/prop11/PZO-Launcher/wiki/Manual-Linux-Installation) • [Zomdroid (Android)](https://github.com/prop11/PZO-Launcher/wiki/Zomdroid-Support-and-Installation) |
-| **Releases** | [github.com/prop11/PZO-Launcher/releases](https://github.com/prop11/PZO-Launcher/releases) (`PZO-Setup.exe`, `pzo_optimizer.sh`, `pzo_optimizer.command`, `PZOptimEngine.jar`) |
+| **Releases** | [github.com/prop11/PZO-Launcher/releases](https://github.com/prop11/PZO-Launcher/releases) (`PZO-Setup.zip`, `pzo_optimizer.sh`, `pzo_optimizer.command`, `PZOptimEngine.jar`) |
 | **Supported Versions** | **Build 42 (all revisions) & Build 41.78+** on Windows 10/11, Linux (Proton & Native), Steam Deck, macOS, and Android (Zomdroid) |
 | **Multiplayer** | In-memory bytecode instrumentation; the game's own class files and `projectzomboid.jar` are never modified. Dedicated server engine included. |
 
@@ -59,9 +59,11 @@ Stock Project Zomboid does nearly all of its per-frame work on one game thread. 
 * **Pre-read on workers**: most of a zombie's action update is reading animation variables. The safe ones are read on the frame workers, then each zombie finishes its update on the game thread in the original order.
 * **Single player only**; zombies that read each other mid-update are left on the stock path.
 
-### 3. Chunk Streamer Dispatch (`StreamerWake` & `MultiCoreChunkStreamer`)
-* **Immediate Thread Dispatch**: Stock PZ throttles chunk requests on the game thread. PZO unparks and signals the background chunk streamer thread immediately upon enqueue.
-* **Direct NIO Ring**: Allocates off-heap direct memory buffers for parallel chunk decompression, reducing driving stutter at high speeds.
+### 3. Puddles (`PuddleFrameCache`)
+* **Built across cores**: with many puddles on screen, the frame workers choose and prepare them each frame. The result is the same as the game's own.
+
+### 4. Chunk Streamer Wake-Up (`StreamerWake`)
+* **No waiting**: stock Project Zomboid's background chunk loader can sleep up to 140 ms before it notices a request. PZO wakes it straight away.
 
 ---
 
@@ -76,9 +78,12 @@ Stock Project Zomboid does nearly all of its per-frame work on one game thread. 
 ## Installation
 
 ### Windows
-1. Download **`PZO-Setup.exe`** from [GitHub Releases](https://github.com/prop11/PZO-Launcher/releases).
-2. Double-click **`PZO-Setup.exe`**.
-3. Select your game. For Install or Update, keep **Latest** or select one of the five recent GitHub releases. Choose the collector and maximum heap, then review the changes. After applying, use the launch method shown by Setup.
+1. Download **`PZO-Setup.zip`** from [GitHub Releases](https://github.com/prop11/PZO-Launcher/releases).
+2. Right-click the trusted ZIP and choose **Properties**. If you see **Unblock**, check it and click **OK**.
+3. Right-click the ZIP and choose **Extract All**. Open the extracted folder and double-click **install.bat** (it may appear as **install**).
+4. Select your game, keep the suggested settings, and choose **Review changes**, then **Install PZO**. The wizard tells you how to start the game when it finishes.
+
+Use **Advanced options** to choose an earlier release, change how you start the game, or adjust its memory settings.
 
 Install and Update download the selected engine JAR from GitHub. Setup writes `preserve_gc: true` in `Zomboid/Lua/pzo_config.json` so compatible engines keep the configured collector on startup.
 

@@ -57,7 +57,7 @@ public class PZOEntrypoint {
         }
         Object clearance = IncompatibleModGuard.clearance();
 
-        if (BenchmarkHarness.isStockBaselineRequested()) {
+        if (BenchConfig.isStockBaselineRequested()) {
             PZOLogger.info("[PZO] Stock baseline benchmark run: no PZO patches or governors, harness only.");
             BenchmarkHarness.checkLaunchParams(args);
             EngineThreadGovernor.initializeQueueOnly("Stock baseline");

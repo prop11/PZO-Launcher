@@ -13,6 +13,7 @@ import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import zombie.GameWindow;
 import zombie.core.logger.ExceptionLogger;
 import zombie.tileDepth.TileDepthTextures;
 import zombie.tileDepth.TilesetDepthTexture;
@@ -53,6 +54,7 @@ public final class DepthMapParallel {
             taskTextures = t;
             return true;
         } catch (Throwable e) {
+            ThreadingDiagnostics.Phase.DEPTH_MAPS.failed();
             PZOLogger.warn("[DepthMapParallel] Game code changed, depth maps load as usual: " + e);
             broken = true;
             return false;
@@ -62,7 +64,11 @@ public final class DepthMapParallel {
     /** Prepended to LoadTask.call(); true means I handled it and call() returns null like vanilla. */
     @SuppressWarnings("unchecked")
     public static boolean call(Object task) {
-        if (!active || broken || !init(task)) return false;
+        if (!active) return false;
+        if (broken || !init(task)) {
+            ThreadingDiagnostics.Phase.DEPTH_MAPS.fallback();
+            return false;
+        }
         TileDepthTextures textures;
         String name;
         int rows;
@@ -76,6 +82,8 @@ public final class DepthMapParallel {
                 rows = ((HashMap<String, Integer>) texturesRows.get(textures)).getOrDefault(name, 0);
             }
         } catch (Throwable e) {
+            ThreadingDiagnostics.Phase.DEPTH_MAPS.failed();
+            ThreadingDiagnostics.Phase.DEPTH_MAPS.fallback();
             PZOLogger.warn("[DepthMapParallel] " + e + ", depth maps load as usual");
             broken = true;
             return false;
@@ -86,7 +94,9 @@ public final class DepthMapParallel {
         if (tileset.fileExists()) {
             try {
                 tileset.load();
+                ThreadingDiagnostics.Phase.DEPTH_MAPS.completed(Thread.currentThread() != GameWindow.gameThread);
             } catch (Exception ex) {
+                ThreadingDiagnostics.Phase.DEPTH_MAPS.failed();
                 ExceptionLogger.logException(ex);
             }
         }
@@ -96,6 +106,7 @@ public final class DepthMapParallel {
                 if (map.get(name) == null) map.put(name, tileset);
             }
         } catch (Throwable e) {
+            ThreadingDiagnostics.Phase.DEPTH_MAPS.failed();
             PZOLogger.warn("[DepthMapParallel] " + e);
         }
         tilesets.incrementAndGet();

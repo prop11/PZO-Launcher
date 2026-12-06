@@ -1,5 +1,7 @@
 package com.pzoptimizer.alife;
 
+import com.pzoptimizer.AsmSupport;
+import com.pzoptimizer.shaded.asm.tree.ClassNode;
 import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,12 +28,55 @@ final class GateCheck {
             @Override public KahluaTable env() { return env; }
             @Override public boolean isZombie(Object o) { return o instanceof KahluaTable t && t.rawget("isZombie") == Boolean.TRUE; }
             @Override public boolean isSquare(Object o) { return o instanceof KahluaTable t && t.rawget("isSquare") == Boolean.TRUE; }
+            @Override public Object chunk(Object o) { return ((KahluaTable) o).rawget("chunk"); }
+            @Override public boolean hasBuilding(Object o) { return ((KahluaTable) o).rawget("building") != null; }
+            @Override public boolean hasBodies(Object o, boolean deadOnly) {
+                return ((KahluaTable) ((KahluaTable) o).rawget("static")).len() > 0
+                    && (!deadOnly || ((KahluaTable) o).rawget("dead") != null);
+            }
             @Override public boolean hasTarget(Object z) { return ((KahluaTable) z).rawget("target") != null; }
         };
     }
 
     static void run(Path root) throws Exception {
+        dispatch();
         new GateCheck().all(root);
+    }
+
+    private static void dispatch() throws Exception {
+        ALifeExtension extension = new ALifeExtension();
+        ALifeGate.reset();
+        if (ALifeGate.handlesEvent("OnZombieUpdate")) throw new AssertionError("gate active before binding");
+        extension.modApi("alife.bind", null, null, null);
+        if (!ALifeGate.handlesEvent("OnZombieUpdate") || !ALifeGate.handlesEvent("LoadGridsquare")
+                || ALifeGate.handlesEvent("OnTick") || ALifeGate.handlesEvent("OnPlayerUpdate")
+                || ALifeGate.handlesEvent(null)) throw new AssertionError("event dispatch scope");
+        extension.reset();
+        if (ALifeGate.handlesEvent("LoadGridsquare")) throw new AssertionError("gate active after reset");
+
+        String name = "zombie/Lua/Event";
+        ClassLoader parent = GateCheck.class.getClassLoader();
+        byte[] stock;
+        try (var input = parent.getResourceAsStream(name + ".class")) {
+            stock = input.readAllBytes();
+        }
+        var corePatch = com.pzoptimizer.LuaEventPatches.class.getDeclaredMethod("patchEvent", ClassNode.class);
+        corePatch.setAccessible(true);
+        byte[] pzo = AsmSupport.transform(stock, parent, "offline PZO Event", node -> (Boolean) corePatch.invoke(null, node));
+        for (byte[] original : new byte[][] {stock, pzo}) {
+            if (original == null) throw new AssertionError("missing Event bytes");
+            byte[] patched = extension.transform(parent, name, original);
+            if (patched == null) throw new AssertionError("A-Life Event patch did not apply");
+            if (extension.transform(parent, name, patched) != null) throw new AssertionError("Event patched twice");
+            class Verifier extends ClassLoader {
+                Verifier() { super(parent); }
+                Class<?> verify() { return defineClass("zombie.Lua.Event", patched, 0, patched.length); }
+            }
+            // Resolving the method verifies its bytecode without initializing the game class.
+            new Verifier().verify().getDeclaredMethod("trigger", KahluaTable.class,
+                se.krka.kahlua.integration.LuaCaller.class, Object[].class);
+        }
+        System.out.println("Scoped event dispatch verified against stock and PZO Event bytecode");
     }
 
     private Object call(Object fn, Object... args) {
@@ -119,6 +164,12 @@ final class GateCheck {
         System.out.printf("Update gate matched the installed Lua: zombie %d skipped / %d half / %d Lua, seat %d / %d,"
             + " outpost square %d / %d, square queue %d / %d%n", zombies[0], zombies[1], zombies[2], seat[0], seat[2],
             speed[0], speed[2], squares[0], squares[2]);
+        Object zombie = call(global("setupZombie"), 3.0);
+        load("replacement", """
+            ProjectALife.Handlers.add("OnZombieUpdate", "ALifeHordeRelations", function() error("replacement") end, { safe = true })
+            """);
+        frame++;
+        if (ALifeGate.route(zombieRun, new Object[] {zombie}) != zombieRun) throw new AssertionError("replacement was gated");
         benchmark(zombieRun);
     }
 
@@ -129,7 +180,7 @@ final class GateCheck {
         for (int seed = 1; seed <= trials; seed++) {
             Object arg = call(global(setup), (double) seed);
             frame++;
-            ALifeGate.forget();
+            ALifeGate.reset();
             Object run = ALifeGate.route(closure, new Object[] {arg});
             if (ALifeGate.broken) throw new AssertionError(what + " gate broke on seed " + seed);
             Object[] gated = run == null ? new Object[] {Boolean.TRUE} : tryCall(run, arg);
@@ -244,6 +295,7 @@ final class GateCheck {
         local Handlers = ProjectALife.Handlers
         local F, H = ProjectALife.AIFence, ProjectALife.HordeRelations
         local hordeEntry = H.fastEntry(H.guard("onZombieUpdate", H.zombieEntry))
+        H.pzoAmodZombieCallback = hordeEntry
         for _, name in ipairs({ "tkReset", "lungeGuard", "clearNativeActorTarget", "shoveStep", "nearGate", "capHold", "think",
                 "stopAggro", "dropSprint", "tkBegin", "steerSeed" }) do H[name] = work end
         for _, name in ipairs({ "foreignBody", "mutantBusy", "steersHere", "qaOn" }) do H[name] = falsy end

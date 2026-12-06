@@ -53,10 +53,16 @@ import zombie.iso.fboRenderChunk.ObjectRenderLayer;
  * On screen, the floor's layer and the puddle shape are still tested every frame in stock order, and the shape is
  * read fresh. A floor added or removed is picked up at the next bake, at most a frame later. The translucent-floor
  * and chunk-texture puddle passes are left to the game.
+ *
+ * With enough puddles on screen the frame workers do the corner depths, the per-frame tests and the copying
+ * (JVM_PuddleWorkers). Anything that changes game state (new geometry, a shape recalc, light lookups) stays on the game
+ * thread. The squares come out in the same order either way.
  */
 public final class PuddleFrameCache {
 
     public static volatile boolean active = true;
+    public static volatile boolean useWorkers = true;
+    public static final AtomicLong workerFrames = new AtomicLong();
     public static final AtomicLong squaresDrawn = new AtomicLong();
     public static final AtomicLong levelsRebuilt = new AtomicLong();
     public static final AtomicLong lightRefreshes = new AtomicLong();
@@ -66,7 +72,7 @@ public final class PuddleFrameCache {
     // Corner order of IsoPuddlesGeometry.updateLighting
     private static final int[] LIGHT_CORNER = {0, 3, 2, 1};
 
-    private static final class Level {
+    static final class Level {
         int bakeStamp = -1, epoch, srcSize, n;
         final byte[] flags = new byte[64];
         IsoGridSquare[] squares = new IsoGridSquare[16];
@@ -78,6 +84,10 @@ public final class PuddleFrameCache {
         float[] packed = new float[16 * 32];
         boolean lightValid, depthValid, packedValid;
         int depthCamX, depthCamY, depthJigX, depthJigY;
+        // This frame's result: which squares to draw, and where they go in the render data
+        int[] visible = new int[16];
+        int visibleCount, first, z;
+        boolean stale;
     }
 
     private static final class Levels {
@@ -89,7 +99,27 @@ public final class PuddleFrameCache {
     private static final WeakHashMap<FBORenderLevels, Levels> states = new WeakHashMap<>();
     private static volatile boolean broken;
     private static VarHandle renderDataField, numSquaresField, capacityField, dataField, perLevelField;
-    private static VarHandle geoX, geoY, geoNe, geoNw, geoAll, geoNone, geoRecalc;
+
+    // Constants, since every puddle square reads these each frame. Own class so the lookups wait for the first frame.
+    private static final class Geo {
+        static final VarHandle PUDDLES, X, Y, NE, NW, ALL, NONE, RECALC;
+        static {
+            try {
+                MethodHandles.Lookup square = MethodHandles.privateLookupIn(IsoGridSquare.class, MethodHandles.lookup());
+                MethodHandles.Lookup geo = MethodHandles.privateLookupIn(IsoPuddlesGeometry.class, MethodHandles.lookup());
+                PUDDLES = square.findVarHandle(IsoGridSquare.class, "puddles", IsoPuddlesGeometry.class);
+                X = geo.findVarHandle(IsoPuddlesGeometry.class, "x", float[].class);
+                Y = geo.findVarHandle(IsoPuddlesGeometry.class, "y", float[].class);
+                NE = geo.findVarHandle(IsoPuddlesGeometry.class, "pdne", float[].class);
+                NW = geo.findVarHandle(IsoPuddlesGeometry.class, "pdnw", float[].class);
+                ALL = geo.findVarHandle(IsoPuddlesGeometry.class, "pda", float[].class);
+                NONE = geo.findVarHandle(IsoPuddlesGeometry.class, "pnon", float[].class);
+                RECALC = geo.findVarHandle(IsoPuddlesGeometry.class, "recalc", boolean.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+    }
 
     private PuddleFrameCache() {}
 
@@ -105,23 +135,16 @@ public final class PuddleFrameCache {
         if (s != null) s.bakeStamp++;
     }
 
-    private static void bind() throws ReflectiveOperationException {
+    static void bind() throws ReflectiveOperationException {
         if (dataField != null) return;
         Class<?> rd = Class.forName("zombie.iso.IsoPuddles$RenderData", false, IsoPuddles.class.getClassLoader());
         MethodHandles.Lookup puddles = MethodHandles.privateLookupIn(IsoPuddles.class, MethodHandles.lookup());
         MethodHandles.Lookup data = MethodHandles.privateLookupIn(rd, MethodHandles.lookup());
-        MethodHandles.Lookup geo = MethodHandles.privateLookupIn(IsoPuddlesGeometry.class, MethodHandles.lookup());
         renderDataField = puddles.findVarHandle(IsoPuddles.class, "renderData", rd.arrayType().arrayType());
         numSquaresField = data.findVarHandle(rd, "numSquares", int.class);
         capacityField = data.findVarHandle(rd, "capacity", int.class);
         perLevelField = data.findVarHandle(rd, "squaresPerLevel", int[].class);
-        geoX = geo.findVarHandle(IsoPuddlesGeometry.class, "x", float[].class);
-        geoY = geo.findVarHandle(IsoPuddlesGeometry.class, "y", float[].class);
-        geoNe = geo.findVarHandle(IsoPuddlesGeometry.class, "pdne", float[].class);
-        geoNw = geo.findVarHandle(IsoPuddlesGeometry.class, "pdnw", float[].class);
-        geoAll = geo.findVarHandle(IsoPuddlesGeometry.class, "pda", float[].class);
-        geoNone = geo.findVarHandle(IsoPuddlesGeometry.class, "pnon", float[].class);
-        geoRecalc = geo.findVarHandle(IsoPuddlesGeometry.class, "recalc", boolean.class);
+        java.util.Objects.requireNonNull(Geo.RECALC);
         dataField = data.findVarHandle(rd, "data", float[].class);
     }
 
@@ -158,35 +181,53 @@ public final class PuddleFrameCache {
             int maxZ = zombie.iso.IsoWorld.instance.currentCell.chunkMap[playerIndex].maxHeight;
             if (zombie.core.Core.getInstance().getPerfPuddles() > 0) maxZ = 0;
             int epoch = epoch();
+            int squares = 0;
             for (int z = 0; z <= maxZ; z++) {
-                int first = (int) numSquaresField.get(threadData);
                 for (int i = 0; i < onScreen.size(); i++) {
                     IsoChunk chunk = onScreen.get(i);
                     if (z < chunk.minLevel || z > chunk.maxLevel) continue;
                     FBORenderLevels renderLevels = chunk.getRenderLevels(playerIndex);
                     if (!renderLevels.isOnScreen(z)) continue;
-                    List<IsoGridSquare> squares = renderLevels.getCachedSquares_Puddles(z);
-                    if (squares.isEmpty()) continue;
-                    emitLevel(chunk, renderLevels, z, squares, playerIndex, framePlayer, epoch, threadData);
+                    List<IsoGridSquare> src = renderLevels.getCachedSquares_Puddles(z);
+                    if (src.isEmpty()) continue;
+                    Level lv = refresh(chunk, renderLevels, z, src, playerIndex, framePlayer, epoch);
+                    frame.add(lv);
+                    squares += lv.n;
                 }
-                int added = (int) numSquaresField.get(threadData) - first;
-                if (added > 0) zombie.core.SpriteRenderer.instance.drawPuddles(framePlayer, z, first, added);
             }
+            int[] perLevel = (int[]) perLevelField.get(threadData);
+            int first = (int) numSquaresField.get(threadData);
+            int num = build(frame, threadData, new View(playerIndex, framePlayer),
+                useWorkers && squares >= MIN_PARALLEL && mayUseWorkers());
+            for (int i = 0; i < frame.size(); ) {
+                int z = frame.get(i).z, added = 0;
+                for (; i < frame.size() && frame.get(i).z == z; i++) added += frame.get(i).visibleCount;
+                if (added == 0) continue;
+                zombie.core.SpriteRenderer.instance.drawPuddles(framePlayer, z, first, added);
+                perLevel[z + 32] += added;
+                first += added;
+            }
+            squaresDrawn.addAndGet(num);
             return true;
         } catch (Throwable t) {
             // Puddles might already be queued this frame, so skip the stock pass once rather than drawing them twice
             broken = true;
             PZOLogger.warn("[PuddleFrameCache] Stood down from the next frame, puddles drawn by the stock pass: " + t);
             return true;
+        } finally {
+            // Or it keeps the last chunks of a closed save alive
+            frame.clear();
         }
     }
 
-    private static void emitLevel(IsoChunk chunk, FBORenderLevels renderLevels, int z, List<IsoGridSquare> src, int playerIndex,
-                                  int framePlayer, int epoch, Object threadData) {
+    // Game thread: everything about a level that asks the game for data or may change it
+    private static Level refresh(IsoChunk chunk, FBORenderLevels renderLevels, int z, List<IsoGridSquare> src, int playerIndex,
+                                 int framePlayer, int epoch) {
         Levels s = states.get(renderLevels);
         if (s == null) states.put(renderLevels, s = new Levels());
         Level lv = s.byZ[z + 32];
         if (lv == null) s.byZ[z + 32] = lv = new Level();
+        lv.z = z;
         zombie.iso.fboRenderChunk.FBORenderCutaways.ChunkLevelData levelData = chunk.getCutawayDataForLevel(z);
         byte[] flags = levelData.squareFlags[playerIndex];
         if (lv.bakeStamp != s.bakeStamp || lv.epoch != epoch || lv.srcSize != src.size() || !Arrays.equals(lv.flags, flags)) {
@@ -207,67 +248,146 @@ public final class PuddleFrameCache {
             lv.lightValid = true;
             lightRefreshes.incrementAndGet();
         }
-        PlayerCamera camera = IsoCamera.cameras[framePlayer];
-        int camX = PZMath.fastfloor(IsoCamera.frameState.camCharacterX), camY = PZMath.fastfloor(IsoCamera.frameState.camCharacterY);
-        int jigX = Float.floatToRawIntBits(camera.fixJigglyModelsSquareX), jigY = Float.floatToRawIntBits(camera.fixJigglyModelsSquareY);
-        if (!lv.depthValid || lv.depthCamX != camX || lv.depthCamY != camY || lv.depthJigX != jigX || lv.depthJigY != jigY) {
-            for (int k = 0; k < lv.n; k++) {
-                IsoGridSquare sq = lv.squares[k];
-                for (int c = 0; c < 4; c++) {
-                    float dx = (c == 2 || c == 3) ? 1.0F : 0.0F;
-                    float dy = (c == 1 || c == 2) ? 1.0F : 0.0F;
-                    dx += camera.fixJigglyModelsSquareX;
-                    dy += camera.fixJigglyModelsSquareY;
-                    float d = zombie.iso.IsoDepthHelper.getSquareDepthData(camX, camY, sq.x + dx, sq.y + dy, sq.z).depthStart - 1.0E-4F;
-                    lv.depth[k * 4 + c] = d;
-                    lv.packed[k * 32 + c * 8 + 7] = d;
-                }
-            }
-            lv.depthValid = true;
-            lv.depthCamX = camX;
-            lv.depthCamY = camY;
-            lv.depthJigX = jigX;
-            lv.depthJigY = jigY;
-            depthRefreshes.incrementAndGet();
-        }
+        return lv;
+    }
 
-        float jx = camera.fixJigglyModelsX * camera.zoom;
-        float jy = camera.fixJigglyModelsY * camera.zoom;
-        int num = (int) numSquaresField.get(threadData);
+    static final int MIN_PARALLEL = 2048;
+    private static final int LEVELS_PER_JOB = 8;
+    private static final ArrayList<Level> frame = new ArrayList<>();
+    private static boolean workersFailed;
+    private static final java.util.Set<String> HOOKABLE_SQUARE = java.util.Set.of("IsOnScreen");
+    private static final java.util.Set<String> HOOKABLE_OBJECT = java.util.Set.of("getRenderInfo");
+
+    // A mod's hook on these would run off the game thread
+    private static boolean mayUseWorkers() {
+        return !workersFailed
+            && ZombieBuddyCompat.conflict("zombie/iso/IsoGridSquare", HOOKABLE_SQUARE, "Puddle workers") == null
+            && ZombieBuddyCompat.conflict("zombie/iso/IsoObject", HOOKABLE_OBJECT, "Puddle workers") == null;
+    }
+
+    /** The camera as this frame sees it, read once for all levels. */
+    static final class View {
+        final int player, camX, camY;
+        final float squareJigX, squareJigY, jigX, jigY;
+
+        View(int player, int framePlayer) {
+            PlayerCamera camera = IsoCamera.cameras[framePlayer];
+            this.player = player;
+            camX = PZMath.fastfloor(IsoCamera.frameState.camCharacterX);
+            camY = PZMath.fastfloor(IsoCamera.frameState.camCharacterY);
+            squareJigX = camera.fixJigglyModelsSquareX;
+            squareJigY = camera.fixJigglyModelsSquareY;
+            jigX = camera.fixJigglyModelsX * camera.zoom;
+            jigY = camera.fixJigglyModelsY * camera.zoom;
+        }
+    }
+
+    // Picks each level's squares, then copies them all; returns how many were added to the render data
+    static int build(ArrayList<Level> levels, Object threadData, View view, boolean parallel) {
+        int n = levels.size(), jobs = (n + LEVELS_PER_JOB - 1) / LEVELS_PER_JOB;
+        if (parallel) {
+            parallel = onWorkers(jobs, n, i -> {
+                Level lv = levels.get(i);
+                depths(lv, view);
+                select(lv, view, false);
+            });
+        }
+        int num = (int) numSquaresField.get(threadData), start = num;
+        for (int i = 0; i < n; i++) {
+            Level lv = levels.get(i);
+            if (!parallel) depths(lv, view);
+            if (!parallel || lv.stale) select(lv, view, true);
+            lv.first = num;
+            num += lv.visibleCount;
+        }
         int cap = (int) capacityField.get(threadData);
         float[] data = (float[]) dataField.get(threadData);
-        if (data == null) data = new float[cap * 4 * 8];
-        int drawn = 0;
-        boolean allPacked = lv.packedValid;
-        for (int k = 0; k < lv.n; k++) {
-            IsoGridSquare sq = lv.squares[k];
-            IsoPuddlesGeometry pg = sq.getPuddles();
-            if (!allPacked || pg != lv.pgs[k] || (pg != null && (boolean) geoRecalc.get(pg))) pack(lv, k, pg);
-            if (!lv.shown[k]) continue;
-            // Stock order for the per-frame tests: on screen, then the floor's layer
-            if (!sq.IsOnScreen()) continue;
-            if (lv.floors[k].getRenderInfo(playerIndex).layer == ObjectRenderLayer.TranslucentFloor) continue;
-            if (num + 1 > cap) {
-                cap += 128;
-                data = Arrays.copyOf(data, cap * 4 * 8);
-            }
-            int o = num * 32;
-            System.arraycopy(lv.packed, k * 32, data, o, 32);
-            for (int c = 0; c < 4; c++) {
-                data[o + c * 8 + 4] += jx;
-                data[o + c * 8 + 5] += jy;
-            }
-            num++;
-            drawn++;
+        if (num > cap) cap = num + 128;
+        if (data == null) {
+            data = new float[cap * 32];
+        } else if (data.length < cap * 32) {
+            data = Arrays.copyOf(data, cap * 32);
         }
-        lv.packedValid = true;
-        if (drawn > 0) {
-            ((int[]) perLevelField.get(threadData))[z + 32] += drawn;
-            squaresDrawn.addAndGet(drawn);
+        float[] out = data;
+        if (!parallel || !onWorkers(jobs, n, i -> copy(levels.get(i), out, view))) {
+            for (int i = 0; i < n; i++) copy(levels.get(i), out, view);
+        } else {
+            workerFrames.incrementAndGet();
         }
         dataField.set(threadData, data);
         capacityField.set(threadData, cap);
         numSquaresField.set(threadData, num);
+        return num - start;
+    }
+
+    private static boolean onWorkers(int jobs, int n, FrameWorkers.Task perLevel) {
+        Throwable failure = FrameWorkers.run(ThreadingDiagnostics.Phase.PUDDLES, jobs, job -> {
+            for (int i = job * LEVELS_PER_JOB, end = Math.min(n, i + LEVELS_PER_JOB); i < end; i++) perLevel.run(i);
+        });
+        if (failure == null) return true;
+        workersFailed = true;
+        ThreadingDiagnostics.Phase.PUDDLES.fallback();
+        PZOLogger.warn("[PuddleFrameCache] A worker failed, puddles stay on the game thread for this session: " + failure);
+        return false;
+    }
+
+    private static void depths(Level lv, View view) {
+        int jigX = Float.floatToRawIntBits(view.squareJigX), jigY = Float.floatToRawIntBits(view.squareJigY);
+        if (lv.depthValid && lv.depthCamX == view.camX && lv.depthCamY == view.camY && lv.depthJigX == jigX && lv.depthJigY == jigY) return;
+        for (int k = 0; k < lv.n; k++) {
+            IsoGridSquare sq = lv.squares[k];
+            for (int c = 0; c < 4; c++) {
+                float dx = (c == 2 || c == 3) ? 1.0F : 0.0F;
+                float dy = (c == 1 || c == 2) ? 1.0F : 0.0F;
+                dx += view.squareJigX;
+                dy += view.squareJigY;
+                float d = zombie.iso.IsoDepthHelper.getSquareDepthData(view.camX, view.camY, sq.x + dx, sq.y + dy, sq.z).depthStart - 1.0E-4F;
+                lv.depth[k * 4 + c] = d;
+                lv.packed[k * 32 + c * 8 + 7] = d;
+            }
+        }
+        lv.depthValid = true;
+        lv.depthCamX = view.camX;
+        lv.depthCamY = view.camY;
+        lv.depthJigX = jigX;
+        lv.depthJigY = jigY;
+        depthRefreshes.incrementAndGet();
+    }
+
+    // A worker can't pack a changed square, so it marks the level and the game thread goes over it again
+    private static void select(Level lv, View view, boolean gameThread) {
+        int drawn = 0;
+        lv.stale = false;
+        boolean allPacked = lv.packedValid;
+        for (int k = 0; k < lv.n; k++) {
+            IsoGridSquare sq = lv.squares[k];
+            IsoPuddlesGeometry pg = gameThread ? sq.getPuddles() : (IsoPuddlesGeometry) Geo.PUDDLES.get(sq);
+            if (!allPacked || pg != lv.pgs[k] || (pg != null && (boolean) Geo.RECALC.get(pg))) {
+                if (!gameThread) {
+                    lv.stale = true;
+                    return;
+                }
+                pack(lv, k, pg);
+            }
+            if (!lv.shown[k]) continue;
+            // Stock order for the per-frame tests: on screen, then the floor's layer
+            if (!sq.IsOnScreen()) continue;
+            if (lv.floors[k].getRenderInfo(view.player).layer == ObjectRenderLayer.TranslucentFloor) continue;
+            lv.visible[drawn++] = k;
+        }
+        lv.packedValid = true;
+        lv.visibleCount = drawn;
+    }
+
+    private static void copy(Level lv, float[] data, View view) {
+        for (int i = 0; i < lv.visibleCount; i++) {
+            int o = (lv.first + i) * 32;
+            System.arraycopy(lv.packed, lv.visible[i] * 32, data, o, 32);
+            for (int c = 0; c < 4; c++) {
+                data[o + c * 8 + 4] += view.jigX;
+                data[o + c * 8 + 5] += view.jigY;
+            }
+        }
     }
 
     // One square's block as the stock walk would pack it without the jiggle; shouldRender runs first since it can
@@ -277,8 +397,8 @@ public final class PuddleFrameCache {
         boolean ok = lv.floors[k] != null && pg != null && pg.shouldRender();
         lv.shown[k] = ok;
         if (!ok) return;
-        float[] x = (float[]) geoX.get(pg), y = (float[]) geoY.get(pg);
-        float[] ne = (float[]) geoNe.get(pg), nw = (float[]) geoNw.get(pg), all = (float[]) geoAll.get(pg), none = (float[]) geoNone.get(pg);
+        float[] x = (float[]) Geo.X.get(pg), y = (float[]) Geo.Y.get(pg);
+        float[] ne = (float[]) Geo.NE.get(pg), nw = (float[]) Geo.NW.get(pg), all = (float[]) Geo.ALL.get(pg), none = (float[]) Geo.NONE.get(pg);
         float[] out = lv.packed;
         int o = k * 32;
         for (int c = 0; c < 4; c++) {
@@ -313,6 +433,7 @@ public final class PuddleFrameCache {
             lv.pgs = new IsoPuddlesGeometry[lv.squares.length];
             lv.shown = new boolean[lv.squares.length];
             lv.packed = new float[lv.squares.length * 32];
+            lv.visible = new int[lv.squares.length];
         } else {
             Arrays.fill(lv.pgs, null);
         }

@@ -7,8 +7,12 @@ Uses the same in-engine BenchmarkHarness route as fsr_compare.py, run twice on b
          so no bytecode patch or governor is active
   pzo    the launcher JSON exactly as installed
   pzo_nocap  as pzo, with the unseen-zombie simulation cap disabled (simcap=0)
+  pzo_nopuddleworkers  as pzo, with puddles built on the game thread only (puddleworkers=0)
+  pzo_noanimmemo  as pzo, with animation nodes picked the stock way (animmemo=0)
   pzo_nobones  as pzo, with the zombie bone batch off (bones=0): bones computed inline on the game thread
   pzo_nopalette  as pzo, with the bulk matrix palette copy off (palette=0)
+  pzo_nonew  as pzo, with the 2026-12-05/06 render fixes off: palette copy, bone map cache, lamp light check, translucent sort
+  pzo_notsort  as pzo, with the translucent square sort/dedupe off (tsort=0)
   pzo_noskins  as pzo, with the worker skin transform precompute off (skins=0)
   pzo_nofoliage  as pzo, with distant foliage baking off (foliage=0)
   pzo_noscriptcache  as pzo, with the script item lookup memo off (scriptcache=0)
@@ -174,10 +178,21 @@ def main():
                 extra = {"stock": 1} if run == "stock" else {}
                 if run == "pzo_nocap":
                     extra["simcap"] = 0
+                if run == "pzo_nopuddleworkers":
+                    extra["puddleworkers"] = 0
+                if run == "pzo_noanimmemo":
+                    extra["animmemo"] = 0
                 if run == "pzo_nobones":
                     extra["bones"] = 0
                 if run == "pzo_nopalette":
                     extra["palette"] = 0
+                if run == "pzo_nonew":
+                    extra["palette"] = 0
+                    extra["bonemap"] = 0
+                    extra["lamplight"] = 0
+                    extra["tsort"] = 0
+                if run == "pzo_notsort":
+                    extra["tsort"] = 0
                 if run == "pzo_noskins":
                     extra["skins"] = 0
                 if run == "pzo_nofoliage":

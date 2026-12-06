@@ -189,6 +189,7 @@ public final class BoneBatch {
             }
         }
         if (failure != null) {
+            ThreadingDiagnostics.Phase.BONE_UPDATES.fallback();
             active = false;
             PZOLogger.warn("[BoneBatch] bone work failed, finishing on the game thread and switching off: " + failure);
             for (int i = 0; i < n; i++) {
@@ -335,7 +336,13 @@ public final class BoneBatch {
         if (d == null) return;
         // A cancelled or re-queued player no longer owns this entry
         if (live[i]) {
-            deferBones(d, dt[i]);
+            try {
+                deferBones(d, dt[i]);
+            } catch (Throwable failure) {
+                ThreadingDiagnostics.Phase.BONE_UPDATES.failed();
+                throw failure;
+            }
+            ThreadingDiagnostics.Phase.BONE_UPDATES.completed(Thread.currentThread() instanceof FrameWorkers.Worker);
             live[i] = false;
         }
         q[i] = null;

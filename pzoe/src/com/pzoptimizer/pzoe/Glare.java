@@ -1,6 +1,7 @@
 package com.pzoptimizer.pzoe;
 
 import java.util.ArrayList;
+import org.joml.Vector3f;
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
 import zombie.core.textures.Texture;
@@ -15,6 +16,7 @@ import zombie.iso.objects.IsoFireManager;
 import zombie.iso.objects.IsoLightSwitch;
 import zombie.iso.sprite.IsoSprite;
 import zombie.iso.sprite.IsoSpriteManager;
+import zombie.vehicles.VehicleIDMap;
 
 /**
  * Lens glare on bright lights at night for PZO Enhancements' Lens Glare (screen.frag declares PZOGlare):
@@ -44,6 +46,7 @@ final class Glare {
     private static int fixedCount, allCount;
     private static long lastGather;
     private static final ArrayList<IsoGameCharacter.TorchInfo> torches = new ArrayList<>();
+    private static final Vector3f bulb = new Vector3f();
     private Glare() {}
 
     /** Main thread, once a frame from ScreenPass.main while the shader asks. */
@@ -75,11 +78,43 @@ final class Glare {
                 float facing = al < 1e-4f ? 0f : Math.max(0f, (ax + ay) / al * 0.7071f);
                 float k = Math.min(1.5f, t.strength) * (0.25f + 0.75f * facing * facing);
                 if (t.r > t.g * 1.6f) k *= 0.4f;
-                allCount = offer(all, allCount, MAX, px, py, t.x, t.y, t.z + 0.3f, t.r, t.g, t.b, k, 0f, 0f);
+                if (t.id >= 4096) {
+                    if (!vehicleBulb(t.id)) continue;
+                } else {
+                    bulb.set(t.x, t.y, t.z + 0.3f);
+                }
+                allCount = offer(all, allCount, MAX, px, py, bulb.x, bulb.y, bulb.z, t.r, t.g, t.b, k, 0f, 0f);
             }
         } catch (Throwable e) {
             allCount = 0;
         }
+    }
+
+    private static boolean vehicleBulb(int torchId) {
+        // LightingJNI uses 4096 + vehicle ID * 10 + light index on both supported builds.
+        int id = torchId - 4096;
+        var vehicle = VehicleIDMap.instance.get((short) (id / 10));
+        int index = id % 10;
+        if (vehicle == null || index >= vehicle.getLightCount()) return false;
+        var part = vehicle.getLightByIndex(index);
+        var script = vehicle.getScript();
+        var light = part == null ? null : part.getLight();
+        if (script == null || light == null || !light.getActive()) return false;
+
+        String name = part.getId();
+        if (vehicle.getAttachmentLocalPos(name, bulb) == null) {
+            if (!name.startsWith("Headlight")) return false;
+            // Stock cars define spotlight origins for lighting the road. Estimate the bulbs from the body dimensions.
+            var extents = script.getExtents();
+            var center = script.getCenterOfMassOffset();
+            bulb.set(center.x + Math.signum(light.offset.x) * extents.x * 0.36f,
+                center.y, center.z + Math.copySign(extents.z * 0.48f, light.offset.y));
+        }
+        vehicle.getWorldPos(bulb, bulb);
+        // Match the vehicle renderer's chassis height and convert the rotated offset to levels.
+        float base = vehicle.getDebugZ();
+        bulb.z = base + (bulb.z - base - 0.7f) / 2.44949f;
+        return true;
     }
 
     private static void gatherFixed(float px, float py) {

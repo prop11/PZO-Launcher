@@ -27,7 +27,12 @@ USES = {
                                "the beat check, local nextThinkAt",
     "alifedrivingseats.lua": "S.guardCollision idle return",
     "alifeoutpostspeed.lua": "Speed.onSquare waitCount return",
-    "alifesquareload.lua": "SquareLoad.onSquare queue path",
+    "alifesquareload.lua": "SquareLoad.onSquare queue path, runGated, bodies, drain",
+    "alifeanimationclient.lua": "applyPresentation, humanSkinTexture and the presentation signature",
+    "alifeexperiments.lua": "Experiments.animBlocked and Experiments.enabled (only these two are hashed)",
+    "alifeanimtest.lua": "T.allows, T.installGate, T.scope, data.global",
+    "alifeinvestigation.lua": "onWorldSound echo loop, the clean-up loop of Investigation.note",
+    "alifenpcfootsteps.lua": "Foot.byUid, human step ownership and the human footstep cue",
 }
 
 
@@ -48,7 +53,13 @@ def find(root, pinned):
 
 
 def text(path):
-    return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    source = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    if path.name.lower() == "alifeexperiments.lua":
+        # Same part as SourcePins.part
+        start = source.find("function Experiments.animBlocked(name)")
+        end = source.find("function Experiments.list()", max(start, 0))
+        return "" if start < 0 or end < 0 else source[start:end]
+    return source
 
 
 def main():

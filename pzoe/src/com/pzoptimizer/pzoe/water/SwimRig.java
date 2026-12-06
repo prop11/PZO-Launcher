@@ -39,7 +39,12 @@ final class SwimRig {
     private final Vector3f[] propPos = {new Vector3f(), new Vector3f()};
     private final Matrix3f m3 = new Matrix3f();
 
-    SwimRig(List<Matrix4f> bind, int[] parent, Map<String, Integer> names) {
+    /**
+     * The game's own bindPose list isn't parent-relative (a forearm comes out ten times too long), so the rest pose
+     * comes from the skin offsets. Bones the body mesh has no vertices on (the toes) have no offset and keep their place
+     * on the parent from the animated pose.
+     */
+    SwimRig(List<Matrix4f> offsets, Matrix4f[] animated, int[] parent, Map<String, Integer> names) {
         count = parent.length;
         this.parent = parent;
         bindRot = new Quaternionf[count];
@@ -51,8 +56,9 @@ final class SwimRig {
             bindPos[i] = new Vector3f();
             rot[i] = new Quaternionf();
             pos[i] = new Vector3f();
-            read(bind.get(i), bindRot[i], bindPos[i], m3);
         }
+        boolean[] done = new boolean[count];
+        for (int i = 0; i < count; i++) rest(i, offsets, animated, done);
         pelvis = bone(names, "Pelvis");
         spine1 = bone(names, "Spine1");
         neck = bone(names, "Neck");
@@ -71,10 +77,8 @@ final class SwimRig {
                     }
                 }
             }
-            // Bind model frame of the pelvis, from the root down.
-            pelvisRot.identity();
-            pelvisPos.zero();
-            chain(pelvis);
+            pelvisRot.set(rot[pelvis]);
+            pelvisPos.set(pos[pelvis]);
         }
         limbOf = new int[count];
         childOf = new int[count];
@@ -96,12 +100,41 @@ final class SwimRig {
         }
     }
 
-    private void chain(int bone) {
-        if (bone < 0) return;
-        chain(parent[bone]);
-        // model = parentModel * local, in column-vector terms
-        pelvisPos.add(pelvisRot.transform(vc.set(bindPos[bone])));
-        pelvisRot.mul(bindRot[bone]);
+    // Rest pose in model space (rot/pos, until the first solve) and relative to the parent (bindRot/bindPos).
+    private void rest(int bone, List<Matrix4f> offsets, Matrix4f[] animated, boolean[] done) {
+        if (done[bone]) return;
+        done[bone] = true;
+        int p = parent[bone];
+        if (p >= 0) rest(p, offsets, animated, done);
+        Matrix4f offset = offsets.get(bone);
+        boolean skinned = hasOffset(offset);
+        if (skinned) {
+            Matrix4f model = new Matrix4f(offset);
+            model.invert();
+            read(model, rot[bone], pos[bone], m3);
+        } else {
+            read(animated[bone], rot[bone], pos[bone], m3);
+        }
+        bindRot[bone].set(rot[bone]);
+        bindPos[bone].set(pos[bone]);
+        if (p < 0) return;
+        if (skinned) {
+            qa.set(rot[p]).conjugate();
+            qa.transform(bindPos[bone].sub(pos[p]));
+        } else {
+            read(animated[p], qa, va, m3);
+            qa.conjugate();
+            qa.transform(bindPos[bone].sub(va));
+        }
+        qa.mul(bindRot[bone], bindRot[bone]);
+        if (!skinned) {
+            rot[p].transform(pos[bone].set(bindPos[bone])).add(pos[p]);
+            rot[bone].set(rot[p]).mul(bindRot[bone]);
+        }
+    }
+
+    private static boolean hasOffset(Matrix4f m) {
+        return m != null && (m.m03 != 0f || m.m13 != 0f || m.m23 != 0f || m.m00 != 1f || m.m11 != 1f || m.m22 != 1f);
     }
 
     private static int bone(Map<String, Integer> names, String name) {

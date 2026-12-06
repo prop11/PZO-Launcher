@@ -81,6 +81,12 @@ public class UpdateChecker {
         res.isBeta = betaOptIn;
         res.channel = betaOptIn ? "Beta / Unstable" : "Stable";
 
+        // A mod manager that keeps its own copy of this jar sets this and does the updating itself
+        if (Boolean.getBoolean("pzo.managed")) {
+            writeStatus(false, CURRENT_VERSION, res.channel);
+            return res;
+        }
+
         try {
             String apiUrl = betaOptIn ? GITHUB_ALL_RELEASES_API_URL : GITHUB_LATEST_API_URL;
             URL url = new URL(apiUrl);

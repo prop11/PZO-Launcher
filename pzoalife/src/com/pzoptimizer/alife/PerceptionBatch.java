@@ -2,8 +2,7 @@ package com.pzoptimizer.alife;
 
 import gnu.trove.map.hash.TLongIntHashMap;
 import java.util.Arrays;
-import java.util.HashMap;
-import se.krka.kahlua.j2se.KahluaTableImpl;
+import se.krka.kahlua.vm.KahluaArray;
 import se.krka.kahlua.vm.KahluaTable;
 import se.krka.kahlua.vm.LuaCallFrame;
 
@@ -23,9 +22,9 @@ final class PerceptionBatch {
             Packed data = read(snapshot);
             if (data == null) return 0;
             int count = data.select(frame.get(1), ox, oy, oz, range, cap.intValue());
-            KahluaTableImpl result = new KahluaTableImpl(new HashMap<>(count * 3 + 1));
+            KahluaArray result = new KahluaArray();
             for (int i = 0; i < count; i++) {
-                result.rawset(2 * i + 1, Double.valueOf(data.selected[i] + 1));
+                result.rawset(2 * i + 1, data.bodies[data.selected[i]]);
                 result.rawset(2 * i + 2, Double.valueOf(data.distances[i]));
             }
             return frame.push(result);
@@ -60,6 +59,7 @@ final class PerceptionBatch {
         Object revision;
         KahluaTable rows;
         int size;
+        boolean indexed;
         final Object[] bodies;
         final double[] x, y, z;
         final int[] next, order;
@@ -83,7 +83,7 @@ final class PerceptionBatch {
             this.revision = revision;
             this.rows = rows;
             this.size = size;
-            heads.clear();
+            indexed = false;
         }
 
         void put(int slot, Object body, double x, double y, double z) {
@@ -91,7 +91,6 @@ final class PerceptionBatch {
             this.x[slot] = x;
             this.y[slot] = y;
             this.z[slot] = z;
-            next[slot] = heads.put(key(cell(x), cell(y)), slot);
         }
 
         int select(Object shell, double ox, double oy, double oz, double range, int cap) {
@@ -130,6 +129,11 @@ final class PerceptionBatch {
             int x1 = cell(ox - reach), x2 = cell(ox + reach);
             int y1 = cell(oy - reach), y2 = cell(oy + reach);
             if ((long) (x2 - x1 + 1) * (y2 - y1 + 1) > size) return -1;
+            if (!indexed) {
+                heads.clear();
+                for (int i = 0; i < size; i++) next[i] = heads.put(key(cell(x[i]), cell(y[i])), i);
+                indexed = true;
+            }
             int count = 0;
             for (int cx = x1; cx <= x2; cx++) {
                 for (int cy = y1; cy <= y2; cy++) {

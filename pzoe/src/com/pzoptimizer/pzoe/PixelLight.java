@@ -1017,6 +1017,9 @@ public final class PixelLight {
     // Main thread scratch for weld: the level's squares with a 1-square border (10x10), and the unwelded corners
     private static final IsoChunk[] weldChunks = new IsoChunk[9];
     private static final IsoGridSquare[] weldSq = new IsoGridSquare[100];
+    // wallEdge per weldSq square, read once: bit 1 north edge, bit 2 west edge. The corner loop used to ask the same
+    // square's properties dozens of times (0.8% of the main thread, JFR 2026-12-05).
+    private static final byte[] weldWall = new byte[100];
     private static final int[] weldOrig = new int[64 * 8];
 
     /**
@@ -1032,7 +1035,9 @@ public final class PixelLight {
             for (int xx = 0; xx < 10; xx++) {
                 IsoChunk chunk = weldChunks[row + (xx == 0 ? 0 : xx == 9 ? 2 : 1)];
                 IsoGridSquare sq = chunk == null ? null : chunk.getGridSquare((xx - 1) & 7, (yy - 1) & 7, z);
-                weldSq[yy * 10 + xx] = sq != null && sq.lighting[p] != null ? sq : null;
+                sq = sq != null && sq.lighting[p] != null ? sq : null;
+                weldSq[yy * 10 + xx] = sq;
+                weldWall[yy * 10 + xx] = sq == null ? 0 : (byte) ((wallEdge(sq, true) ? 1 : 0) | (wallEdge(sq, false) ? 2 : 0));
             }
         }
         System.arraycopy(vals, 0, weldOrig, 0, 64 * 8);
@@ -1050,7 +1055,7 @@ public final class PixelLight {
                         for (int qx = dx - 1; qx <= dx; qx++) {
                             if (qx == 0 && qy == 0) continue;
                             IsoGridSquare nb = weldSq[(sy + 1 + qy) * 10 + sx + 1 + qx];
-                            if (nb == null || !connected(self, sx, sy, qx, qy)) continue;
+                            if (nb == null || !connected(sx, sy, qx, qy)) continue;
                             int vx = dx - qx, vy = dy - qy;
                             int kc = vy == 0 ? vx : 3 - vx;
                             int nx = sx + qx, ny = sy + qy;
@@ -1068,18 +1073,18 @@ public final class PixelLight {
     }
 
     // Square at offset (qx, qy) from (sx, sy), both in weldSq, reachable without crossing a wall edge
-    private static boolean connected(IsoGridSquare self, int sx, int sy, int qx, int qy) {
-        IsoGridSquare nb = weldSq[(sy + 1 + qy) * 10 + sx + 1 + qx];
+    private static boolean connected(int sx, int sy, int qx, int qy) {
+        int self = (sy + 1) * 10 + sx + 1, nb = self + qy * 10 + qx;
         if (qx == 0 || qy == 0) return !edgeBlocked(self, nb, qx, qy);
-        IsoGridSquare h = weldSq[(sy + 1) * 10 + sx + 1 + qx], v = weldSq[(sy + 1 + qy) * 10 + sx + 1];
-        return (h != null && !edgeBlocked(self, h, qx, 0) && !edgeBlocked(h, nb, 0, qy))
-            || (v != null && !edgeBlocked(self, v, 0, qy) && !edgeBlocked(v, nb, qx, 0));
+        int h = self + qx, v = self + qy * 10;
+        return (weldSq[h] != null && !edgeBlocked(self, h, qx, 0) && !edgeBlocked(h, nb, 0, qy))
+            || (weldSq[v] != null && !edgeBlocked(self, v, 0, qy) && !edgeBlocked(v, nb, qx, 0));
     }
 
-    // The square with the larger x owns the west edge between them, larger y the north edge
-    private static boolean edgeBlocked(IsoGridSquare a, IsoGridSquare b, int dx, int dy) {
-        if (dx != 0) return wallEdge(dx > 0 ? b : a, false);
-        return wallEdge(dy > 0 ? b : a, true);
+    // weldSq indexes. The square with the larger x owns the west edge between them, larger y the north edge
+    private static boolean edgeBlocked(int a, int b, int dx, int dy) {
+        if (dx != 0) return (weldWall[dx > 0 ? b : a] & 2) != 0;
+        return (weldWall[dy > 0 ? b : a] & 1) != 0;
     }
 
     private static boolean wallEdge(IsoGridSquare sq, boolean north) {

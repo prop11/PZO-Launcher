@@ -21,10 +21,14 @@ public final class ALifeGate {
         boolean isZombie(Object o);
         boolean isSquare(Object o);
         boolean hasTarget(Object zombie);
+        Object chunk(Object square);
+        boolean hasBuilding(Object square);
+        boolean hasBodies(Object square, boolean deadOnly);
     }
 
     static Host host;
     static volatile boolean broken;
+    private static volatile boolean bound;
 
     private static final Double ZERO = 0.0;
     private static final int FALL = 0, SKIP = 1, SKIP_COUNT = 2, SKIP_FAST = 3, SKIP_FAR = 4, SKIP_BEAT = 5;
@@ -33,7 +37,7 @@ public final class ALifeGate {
     private static KahluaTable env;
     private static boolean ready, zombiesOn, squaresOn;
     private static KahluaTable pa, profiler, zombieSlot, squareSlot, fence, horde, seats, speed, squareLoad;
-    private static Object zombieRun, squareRun, fenceEntry, seatGuard, speedSquare, squareEntry;
+    private static Object zombieRun, squareRun, fenceEntry, hordeEntry, seatGuard, speedSquare, squareEntry;
     // Horde's beat table is file-local: upvalue 0 of Horde.betweenBeats, its first reference in the pinned source
     private static UpValue think;
 
@@ -45,6 +49,14 @@ public final class ALifeGate {
     private static double fenceSkip;
 
     private ALifeGate() {}
+
+    static void bind() {
+        bound = true;
+    }
+
+    public static boolean handlesEvent(String name) {
+        return bound && !broken && ("OnZombieUpdate".equals(name) || "LoadGridsquare".equals(name));
+    }
 
     /** Event.trigger after PZO's patch: replaces its call to LuaEventPatches.call. */
     public static void callPzo(LuaCaller caller, KahluaThread thread, Object closure, Object[] params) {
@@ -76,7 +88,7 @@ public final class ALifeGate {
         }
     }
 
-    private static Host host() {
+    static Host host() {
         Host h = host;
         if (h == null) host = h = new GameHost();
         return h;
@@ -114,7 +126,7 @@ public final class ALifeGate {
     }
 
     private static boolean load(KahluaTable e) {
-        zombieRun = squareRun = fenceEntry = seatGuard = speedSquare = squareEntry = null;
+        zombieRun = squareRun = fenceEntry = hordeEntry = seatGuard = speedSquare = squareEntry = null;
         think = null;
         if (e == null) return false;
         KahluaTable bridge = table(e, "PZOAmodOptimBridge");
@@ -134,6 +146,7 @@ public final class ALifeGate {
         think = horde != null && horde.rawget("betweenBeats") instanceof LuaClosure c && c.upvalues.length > 0
             ? c.upvalues[0] : null;
         if (think == null) horde = null;
+        hordeEntry = horde != null ? horde.rawget("pzoAmodZombieCallback") : null;
         seats = SourcePins.ok(SourcePins.SEATS) ? table(pa, "DrivingSeats") : null;
         seatGuard = seats != null ? seats.rawget("guardCollision") : null;
         speed = SourcePins.ok(SourcePins.SPEED) ? table(pa, "OutpostSpeed") : null;
@@ -164,9 +177,10 @@ public final class ALifeGate {
             if (fn == null || fn != entry.rawget("raw")) return closure;
             Object name = entry.rawget("name");
             if ("ALifeAIFence".equals(name) && fence != null && fn == fenceEntry && fenceDecision < 0) {
+                if (hordeFn != null) return closure; // A preceding Lua handler can change the fence state.
                 fenceDecision = fenceDecide(zombie);
                 if (fenceDecision == FALL) return closure;
-            } else if ("ALifeHordeRelations".equals(name) && horde != null && entry.rawget("safe") == Boolean.TRUE
+            } else if ("ALifeHordeRelations".equals(name) && fn == hordeEntry && entry.rawget("safe") == Boolean.TRUE
                     && hordeDecision < 0) {
                 hordeDecision = hordeDecide(zombie);
                 // Its guard catches every error, so calling it on its own is what the slot loop would do
@@ -321,11 +335,14 @@ public final class ALifeGate {
         return v != null && v != Boolean.FALSE;
     }
 
-    /** For tests: forget everything read from the last Lua state. */
-    static void forget() {
+    static void reset() {
+        bound = false;
         frame = Integer.MIN_VALUE;
         env = null;
         ready = false;
+        pa = profiler = zombieSlot = squareSlot = fence = horde = seats = speed = squareLoad = null;
+        zombieRun = squareRun = fenceEntry = hordeEntry = seatGuard = speedSquare = squareEntry = null;
+        think = null;
         pendingFar = pendingFast = 0;
         metricsOwner = null;
         broken = false;

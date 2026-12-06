@@ -254,65 +254,7 @@ def describe(error):
     return text or type(error).__name__
 
 
-# Some PCs can browse GitHub but Python's own TLS/proxy handling fails there: antivirus HTTPS scanning, PAC or
-# auto-detect proxies, odd firewalls. .NET's WebClient goes through the Windows network stack instead (system proxy
-# with default credentials, Windows certificate store), so I retry through it. Certificate checks stay on.
-WINDOWS_FETCH = (
-    "$ErrorActionPreference='Stop';"
-    "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;"
-    "$c=New-Object Net.WebClient;"
-    "$c.Proxy=[Net.WebRequest]::GetSystemWebProxy();"
-    "$c.Proxy.Credentials=[Net.CredentialCache]::DefaultNetworkCredentials;"
-    "$c.Headers.Add('User-Agent','PZO-Installer');"
-    "if($env:PZO_FETCH_ACCEPT){$c.Headers.Add('Accept',$env:PZO_FETCH_ACCEPT)};"
-    "$c.DownloadFile($env:PZO_FETCH_URL,$env:PZO_FETCH_OUT)"
-)
-windows_fetch_preferred = False
-
-
-def fetch_windows(url, limit, accept):
-    with tempfile.TemporaryDirectory(prefix="pzo-fetch-") as folder:
-        out = Path(folder) / "response"
-        env = dict(os.environ, PZO_FETCH_URL=url, PZO_FETCH_OUT=str(out), PZO_FETCH_ACCEPT=accept or "")
-        try:
-            result = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                 "-Command", WINDOWS_FETCH],
-                capture_output=True, text=True, errors="replace", timeout=FETCH_DEADLINE, env=env,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except subprocess.TimeoutExpired as error:
-            raise TimeoutError(f"no answer within {FETCH_DEADLINE} seconds") from error
-        if result.returncode != 0 or not out.is_file():
-            lines = [line.strip() for line in (result.stderr or result.stdout).splitlines() if line.strip()]
-            raise OSError(lines[0] if lines else f"PowerShell exited with code {result.returncode}")
-        if out.stat().st_size > limit:
-            raise ValueError("The GitHub response was empty or exceeded the expected size.")
-        return out.read_bytes()
-
-
 def fetch(url, limit=100 * 1024 * 1024, *, accept=None):
-    global windows_fetch_preferred
-    if sys.platform == "win32" and windows_fetch_preferred:
-        data = fetch_windows(url, limit, accept)
-    else:
-        try:
-            data = fetch_python(url, limit, accept)
-        except HTTPError:
-            raise
-        except OSError as error:
-            if sys.platform != "win32":
-                raise
-            try:
-                data = fetch_windows(url, limit, accept)
-            except (OSError, ValueError) as fallback:
-                raise OSError(f"{describe(error)}; Windows network fallback: {describe(fallback)}") from error
-            windows_fetch_preferred = True
-    if not data or len(data) > limit:
-        raise ValueError("The GitHub response was empty or exceeded the expected size.")
-    return data
-
-
-def fetch_python(url, limit, accept):
     headers = {"User-Agent": "PZO-Installer"}
     if accept:
         headers["Accept"] = accept
@@ -332,7 +274,10 @@ def fetch_python(url, limit, accept):
         raise TimeoutError(f"GitHub did not answer within {FETCH_DEADLINE} seconds.")
     if "error" in outcome:
         raise outcome["error"]
-    return outcome.get("data")
+    data = outcome.get("data")
+    if not data or len(data) > limit:
+        raise ValueError("The GitHub response was empty or exceeded the expected size.")
+    return data
 
 
 def release_json(suffix):

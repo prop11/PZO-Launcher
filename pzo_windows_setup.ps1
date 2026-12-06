@@ -6,6 +6,7 @@ param(
     [ValidateSet('standard','both','alternative')][string]$Mode,
     [ValidateSet('g1','shenandoah','zgc','parallel','serial')][string]$Collector,
     [string]$MaxHeap,
+    [string]$Release,
     [switch]$List,
     [switch]$Latest,
     [switch]$DryRun,
@@ -28,7 +29,13 @@ function Invoke-SetupCli {
     if (!$Action) { throw 'Choose an action with -Action install, update, repair or uninstall.' }
     $target = $games[0]
     $launchMode = if ($Mode) { $Mode } else { (Get-GameState $target).Mode }
-    $plan = New-SetupPlan $target $Action $launchMode $null $Collector $MaxHeap $Latest.IsPresent $script:SetupRoot
+    if ($Release -and $Latest) { throw 'Choose either -Release or -Latest.' }
+    $selectedRelease = if ($Release) {
+        $match = Get-RecentEngineReleases | Where-Object { $_.Tag -ceq $Release } | Select-Object -First 1
+        if (!$match) { throw "PZO $Release is not among the five recent engine releases." }
+        $match
+    }
+    $plan = New-SetupPlan $target $Action $launchMode $null $Collector $MaxHeap $Latest.IsPresent $script:SetupRoot $selectedRelease
     "$($plan.Action) PZO  |  $($plan.Version)  |  Windows"
     $target.Root
     "Launch: $($script:Modes[$plan.Mode])  |  Collector: $($plan.GC)  |  Heap: $($plan.Heap)"
@@ -58,14 +65,17 @@ function Set-Screen([int]$Stage, [string]$Title, [string]$Description, [string]$
     $script:Pane = $Pane
     $script:Ui.TitleText.Text = $Title
     $script:Ui.Description.Text = $Description
+    $script:Ui.FinishMascot.Visibility = 'Collapsed'
     foreach ($name in 'DetectPane','ConfigurePane','ReviewPane','ProgressPane','MessagePane') {
         $script:Ui[$name].Visibility = if ($name -eq $Pane) { 'Visible' } else { 'Collapsed' }
     }
     for ($i = 0; $i -lt $script:Steps.Count; $i++) {
         $item = $script:Steps[$i]
         $item.Circle.Fill = if ($i -eq $Stage) { $script:Brushes.Accent } else { $script:Brushes.Sidebar }
-        $item.Circle.Stroke = if ($i -eq $Stage) { $script:Brushes.Accent } else { $script:Brushes.Edge }
+        $item.Circle.Stroke = if ($i -le $Stage) { $script:Brushes.Accent } else { $script:Brushes.Edge }
         $item.Number.Foreground = if ($i -eq $Stage) { $script:Brushes.Ink } else { $script:Brushes.Muted }
+        $item.Number.Visibility = if ($i -lt $Stage) { 'Collapsed' } else { 'Visible' }
+        $item.Check.Visibility = if ($i -lt $Stage) { 'Visible' } else { 'Collapsed' }
         $item.Title.Foreground = if ($i -le $Stage) { $script:Brushes.Text } else { $script:Brushes.Muted }
     }
 }
@@ -81,12 +91,13 @@ function Get-ActionTitle([string]$Value) {
 }
 
 function Show-Detect {
-    Set-Screen 0 'Choose your game' 'Select an installation and what you want PZO Setup to do.' 'DetectPane'
+    Set-Screen 0 'Choose your game' 'Confirm your game folder, then review the suggested setup.' 'DetectPane'
     $script:Ui.DetectError.Text = $script:Notice
+    $script:Ui.VersionText.Text = 'BUILD 42'
     $script:Ui.GamePicker.Visibility = if ($script:Target) { 'Visible' } else { 'Collapsed' }
     $script:Ui.DetectOptions.Visibility = if ($script:Target) { 'Visible' } else { 'Collapsed' }
     if (!$script:Target) {
-        $script:Ui.Detected.Text = 'Choose the game folder to continue.'
+        $script:Ui.Detected.Text = 'Project Zomboid was not found. Choose Browse to find the game folder.'
         Set-Footer 'Close' $null
         return
     }
@@ -94,12 +105,13 @@ function Show-Detect {
     $script:Ui.Detected.Text = if ($state.Version) { "PZO $($state.Version) installed" }
         elseif ($state.Installed) { 'Existing PZO configuration detected' } else { 'PZO is ready to install' }
     $actions = if ($state.Installed) { @('update','repair','uninstall') } else { @('install') }
+    if ([IO.File]::Exists($script:Target.Engine)) { $actions += 'migrate' }
     if ($script:SelectedAction -notin $actions) { $script:SelectedAction = $actions[0] }
     $script:Ui.Actions.Children.Clear()
     foreach ($value in $actions) {
         $button = [Windows.Controls.Button]::new()
         $button.Tag = $value
-        $button.Content = Get-ActionTitle $value
+        $button.Content = if ($value -eq 'migrate') { 'Config Migrator' } else { Get-ActionTitle $value }
         $button.Margin = [Windows.Thickness]::new(0,0,7,0)
         if ($value -eq $script:SelectedAction) { $button.Style = $script:Window.FindResource('Primary') }
         $button.Add_Click({
@@ -115,12 +127,15 @@ function Show-Detect {
         update = 'Replace the engine and refresh the launcher settings.'
         repair = 'Keep the installed engine and rebuild the launcher settings.'
         uninstall = 'Remove PZO and restore the game launch settings.'
+        migrate = 'Refresh the Steam launcher configuration using your installed PZO engine.'
     }[$script:SelectedAction]
-    $script:Ui.Latest.Visibility = if ($script:SelectedAction -eq 'update') { 'Visible' } else { 'Collapsed' }
-    $script:Ui.ModePane.Visibility = if ($script:SelectedAction -eq 'uninstall') { 'Collapsed' } else { 'Visible' }
-    $script:Ui.LaunchMode.SelectedIndex = [Array]::IndexOf(@($script:Modes.Keys), $script:SelectedMode)
-    $next = if ($script:SelectedAction -eq 'uninstall') { 'Review changes' } else { 'Configure JVM' }
-    Set-Footer 'Exit' $next
+    if ($script:SelectedAction -eq 'migrate') {
+        Set-Footer 'Exit' 'Run Config Migrator'
+    } elseif ($script:SelectedAction -eq 'uninstall') {
+        Set-Footer 'Exit' 'Review changes'
+    } else {
+        Set-Footer 'Exit' 'Review changes' 'Advanced options'
+    }
 }
 
 function Set-GamePicker {
@@ -139,12 +154,19 @@ function Select-Game($Target) {
     $script:DetectedJvm = $null
     $script:ChosenCollector = $null
     $script:ChosenHeap = $null
+    $script:SelectedRelease = $null
     $script:Notice = ''
     Show-Detect
 }
 
 function Show-Configure {
-    Set-Screen 1 'Configure JVM' 'Choose the garbage collector and maximum heap for this installation.' 'ConfigurePane'
+    $canChooseRelease = $script:SelectedAction -in 'install', 'update'
+    $description = if ($canChooseRelease) { 'Change the PZO version, launch method or JVM settings.' }
+        else { 'Change the launch method or JVM settings.' }
+    Set-Screen 1 'Advanced options' $description 'ConfigurePane'
+    $script:Ui.ReleasePane.Visibility = if ($canChooseRelease) { 'Visible' } else { 'Collapsed' }
+    $script:Ui.LaunchMode.SelectedIndex = [Array]::IndexOf(@($script:Modes.Keys), $script:SelectedMode)
+    Update-ReleasePicker
     $jvm = $script:DetectedJvm
     $script:Ui.CollectorPicker.ItemsSource = @($jvm.Supported | ForEach-Object { $script:Collectors[$_].Name })
     if (!$script:ChosenCollector) {
@@ -160,6 +182,17 @@ function Show-Configure {
     Set-Footer 'Back' 'Review changes' 'Use recommended'
 }
 
+function Update-ReleasePicker {
+    $releases = @($script:Releases)
+    $script:Ui.ReleasePicker.ItemsSource = @('Latest (recommended)') + @($releases | ForEach-Object { $_.Label })
+    $script:Ui.ReleasePicker.SelectedIndex = 0
+    if ($script:SelectedRelease) {
+        $index = [Array]::IndexOf($releases, $script:SelectedRelease)
+        if ($index -ge 0) { $script:Ui.ReleasePicker.SelectedIndex = $index + 1 }
+    }
+    $script:Ui.LoadReleases.Visibility = if ($releases.Count) { 'Collapsed' } else { 'Visible' }
+}
+
 function Open-Configure {
     if ($script:DetectedJvm) { Show-Configure; return }
     Show-Progress 1 'Configure JVM' "Checking the game's Java runtime and system memory." 'Probing available collectors'
@@ -167,22 +200,30 @@ function Open-Configure {
 }
 
 function Save-Configure {
+    $heap = $script:Ui.HeapInput.Text.Trim()
+    $null = Convert-Heap $heap $script:DetectedJvm.Memory
     $index = $script:Ui.CollectorPicker.SelectedIndex
     if ($index -ge 0) { $script:ChosenCollector = $script:DetectedJvm.Supported[$index] }
-    $script:ChosenHeap = $script:Ui.HeapInput.Text.Trim()
+    $script:ChosenHeap = $heap
+    if ($script:SelectedAction -in 'install', 'update') {
+        $releaseIndex = $script:Ui.ReleasePicker.SelectedIndex - 1
+        $script:SelectedRelease = if ($releaseIndex -ge 0) { $script:Releases[$releaseIndex] }
+    }
 }
 
 function Open-Review {
     Show-Progress 2 'Review changes' 'Checking the engine package and validating the proposed settings.' 'Reading launcher settings'
-    $latest = $script:SelectedAction -eq 'update' -and $script:Ui.Latest.IsChecked
+    $download = $script:SelectedAction -in 'install', 'update'
+    $release = if ($download) { $script:SelectedRelease }
     Start-SetupJob 'plan' @($script:Target, $script:SelectedAction, $script:SelectedMode, $script:DetectedJvm,
-                            $script:ChosenCollector, $script:ChosenHeap, [bool]$latest, $script:SetupRoot)
+                            $script:ChosenCollector, $script:ChosenHeap, $download, $script:SetupRoot, $release)
 }
 
 function Show-Review($Plan) {
     $script:Plan = $Plan
     $title = Get-ActionTitle $Plan.Action
     Set-Screen 2 "$title PZO" "Windows  |  $($Plan.Game.Root)" 'ReviewPane'
+    if ($Plan.Version) { $script:Ui.VersionText.Text = "BUILD 42  /  $($Plan.Version)" }
     $script:Ui.ReviewVersion.Text = if ($Plan.Version) { $Plan.Version } else { 'Unknown version' }
     $script:Ui.ReviewGC.Text = $Plan.GC
     $script:Ui.ReviewHeap.Text = $Plan.Heap
@@ -198,16 +239,18 @@ function Show-Review($Plan) {
     })
     if (!$changes) { $changes = @('This installation is up to date.') }
     $script:Ui.ReviewDetails.Text = (@($Plan.Notes) + @('') + $changes) -join "`n"
-    $next = if ($Plan.Files.Count) { "Apply $($Plan.Action)" } else { 'Done' }
+    $next = if ($Plan.Files.Count) { "$title PZO" } else { 'Done' }
     Set-Footer 'Back' $next
 }
 
 function Show-Complete($Backup) {
     $title = Get-ActionTitle $script:Plan.Action
-    $instruction = if ($script:Plan.Mode -eq 'alternative') { "Start the game with $script:BatchName in the game folder." }
+    $instruction = if ($script:Plan.Action -eq 'uninstall') { 'You can start Project Zomboid normally from Steam.' }
+        elseif ($script:Plan.Mode -eq 'alternative') { "Start the game with $script:BatchName in the game folder." }
         elseif ($script:Plan.Mode -eq 'both') { "Start the game from Steam or run $script:BatchName in the game folder." }
         else { 'Start Project Zomboid from Steam or the game launcher.' }
     Set-Screen 3 "$title complete" $instruction 'MessagePane'
+    $script:Ui.FinishMascot.Visibility = 'Visible'
     $script:Ui.MessageText.Text = "Backup folder`n$Backup"
     Set-Footer $null 'Done'
 }
@@ -223,19 +266,41 @@ function Show-Failure([string]$ErrorText) {
     Set-Footer 'Back' 'Close'
 }
 
+function New-SetupRunspace {
+    $runspace = [RunspaceFactory]::CreateRunspace($Host)
+    $initializer = [PowerShell]::Create()
+    try {
+        $runspace.Open()
+        $initializer.Runspace = $runspace
+        # The console host can show a trust prompt while loading a downloaded script.
+        $null = $initializer.AddScript({
+            param($coreScript)
+            $ErrorActionPreference = 'Stop'
+            . $coreScript
+        }).AddArgument($script:CoreScript).Invoke()
+        if ($initializer.HadErrors) { throw $initializer.Streams.Error[0] }
+        return $runspace
+    } catch {
+        $runspace.Dispose()
+        throw
+    } finally { $initializer.Dispose() }
+}
+
 function Start-SetupJob([string]$Task, [object[]]$Parameters) {
     $worker = [PowerShell]::Create()
+    $worker.Runspace = $script:SetupRunspace
     $null = $worker.AddScript({
-        param($coreScript, $taskName, $values)
+        param($taskName, $values)
         $ErrorActionPreference = 'Stop'
-        . $coreScript
         switch ($taskName) {
             'discover' { Find-Games $values[0] }
             'profile' { Get-JvmSettings $values[0] }
             'plan' { New-SetupPlan @values }
             'apply' { Invoke-SetupPlan $values[0] }
+            'releases' { Get-RecentEngineReleases }
+            'migrate' { Invoke-ConfigMigration $values[0] }
         }
-    }).AddArgument($script:CoreScript).AddArgument($Task).AddArgument($Parameters)
+    }).AddArgument($Task).AddArgument($Parameters)
     try {
         $script:Job = [pscustomobject]@{ Task = $Task; Worker = $worker; Handle = $worker.BeginInvoke() }
         $script:Timer.Start()
@@ -266,18 +331,37 @@ function Complete-SetupJob {
             'profile' { $script:DetectedJvm = $result[0]; Show-Configure }
             'plan' { Show-Review $result[0] }
             'apply' { Show-Complete $result[0] }
+            'releases' {
+                $script:Releases = @($result | ForEach-Object { $_ })
+                $script:Ui.ReleaseStatus.Text = if ($script:Releases.Count) { '' } else { 'No earlier versions were found.' }
+                Update-ReleasePicker
+            }
+            'migrate' {
+                $message = if ($result[0]) { 'Launcher configuration updated.' } else { 'Launcher configuration is already up to date.' }
+                Set-Screen 3 'Config Migrator complete' 'You can start Project Zomboid from Steam.' 'MessagePane'
+                $script:Ui.MessageText.Text = $message
+                Set-Footer $null 'Done'
+            }
         }
     } catch {
         $errorText = if ($job.Worker.Streams.Error.Count) { $job.Worker.Streams.Error[0].Exception.Message }
             else { $_.Exception.Message }
-        Show-Failure $errorText
-    } finally { $job.Worker.Dispose() }
+        if ($job.Task -eq 'releases') { $script:Ui.ReleaseStatus.Text = 'Could not load versions. Check your connection and try again.' }
+        else { Show-Failure $errorText }
+    } finally {
+        $job.Worker.Dispose()
+        if ($job.Task -eq 'releases') {
+            $script:Ui.Next.IsEnabled = $true
+            $script:Ui.Back.IsEnabled = $true
+            $script:Ui.LoadReleases.IsEnabled = $true
+        }
+    }
 }
 
 function New-WizardArtwork {
     $script:Brushes = @{}
     foreach ($name in 'Accent','Ink','Edge','Text','Muted') { $script:Brushes[$name] = $script:Window.FindResource($name) }
-    $script:Brushes.Sidebar = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString('#151d18'))
+    $script:Brushes.Sidebar = $script:Window.FindResource('Sidebar')
     $icon = Join-Path $script:SetupRoot 'app.ico'
     if ([IO.File]::Exists($icon)) {
         $stream = [IO.File]::OpenRead($icon)
@@ -286,9 +370,13 @@ function New-WizardArtwork {
                 $stream, [Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
                 [Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
             $frame = $decoder.Frames | Sort-Object { [math]::Abs($_.PixelWidth - 48) } | Select-Object -First 1
-            $script:Ui.BrandIcon.Source = $frame
             $script:Window.Icon = $frame
+            $script:Ui.BrandIcon.Source = $decoder.Frames | Sort-Object { [math]::Abs($_.PixelWidth - 96) } | Select-Object -First 1
         } finally { $stream.Dispose() }
+    }
+    $mascot = Join-Path $script:SetupRoot 'pzo_mascot.png'
+    if ([IO.File]::Exists($mascot)) {
+        $script:Ui.FinishMascot.Source = [Windows.Media.Imaging.BitmapImage]::new([Uri]::new($mascot))
     }
     $script:Steps = @(for ($i = 0; $i -lt 4; $i++) {
         $row = [Windows.Controls.StackPanel]::new()
@@ -309,7 +397,12 @@ function New-WizardArtwork {
         $number.FontWeight = 'Bold'
         $number.HorizontalAlignment = 'Center'
         $number.VerticalAlignment = 'Center'
+        $check = [Windows.Shapes.Path]::new()
+        $check.Data = [Windows.Media.Geometry]::Parse('M 7,13 L 11,17 L 20,8')
+        $check.Stroke = $script:Brushes.Accent
+        $check.StrokeThickness = 2
         $null = $mark.Children.Add($circle)
+        $null = $mark.Children.Add($check)
         $null = $mark.Children.Add($number)
         $labels = [Windows.Controls.StackPanel]::new()
         $heading = [Windows.Controls.TextBlock]::new()
@@ -325,17 +418,21 @@ function New-WizardArtwork {
         $null = $row.Children.Add($mark)
         $null = $row.Children.Add($labels)
         $null = $script:Ui.StepRows.Children.Add($row)
-        [pscustomobject]@{ Circle = $circle; Number = $number; Title = $heading }
+        [pscustomobject]@{ Circle = $circle; Number = $number; Check = $check; Title = $heading }
     })
+    $pixelColors = @('#3c3a39', '#48403b', '#544741', '#625047')
     for ($row = 0; $row -lt 9; $row++) {
-        $line = [Windows.Shapes.Polyline]::new()
-        $color = if ($row -eq 3) { '#465c36' } else { '#273b2c' }
-        $line.Stroke = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($color))
-        for ($x = 0; $x -le 240; $x += 5) {
-            $y = 16 + 13 * $row + 11 * [math]::Sin($x / 41 + $row / 6) - 0.11 * $x
-            $line.Points.Add([Windows.Point]::new($x, $y))
+        for ($column = 0; $column -lt 27; $column++) {
+            $noise = (($column * 73856093) -bxor ($row * 19349663)) % 1000
+            if ($noise -gt (($row + 1) * 85)) { continue }
+            $pixel = [Windows.Shapes.Rectangle]::new()
+            $pixel.Width = $pixel.Height = 7
+            $color = $pixelColors[[int][math]::Floor(($row + 1) * (1000 - $noise) / 2500)]
+            $pixel.Fill = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($color))
+            [Windows.Controls.Canvas]::SetLeft($pixel, $column * 9 + 1)
+            [Windows.Controls.Canvas]::SetTop($pixel, $row * 9 + 1)
+            $null = $script:Ui.Pixels.Children.Add($pixel)
         }
-        $null = $script:Ui.Contours.Children.Add($line)
     }
 }
 
@@ -346,9 +443,9 @@ function Initialize-Wizard([string]$InitialGame, [string]$InitialUserData) {
     try { $script:Window = [Windows.Markup.XamlReader]::Load($xml) }
     finally { $xml.Dispose() }
     $script:Ui = @{}
-    foreach ($name in @('Contours','BrandIcon','StepRows','TitleText','Description','DetectPane','ConfigurePane','ReviewPane',
+    foreach ($name in @('Pixels','BrandIcon','StepRows','VersionText','FinishMascot','TitleText','Description','DetectPane','ConfigurePane','ReviewPane',
         'ProgressPane','MessagePane','Back','Next','Secondary','Activity','Browse','GamePicker','Detected','DetectError',
-        'DetectOptions','Actions','ActionDescription','Latest','ModePane','LaunchMode','CollectorPicker','HeapInput',
+        'DetectOptions','Actions','ActionDescription','ReleasePane','ReleasePicker','LoadReleases','ReleaseStatus','LaunchMode','CollectorPicker','HeapInput',
         'Recommended','HeapError','ReviewVersion','ReviewGC','ReviewHeap','ReviewMode','ReviewCount','ReviewDetails','MessageText')) {
         $script:Ui[$name] = $script:Window.FindName($name)
     }
@@ -361,6 +458,8 @@ function Initialize-Wizard([string]$InitialGame, [string]$InitialUserData) {
     $script:DetectedJvm = $null
     $script:ChosenCollector = $script:ChosenHeap = $null
     $script:Job = $null
+    $script:Releases = @()
+    $script:SelectedRelease = $null
     $script:Timer = [Windows.Threading.DispatcherTimer]::new()
     $script:Timer.Interval = [TimeSpan]::FromMilliseconds(75)
     $script:Timer.Add_Tick({ Complete-SetupJob })
@@ -392,7 +491,15 @@ function Initialize-Wizard([string]$InitialGame, [string]$InitialUserData) {
             }
         } finally { $picker.Dispose() }
     })
+    $script:Ui.LoadReleases.Add_Click({
+        $script:Ui.LoadReleases.IsEnabled = $false
+        $script:Ui.Back.IsEnabled = $false
+        $script:Ui.Next.IsEnabled = $false
+        $script:Ui.ReleaseStatus.Text = 'Loading earlier versions from GitHub...'
+        Start-SetupJob 'releases' @()
+    })
     $script:Ui.Secondary.Add_Click({
+        if ($script:Pane -eq 'DetectPane') { Open-Configure; return }
         $jvm = $script:DetectedJvm
         $script:Ui.CollectorPicker.SelectedIndex = [Array]::IndexOf(@($jvm.Supported), $jvm.Recommended)
         $script:Ui.HeapInput.Text = ($jvm.Heap / 1024).ToString('0.##########', $script:Invariant)
@@ -401,7 +508,6 @@ function Initialize-Wizard([string]$InitialGame, [string]$InitialUserData) {
     $script:Ui.Back.Add_Click({
         if ($script:Stage -eq 0) { $script:Window.Close() }
         elseif ($script:Stage -eq 1 -or $script:SelectedAction -eq 'uninstall' -or !$script:DetectedJvm) {
-            if ($script:Pane -eq 'ConfigurePane') { Save-Configure }
             Show-Detect
         } else { Show-Configure }
     })
@@ -410,10 +516,12 @@ function Initialize-Wizard([string]$InitialGame, [string]$InitialUserData) {
             if ($script:Pane -eq 'MessagePane' -or $script:Ui.Next.Content -eq 'Done') {
                 $script:Window.Close()
             } elseif ($script:Stage -eq 0) {
-                if ($script:SelectedAction -eq 'uninstall') { Open-Review } else { Open-Configure }
+                if ($script:SelectedAction -eq 'migrate') {
+                    Show-Progress 3 'Config Migrator' 'Keep this window open while setup updates the launcher.' 'Updating Steam launcher configuration'
+                    Start-SetupJob 'migrate' @($script:Target)
+                } else { Open-Review }
             } elseif ($script:Stage -eq 1) {
-                Save-Configure
-                try { $null = Convert-Heap $script:ChosenHeap $script:DetectedJvm.Memory }
+                try { Save-Configure }
                 catch { $script:Ui.HeapError.Text = $_.Exception.Message; return }
                 Open-Review
             } elseif ($script:Stage -eq 2) {
@@ -425,23 +533,31 @@ function Initialize-Wizard([string]$InitialGame, [string]$InitialUserData) {
     })
     $script:Window.Add_Closing({
         param($sender, $eventArgs)
-        if ($script:Job -and $script:Job.Task -eq 'apply') { $eventArgs.Cancel = $true }
+        if ($script:Job -and $script:Job.Task -in 'apply', 'migrate') { $eventArgs.Cancel = $true }
     })
-    $script:Window.Add_Closed({ $script:Timer.Stop() })
+    $script:SetupRunspace = New-SetupRunspace
+    $script:Window.Add_Closed({
+        $script:Timer.Stop()
+        if ($script:Job) {
+            $script:SetupRunspace.CloseAsync()
+        } else {
+            $script:SetupRunspace.Dispose()
+        }
+    })
     Show-Progress 0 'Choose your game' 'Looking for Project Zomboid in your Steam libraries.' 'Searching Steam libraries'
     Start-SetupJob 'discover' @($InitialUserData)
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        if ($Action -or $List -or $DryRun -or $Yes -or $Mode -or $Collector -or $MaxHeap -or $Latest) {
+        if ($Action -or $List -or $DryRun -or $Yes -or $Mode -or $Collector -or $MaxHeap -or $Latest -or $Release) {
             Invoke-SetupCli
         } else {
             Initialize-Wizard $Game $UserData
             $null = $script:Window.ShowDialog()
         }
     } catch {
-        if ($Action -or $List -or $DryRun -or $Yes -or $Mode -or $Collector -or $MaxHeap -or $Latest) {
+        if ($Action -or $List -or $DryRun -or $Yes -or $Mode -or $Collector -or $MaxHeap -or $Latest -or $Release) {
             Write-Error -ErrorAction Continue $_.Exception.Message
         } else {
             Add-Type -AssemblyName PresentationFramework

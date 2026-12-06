@@ -47,9 +47,11 @@ final class SceneReflectionActors {
         Arrays.fill(scratch, (byte) 0);
         boolean stamped = false;
         for (var object : cell.getObjectList()) {
-            if (!(object instanceof IsoGameCharacter character) || character.isDead()) continue;
-            float h = character.isOnFloor() ? 0.13f : 0.57f;
+            // Distance first: most of the cell is out of range, and isDead reads further into the object
+            if (!(object instanceof IsoGameCharacter character)) continue;
             if (Math.abs(character.getX() - viewer.getX()) > RADIUS + 1 || Math.abs(character.getY() - viewer.getY()) > RADIUS + 1) continue;
+            if (character.isDead()) continue;
+            float h = character.isOnFloor() ? 0.13f : 0.57f;
             stamped |= stamp(x, y, z, character.getX(), character.getY(), character.getZ(), 0f, 0f, 0.24f, 0.24f, h);
         }
         for (BaseVehicle vehicle : cell.getVehicles()) {
@@ -79,11 +81,16 @@ final class SceneReflectionActors {
         int y0 = Math.max(0, (int) (oy - radius)), y1 = Math.min(SIZE - 1, (int) (oy + radius));
         int top = Math.min(255, Math.round((wz - (float) Math.floor(wz) + height) * 255f));
         boolean hit = false;
+        float hw2 = halfWidth * halfWidth;
         for (int v = y0; v <= y1; v++) {
+            // Row terms worked out once a row, same float operations as per texel
+            float py = (v + 0.5f - oy) / PER, pyy = py * py, pydx = py * dx, pydy = py * dy;
+            // px * px + pyy can't come out below pyy, so the whole row misses
+            if (round && pyy > hw2) continue;
             for (int u = x0; u <= x1; u++) {
-                float px = (u + 0.5f - ox) / PER, py = (v + 0.5f - oy) / PER;
-                if (round ? px * px + py * py > halfWidth * halfWidth
-                    : Math.abs(px * dy - py * dx) > halfWidth || Math.abs(px * dx + py * dy) > halfLength) continue;
+                float px = (u + 0.5f - ox) / PER;
+                if (round ? px * px + pyy > hw2
+                    : Math.abs(px * dy - pydx) > halfWidth || Math.abs(px * dx + pydy) > halfLength) continue;
                 int i = (level * SIZE + v) * SIZE + u;
                 scratch[i] = (byte) Math.max(scratch[i] & 255, top);
                 hit = true;

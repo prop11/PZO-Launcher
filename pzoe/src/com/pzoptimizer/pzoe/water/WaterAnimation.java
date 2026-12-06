@@ -42,7 +42,7 @@ public final class WaterAnimation {
         final Branch leftFoot, rightFoot;
         final Branch[] limbs;
 
-        Rig(SkinningData skin) {
+        Rig(SkinningData skin, AnimationPlayer animator) {
             pelvis = branch(skin, "Pelvis", "Spine");
             neck = branch(skin, "Neck", "Head");
             leftThigh = branch(skin, "L_Thigh", "L_Calf");
@@ -60,13 +60,14 @@ public final class WaterAnimation {
             int count = skin.numBones();
             int[] parents = new int[count];
             for (int i = 0; i < count; i++) parents[i] = skin.getParentBoneIdx(i);
+            transforms = new Matrix4f[count];
+            for (int i = 0; i < count; i++) transforms[i] = animator.getModelTransformAt(i);
             SwimRig built = null;
-            if (skin.bindPose != null && skin.bindPose.size() >= count) {
-                built = new SwimRig(skin.bindPose, parents, skin.boneIndices);
+            if (skin.boneOffset != null && skin.boneOffset.size() >= count) {
+                built = new SwimRig(skin.boneOffset, transforms, parents, skin.boneIndices);
                 if (!built.usable()) built = null;
             }
             swim = built;
-            transforms = new Matrix4f[count];
         }
 
         final SwimRig swim;
@@ -159,7 +160,7 @@ public final class WaterAnimation {
         if (skin == null || animator.getModelTransformsCount() < skin.numBones()) return;
         if (motion.skin != skin) {
             motion.skin = skin;
-            motion.rig = new Rig(skin);
+            motion.rig = new Rig(skin, animator);
         }
         if (!motion.rig.usable()) return;
 

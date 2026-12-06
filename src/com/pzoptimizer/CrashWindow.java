@@ -32,7 +32,7 @@ final class CrashWindow {
             + (r.evidence.isEmpty() ? "" : " | " + ReportBundle.scrub(clip(r.evidence, 300), null)));
 
         boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win");
-        if (!windows || !PZOConfig.isCrashWindowEnabled() || BenchmarkHarness.isConfigured()) return;
+        if (!windows || !PZOConfig.isCrashWindowEnabled() || BenchConfig.isConfigured()) return;
 
         String body = body(st, r);
         String reportPath = null;

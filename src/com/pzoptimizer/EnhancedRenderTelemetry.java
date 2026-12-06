@@ -15,7 +15,6 @@ public final class EnhancedRenderTelemetry {
         public long parallelBoneUpdates;
         public long glCallsFiltered;
         public long throttledTownZombies;
-        public long parallelChunksStreamed;
         public long parallelActionUpdates;
         public int multiCoreWorkers;
         public double estimatedCpuMsSaved;
@@ -37,7 +36,6 @@ public final class EnhancedRenderTelemetry {
         snap.parallelBoneUpdates = com.pzoptimizer.multicore.PZOMultiCoreEngine.getParallelBoneUpdates();
         snap.glCallsFiltered = GLStateOptimizer.getGlCallsFiltered();
         snap.throttledTownZombies = VehicleTravelOptimizer.throttledTownZombies.get();
-        snap.parallelChunksStreamed = com.pzoptimizer.multicore.PZOMultiCoreEngine.getParallelChunksStreamed();
         snap.parallelActionUpdates = com.pzoptimizer.multicore.PZOMultiCoreEngine.getParallelActionUpdates();
         snap.multiCoreWorkers = com.pzoptimizer.multicore.PZOMultiCoreEngine.getWorkerCount();
 
@@ -59,10 +57,10 @@ public final class EnhancedRenderTelemetry {
     public static String toJson() {
         MetricsSnapshot s = getSnapshot();
         return String.format(Locale.US,
-            "{\"unstable_active\":%b,\"avx2_spatial\":%b,\"draws_culled\":%d,\"subterranean_culled\":%d,\"gl_filtered\":%d,\"throttled_town_zombies\":%d,\"parallel_chunks\":%d,\"parallel_bone_updates\":%d,\"parallel_action_updates\":%d,\"workers\":%d,\"cpu_saved_ms\":%.2f,\"gpu_saved_ms\":%.2f,\"fps_gain_pct\":%.1f}",
+            "{\"unstable_active\":%b,\"avx2_spatial\":%b,\"draws_culled\":%d,\"subterranean_culled\":%d,\"gl_filtered\":%d,\"throttled_town_zombies\":%d,\"parallel_bone_updates\":%d,\"parallel_action_updates\":%d,\"workers\":%d,\"cpu_saved_ms\":%.2f,\"gpu_saved_ms\":%.2f,\"fps_gain_pct\":%.1f}",
             s.isUnstableActive, s.avx2SpatialActive, s.drawsCulled, s.subterraneanTilesCulled, s.glCallsFiltered,
             s.throttledTownZombies,
-            s.parallelChunksStreamed, s.parallelBoneUpdates, s.parallelActionUpdates, s.multiCoreWorkers,
+            s.parallelBoneUpdates, s.parallelActionUpdates, s.multiCoreWorkers,
             s.estimatedCpuMsSaved, s.estimatedGpuMsSaved, s.estimatedFpsGainPercent);
     }
 
@@ -75,7 +73,6 @@ public final class EnhancedRenderTelemetry {
         StringBuilder sb = new StringBuilder();
         sb.append("#### Enhanced Rendering & Multi-Core Scaling Telemetry (Unstable Channel)\n");
         sb.append(String.format(Locale.US, "- **Frame Workers**: %d threads (game thread helps)\n", s.multiCoreWorkers));
-        sb.append(String.format(Locale.US, "- **Parallel Chunks Streamed**: %,d chunks\n", s.parallelChunksStreamed));
         sb.append(String.format(Locale.US, "- **Zombie Bone Updates On Workers**: %,d\n", s.parallelBoneUpdates));
         sb.append(String.format(Locale.US, "- **Zombie Action Updates Pre-Read On Workers**: %,d\n", s.parallelActionUpdates));
         sb.append(String.format(Locale.US, "- **AVX2 In Native Library**: %s\n", s.avx2SpatialActive ? "available" : "not available"));

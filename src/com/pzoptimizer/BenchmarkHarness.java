@@ -179,7 +179,23 @@ public final class BenchmarkHarness {
             }
             if ("0".equals(cfg.get("palette"))) {
                 PaletteBuffers.active = false;
+                heldOff.add("JVM_PaletteBulkCopy");
                 notes.add("bulk matrix palette copy disabled (palette=0)");
+            }
+            if ("0".equals(cfg.get("tsort"))) {
+                TranslucentSort.active = false;
+                heldOff.add("JVM_TranslucentSort");
+                notes.add("translucent square sort disabled (tsort=0)");
+            }
+            if ("0".equals(cfg.get("bonemap"))) {
+                BoneMapCache.active = false;
+                heldOff.add("JVM_BoneMapCache");
+                notes.add("bone map cache disabled (bonemap=0)");
+            }
+            if ("0".equals(cfg.get("lamplight"))) {
+                LampLightCheck.active = false;
+                heldOff.add("JVM_LampLightCheck");
+                notes.add("one-pass lamp light check disabled (lamplight=0)");
             }
             if ("0".equals(cfg.get("scriptcache"))) {
                 ScriptLookupCache.active = false;
@@ -280,6 +296,16 @@ public final class BenchmarkHarness {
                 BoneBatch.skinPrecompute = false;
                 notes.add("skin transform precompute disabled (skins=0)");
             }
+            if ("0".equals(cfg.get("puddleworkers"))) {
+                PuddleFrameCache.useWorkers = false;
+                puddleWorkersForcedOff = true;
+                notes.add("puddles built on the game thread only (puddleworkers=0)");
+            }
+            if ("0".equals(cfg.get("animmemo"))) {
+                AnimConditionMemo.active = false;
+                animMemoForcedOff = true;
+                notes.add("animation node picks done the stock way (animmemo=0)");
+            }
             if ("0".equals(cfg.get("bones"))) {
                 BoneBatch.setActive(false);
                 notes.add("zombie bone batch disabled (bones=0)");
@@ -301,30 +327,17 @@ public final class BenchmarkHarness {
      * can be compared against a normal PZO run.
      */
     /** True while a benchmark config is in place (the harness will run this launch). */
+    // Early callers (premain, transforms) use BenchConfig directly; see there why
     public static boolean isConfigured() {
-        String out = readConfig().get("out");
-        return out != null && !out.isEmpty();
+        return BenchConfig.isConfigured();
     }
 
     public static boolean isStockBaselineRequested() {
-        String v = readConfig().get("stock");
-        return v != null && (v.equals("1") || v.equalsIgnoreCase("true"));
+        return BenchConfig.isStockBaselineRequested();
     }
 
     private static Map<String, String> readConfig() {
-        Map<String, String> cfg = new HashMap<>();
-        File f = new File(ZomboidDir.sub("Lua"), CONFIG_FILE);
-        if (!f.isFile()) return cfg;
-        try (BufferedReader r = new BufferedReader(new FileReader(f))) {
-            String line;
-            while ((line = r.readLine()) != null) {
-                int eq = line.indexOf('=');
-                if (eq > 0) cfg.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
-            }
-        } catch (Throwable t) {
-            PZOLogger.warn("[BenchmarkHarness] Could not read " + f + ": " + t);
-        }
-        return cfg;
+        return BenchConfig.read();
     }
 
     public static boolean isActive() {
@@ -337,6 +350,8 @@ public final class BenchmarkHarness {
     // new18=0: the options new in 1.8 held off, for a with/without comparison. The sprite buffer key isn't in the list:
     // through the bridge it would write the player's pzo_config.json, so it's switched off here directly instead
     static volatile boolean new18ForcedOff = false;
+    // Card keys a bench config switched off; the Lua settings sync arrives later and mustn't turn them back on
+    static final java.util.Set<String> heldOff = java.util.concurrent.ConcurrentHashMap.newKeySet();
     // luajit=0/1: the Lua compiler held off or on whatever the Lua settings send; null when the run doesn't say
     static volatile Boolean luaJitForced = null;
     static volatile Boolean methodCacheForced = null;
@@ -344,6 +359,7 @@ public final class BenchmarkHarness {
     static final java.util.Set<String> NEW_18_KEYS = java.util.Set.of("JVM_UsingPlayerTrack", "JVM_TranslucentNearBake",
         "JVM_LightInfoOnce", "JVM_CollapseMemo", "JVM_CutawayVisitTrim", "JVM_FogWalkSkip", "JVM_FirstBakeBudget");
     static volatile boolean puddleFixesForcedOff = false;
+    static volatile boolean puddleWorkersForcedOff = false, animMemoForcedOff = false;
     private static volatile long lastTickNs;
     private static final long MAIN_STALL_NS = 45_000_000_000L;
     private static final long PHASE_STALL_NS = 240_000_000_000L;
@@ -930,7 +946,7 @@ public final class BenchmarkHarness {
             w.println("  \"action_pre_read_checks\": " + ActionParallel.checks.get() + ",");
             w.println("  \"action_pre_read_mismatches\": " + ActionParallel.mismatches.get() + ",");
             w.println("  \"anim_condition_walks\": " + AnimConditionMemo.calls + ",");
-            w.println("  \"anim_condition_reads_saved\": " + AnimConditionMemo.reused + ",");
+            w.println("  \"anim_nodes_skipped\": " + AnimConditionMemo.skipped + ",");
             w.println("  \"anim_condition_checks\": " + AnimConditionMemo.checks.get() + ",");
             w.println("  \"anim_condition_mismatches\": " + AnimConditionMemo.mismatches.get() + ",");
             w.println("  \"chunk_bakes_held\": " + ChunkBakeBudget.bakesHeld.get() + ",");
@@ -995,6 +1011,7 @@ public final class BenchmarkHarness {
             w.println("  \"occlusion_rebuilds\": " + OcclusionReuse.rebuilds.get() + ",");
             w.println("  \"occlusion_rebuilds_skipped\": " + OcclusionReuse.rebuildsSkipped.get() + ",");
             w.println("  \"puddle_squares_drawn\": " + PuddleFrameCache.squaresDrawn.get() + ",");
+            w.println("  \"puddle_worker_frames\": " + PuddleFrameCache.workerFrames.get() + ",");
             w.println("  \"puddle_levels_rebuilt\": " + PuddleFrameCache.levelsRebuilt.get() + ",");
             w.println("  \"puddle_light_refreshes\": " + PuddleFrameCache.lightRefreshes.get() + ",");
             w.println("  \"puddle_depth_refreshes\": " + PuddleFrameCache.depthRefreshes.get() + ",");

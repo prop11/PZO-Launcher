@@ -21,9 +21,13 @@ local function bind()
 end
 
 local function tryBind()
-    if PZOAmodOptimBridge then return end
-    local ok, err = pcall(bind)
-    if not ok then print("[PZOAmodOptim] " .. tostring(err)) end
+    if not PZOAmodOptimBridge then
+        local ok, err = pcall(bind)
+        if not ok then print("[PZOAmodOptim] " .. tostring(err)) end
+    end
+    -- A-Life may load after this file, so the flag check goes in on whichever call finds it ready
+    local api = PZOAmodOptimBridge
+    if api and api.installFlags and ProjectALife then api.installFlags(ProjectALife) end
 end
 
 tryBind()

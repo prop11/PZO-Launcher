@@ -98,10 +98,6 @@ public class PZOEngineBridge {
         return com.pzoptimizer.multicore.PZOMultiCoreEngine.getWorkerCount();
     }
 
-    public static long getParallelChunksStreamed() {
-        return com.pzoptimizer.multicore.PZOMultiCoreEngine.getParallelChunksStreamed();
-    }
-
     public static int getDetectedMonitorHz() {
         return VRRDisplayGovernor.getDetectedHz();
     }
@@ -244,6 +240,10 @@ public class PZOEngineBridge {
                 value = false;
                 PZOLogger.info("[PZO Bridge] " + key + " held off for " + heldBy);
             }
+            if (value && BenchmarkHarness.heldOff.contains(key)) {
+                value = false;
+                PZOLogger.info("[PZO Bridge] " + key + " held off for the benchmark run");
+            }
             if (value && BenchmarkHarness.new18ForcedOff && BenchmarkHarness.NEW_18_KEYS.contains(key)) {
                 value = false;
                 PZOLogger.info("[PZO Bridge] " + key + " held off for the benchmark run (new18=0)");
@@ -304,6 +304,10 @@ public class PZOEngineBridge {
                 GameThreadPatches.profilerThreadCheck = value;
             } else if ("JVM_StateMachineCache".equals(key)) {
                 GameThreadPatches.stateMachineCache = value;
+            } else if ("JVM_BoneMapCache".equals(key)) {
+                BoneMapCache.active = value;
+            } else if ("JVM_LampLightCheck".equals(key)) {
+                LampLightCheck.active = value;
             } else if ("JVM_BoneBatch".equals(key)) {
                 BoneBatch.setActive(value);
             } else if ("JVM_LuaEventFastPath".equals(key)) {
@@ -339,6 +343,8 @@ public class PZOEngineBridge {
                 BoneBatch.skinPrecompute = value;
             } else if ("JVM_PaletteBulkCopy".equals(key)) {
                 PaletteBuffers.active = value;
+            } else if ("JVM_TranslucentSort".equals(key)) {
+                TranslucentSort.active = value;
             } else if ("JVM_WeatherTiles".equals(key)) {
                 WeatherTileBatcher.setActive(value);
             } else if ("JVM_RainSplashGovernor".equals(key)) {
@@ -348,7 +354,7 @@ public class PZOEngineBridge {
             } else if ("JVM_ActionReadParallel".equals(key)) {
                 ActionParallel.setActive(value);
             } else if ("JVM_AnimConditionMemo".equals(key)) {
-                AnimConditionMemo.active = value;
+                AnimConditionMemo.active = value && !BenchmarkHarness.animMemoForcedOff;
             } else if ("JVM_ChunkBakeBudget".equals(key) || "Combat_BurstSmoother".equals(key)) {
                 ChunkBakeBudget.setActive(value);
             } else if ("JVM_PuddleEarlyDepth".equals(key)) {
@@ -418,6 +424,8 @@ public class PZOEngineBridge {
                 PZOLogger.info("[PZO Bridge] " + key + " held off for the benchmark run (puddles=0)");
             } else if ("JVM_PuddleFrameCache".equals(key)) {
                 PuddleFrameCache.active = value;
+            } else if ("JVM_PuddleWorkers".equals(key)) {
+                PuddleFrameCache.useWorkers = value && !BenchmarkHarness.puddleWorkersForcedOff;
             } else if ("JVM_PuddleRedrawFilter".equals(key)) {
                 PuddleRedraw.filterActive = value;
             } else if ("JVM_PuddleRedrawPacing".equals(key)) {

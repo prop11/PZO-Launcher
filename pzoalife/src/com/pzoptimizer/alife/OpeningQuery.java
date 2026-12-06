@@ -49,6 +49,7 @@ final class OpeningQuery {
                 boolean south = Math.pow(southX, 2) + Math.pow(southY, 2) <= limit;
                 if (!east && !south) continue;
                 T from = squares.get(sx, sy);
+                if (from == null) continue;
                 if (east && test(from, squares.get(sx + 1, sy), edges)) return true;
                 if (south && test(from, squares.get(sx, sy + 1), edges)) return true;
             }
@@ -57,6 +58,6 @@ final class OpeningQuery {
     }
 
     private static <T> boolean test(T a, T b, EdgeTest<T> edges) {
-        return a != null && b != null && edges.isOpening(a, b);
+        return b != null && edges.isOpening(a, b);
     }
 }

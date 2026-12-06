@@ -1,57 +1,75 @@
 package com.pzoptimizer;
 
 import java.nio.FloatBuffer;
-import org.lwjgl.util.vector.Matrix;
 import org.lwjgl.util.vector.Matrix4f;
 
 /**
- * Bulk versions of Matrix4f.store(FloatBuffer) and Matrix4f.load(FloatBuffer) for
- * AnimatedModel$AnimatedModelInstanceRenderData (initMatrixPalette writes every bone of every animated model into a
- * direct buffer each frame and init reads it back). lwjgl does sixteen single-float put/get calls, and on this JDK
- * every direct buffer access pays a memory-session check. These copy the same sixteen floats in the same order (m00,
- * m01, m02, m03, m10 ... m33, like Matrix4f.store) with one bulk put or get.
+ * Whole-palette versions of the two matrix palette loops in AnimatedModel$AnimatedModelInstanceRenderData
+ * (JVM_PaletteBulkCopy, patched in by PalettePatch). initMatrixPalette writes every bone of every animated model into a
+ * direct buffer each frame and init reads it back; lwjgl does sixteen single-float put/get calls per bone.
+ *
+ * The same floats in the same order (m00, m01, m02, m03, m10 ... m33 per bone, like Matrix4f.store) go through one
+ * bulk put or get per palette. One bulk call per matrix, what this did before, was slower than stock on Java 25:
+ * each direct buffer bulk call has a fixed cost (60 bones: stock store 450 ns, per matrix 630 ns, whole palette 300 ns).
+ *
+ * Anything unusual (a null slot, a Matrix4f subclass, too little room, a count past the array) runs the stock loop,
+ * so it fails or behaves exactly as stock would.
  */
 public final class PaletteBuffers {
 
     public static volatile boolean active = true;
 
-    // The game thread's scratch row; other threads get their own array
-    private static volatile Thread owner;
-    private static final float[] scratch = new float[16];
+    // initMatrixPalette runs on the game thread, init on the render thread
+    private static final ThreadLocal<float[]> SCRATCH = ThreadLocal.withInitial(() -> new float[64 * 16]);
 
     private PaletteBuffers() {}
 
-    private static float[] row() {
-        Thread t = Thread.currentThread();
-        Thread o = owner;
-        if (o == null) {
-            synchronized (PaletteBuffers.class) {
-                if (owner == null) owner = t;
-                o = owner;
-            }
+    private static float[] scratch(int floats) {
+        float[] f = SCRATCH.get();
+        if (f.length < floats) SCRATCH.set(f = new float[floats]);
+        return f;
+    }
+
+    private static boolean plain(Matrix4f[] m, int n) {
+        for (int i = 0; i < n; i++) {
+            Matrix4f x = m[i];
+            if (x == null || x.getClass() != Matrix4f.class) return false;
         }
-        return t == o ? scratch : new float[16];
+        return true;
     }
 
-    public static Matrix store(Matrix4f m, FloatBuffer buf) {
-        if (!active) return m.store(buf);
-        float[] f = row();
-        f[0] = m.m00; f[1] = m.m01; f[2] = m.m02; f[3] = m.m03;
-        f[4] = m.m10; f[5] = m.m11; f[6] = m.m12; f[7] = m.m13;
-        f[8] = m.m20; f[9] = m.m21; f[10] = m.m22; f[11] = m.m23;
-        f[12] = m.m30; f[13] = m.m31; f[14] = m.m32; f[15] = m.m33;
-        buf.put(f, 0, 16);
-        return m;
+    /** for (i < m.length) m[i].store(buf) */
+    public static void storeAll(Matrix4f[] m, FloatBuffer buf) {
+        int n = m.length;
+        if (!active || n * 16 > buf.remaining() || !plain(m, n)) {
+            for (int i = 0; i < m.length; i++) m[i].store(buf);
+            return;
+        }
+        float[] f = scratch(n * 16);
+        for (int i = 0, o = 0; i < n; i++, o += 16) {
+            Matrix4f x = m[i];
+            f[o] = x.m00; f[o + 1] = x.m01; f[o + 2] = x.m02; f[o + 3] = x.m03;
+            f[o + 4] = x.m10; f[o + 5] = x.m11; f[o + 6] = x.m12; f[o + 7] = x.m13;
+            f[o + 8] = x.m20; f[o + 9] = x.m21; f[o + 10] = x.m22; f[o + 11] = x.m23;
+            f[o + 12] = x.m30; f[o + 13] = x.m31; f[o + 14] = x.m32; f[o + 15] = x.m33;
+        }
+        buf.put(f, 0, n * 16);
     }
 
-    public static Matrix load(Matrix4f m, FloatBuffer buf) {
-        if (!active) return m.load(buf);
-        float[] f = row();
-        buf.get(f, 0, 16);
-        m.m00 = f[0]; m.m01 = f[1]; m.m02 = f[2]; m.m03 = f[3];
-        m.m10 = f[4]; m.m11 = f[5]; m.m12 = f[6]; m.m13 = f[7];
-        m.m20 = f[8]; m.m21 = f[9]; m.m22 = f[10]; m.m23 = f[11];
-        m.m30 = f[12]; m.m31 = f[13]; m.m32 = f[14]; m.m33 = f[15];
-        return m;
+    /** for (i < n) m[i].load(buf) */
+    public static void loadAll(Matrix4f[] m, FloatBuffer buf, int n) {
+        if (!active || n < 0 || n > m.length || n * 16 > buf.remaining() || !plain(m, n)) {
+            for (int i = 0; i < n; i++) m[i].load(buf);
+            return;
+        }
+        float[] f = scratch(n * 16);
+        buf.get(f, 0, n * 16);
+        for (int i = 0, o = 0; i < n; i++, o += 16) {
+            Matrix4f x = m[i];
+            x.m00 = f[o]; x.m01 = f[o + 1]; x.m02 = f[o + 2]; x.m03 = f[o + 3];
+            x.m10 = f[o + 4]; x.m11 = f[o + 5]; x.m12 = f[o + 6]; x.m13 = f[o + 7];
+            x.m20 = f[o + 8]; x.m21 = f[o + 9]; x.m22 = f[o + 10]; x.m23 = f[o + 11];
+            x.m30 = f[o + 12]; x.m31 = f[o + 13]; x.m32 = f[o + 14]; x.m33 = f[o + 15];
+        }
     }
 }

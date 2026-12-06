@@ -5,12 +5,14 @@ import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
 import zombie.characters.animals.IsoAnimal;
+import zombie.core.skinnedmodel.model.Model;
 import zombie.iso.IsoCamera;
 import zombie.iso.IsoCell;
 import zombie.iso.IsoMovingObject;
 import zombie.iso.IsoUtils;
 import zombie.iso.IsoWorld;
 import zombie.iso.PlayerCamera;
+import zombie.iso.Vector3;
 
 /**
  * Eye shine for PZO Enhancements' Eye Shine card (screen.frag declares PZOEyes): zombies and animals caught in a
@@ -39,6 +41,8 @@ final class EyeShine {
     private static int count;
     private static final ArrayList<IsoGameCharacter.TorchInfo> torches = new ArrayList<>();
     private static final ArrayList<IsoGameCharacter> near = new ArrayList<>();
+    private static final Vector3 head = new Vector3();
+    private static final Vector3 crown = new Vector3();
     private static long lastNear;
 
     private EyeShine() {}
@@ -98,14 +102,35 @@ final class EyeShine {
                 }
                 if (best < 0.03f) continue;
                 boolean animal = c instanceof IsoAnimal;
-                float h = animal ? 0.32f * Math.max(0.4f, Math.min(1.6f, ((IsoAnimal) c).getAnimalSize()))
-                    : (c.isCrawling() || c.isOnFloor() ? 0.1f : 0.64f);
                 float k = best * dark * amount * (animal ? 1.2f : 1f);
-                offer(px, py, c.getX() + fwd.x * 0.12f, c.getY() + fwd.y * 0.12f, c.getZ() + h, animal ? -k : k, fwd.x, fwd.y);
+                if (animal) {
+                    float h = 0.32f * Math.max(0.4f, Math.min(1.6f, ((IsoAnimal) c).getAnimalSize()));
+                    head.set(c.getX() + fwd.x * 0.12f, c.getY() + fwd.y * 0.12f, c.getZ() + h);
+                } else if (!zombieEyes(c, fwd.x, fwd.y)) {
+                    continue;
+                }
+                offer(px, py, head.x, head.y, head.z, animal ? -k : k, fwd.x, fwd.y);
             }
         } catch (Throwable t) {
             count = 0;
         }
+    }
+
+    private static boolean zombieEyes(IsoGameCharacter c, float fx, float fy) {
+        var anim = c.getAnimationPlayer();
+        if (anim == null || !anim.isReady()) return false;
+        int headIndex = anim.getSkinningBoneIndex("Bip01_Head", -1);
+        if (headIndex < 0) return false;
+        Model.boneToWorldCoords(c, headIndex, head);
+        int crownIndex = anim.getSkinningBoneIndex("Bip01_HeadNub", -1);
+        // The eyes sit on the front of the head, between its pivot and crown in the animated pose.
+        if (crownIndex >= 0) {
+            Model.boneToWorldCoords(c, crownIndex, crown);
+            head.set((head.x + crown.x) * 0.5f, (head.y + crown.y) * 0.5f, (head.z + crown.z) * 0.5f);
+        }
+        head.x += fx * 0.07f;
+        head.y += fy * 0.07f;
+        return true;
     }
 
     private static void offer(float px, float py, float x, float y, float z, float k, float fx, float fy) {

@@ -2,6 +2,6 @@ name=PZOAmodOptim
 id=PZOAmodOptim
 require=\MPOptimizer,\ProjectALifeNPCs
 versionMin=42.22.2
-modversion=0.1.0
+modversion=0.1.2
 description=Java acceleration for Project A-Life: combat perception, entrance queries and the per-zombie and per-square update hooks. Requires the PZO engine.
 tags=Build 42;Performance

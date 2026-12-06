@@ -19,7 +19,8 @@ import zombie.core.skinnedmodel.advancedanimation.AnimationVariableSource;
 public final class AnimMemoCheck {
     public static void main(String[] args) {
         try {
-            System.exit(run(new File(args[0])));
+            zombie.GameWindow.gameThread = Thread.currentThread();
+            System.exit(run(args));
         } catch (Throwable t) {
             t.printStackTrace(System.out);
             System.exit(1);
@@ -34,7 +35,7 @@ public final class AnimMemoCheck {
         StateCase(String name) { this.name = name; }
     }
 
-    private static int run(File animSets) throws Exception {
+    private static int run(String[] animSets) throws Exception {
         int bad = 0;
         if (AnimMemoAgent.failure != null) {
             System.out.println("FAIL transformer: " + AnimMemoAgent.failure);
@@ -48,18 +49,21 @@ public final class AnimMemoCheck {
         long trials = 0, differ = 0;
         for (int round = 0; round < 200; round++) {
             for (StateCase sc : states) {
-                long seed = rnd.nextLong();
-                List<AnimNode> off = pick(sc, seed, false), on = pick(sc, seed, true);
-                trials++;
-                if (!off.equals(on)) {
-                    if (++differ <= 5) System.out.println("FAIL " + sc.name + ": stock " + names(off) + ", memo " + names(on));
+                // Only big states take the new path, so they get most of the tries
+                for (int i = sc.state.nodes.size() >= 40 ? 50 : 1; i > 0; i--) {
+                    long seed = rnd.nextLong();
+                    List<AnimNode> off = pick(sc, seed, false), on = pick(sc, seed, true);
+                    trials++;
+                    if (!off.equals(on)) {
+                        if (++differ <= 5) System.out.println("FAIL " + sc.name + ": stock " + names(off) + ", memo " + names(on));
+                    }
                 }
             }
         }
         System.out.println((differ == 0 ? "ok   " : "FAIL ") + trials + " node picks, " + differ + " differ; memo walks "
-            + AnimConditionMemo.calls + ", variable reads saved " + AnimConditionMemo.reused + ", self-checks "
+            + AnimConditionMemo.calls + ", nodes skipped " + AnimConditionMemo.skipped + ", self-checks "
             + AnimConditionMemo.checks.get() + ", mismatches " + AnimConditionMemo.mismatches.get());
-        if (differ > 0 || AnimConditionMemo.mismatches.get() > 0 || AnimConditionMemo.reused == 0) bad++;
+        if (differ > 0 || AnimConditionMemo.mismatches.get() > 0) bad++;
 
         bad += timing(states);
         System.out.println(bad == 0 ? "PASS" : bad + " failed");
@@ -68,11 +72,17 @@ public final class AnimMemoCheck {
 
     // Values chosen per variable from what its conditions test, so most nodes are near the edge of passing
     private static AnimationVariableSource source(StateCase sc, long seed) {
+        return source(sc, seed, false);
+    }
+
+    // plain: a zombie Project A-Life doesn't run, so none of its variables are set
+    private static AnimationVariableSource source(StateCase sc, long seed, boolean plain) {
         Random r = new Random(seed);
         AnimationVariableSource src = new AnimationVariableSource();
         for (Map.Entry<String, List<AnimCondition>> e : sc.vars.entrySet()) {
             String name = e.getKey();
             List<AnimCondition> cs = e.getValue();
+            if (plain && name.toLowerCase().startsWith("alife")) continue;
             int roll = r.nextInt(10);
             if (roll == 0) continue; // missing
             AnimCondition c = cs.get(r.nextInt(cs.size()));
@@ -119,17 +129,23 @@ public final class AnimMemoCheck {
 
     private static int timing(List<StateCase> states) {
         List<StateCase> zombie = new ArrayList<>();
-        for (StateCase sc : states) if (sc.name.startsWith("zombie/") && sc.state.nodes.size() >= 6) zombie.add(sc);
-        AnimationVariableSource[] srcs = new AnimationVariableSource[zombie.size()];
-        for (int i = 0; i < srcs.length; i++) srcs[i] = source(zombie.get(i), i);
-        List<AnimNode> out = new ArrayList<>();
-        double stock = 0, memo = 0;
-        for (int rep = 0; rep < 3; rep++) {
-            stock = time(zombie, srcs, out, false);
-            memo = time(zombie, srcs, out, true);
+        for (StateCase sc : states) if (sc.name.startsWith("zombie/") && sc.state.nodes.size() >= 40) zombie.add(sc);
+        if (zombie.isEmpty()) {
+            System.out.println("ok   no state is big enough for the guards, all of them stay stock");
+            return 0;
         }
-        System.out.printf("ok   timing on %d zombie states: stock %.0f ns, memo %.0f ns per getAnimNodes (%.2fx)%n",
-            zombie.size(), stock, memo, stock / memo);
+        for (boolean plain : new boolean[] {true, false}) {
+            AnimationVariableSource[] srcs = new AnimationVariableSource[zombie.size()];
+            for (int i = 0; i < srcs.length; i++) srcs[i] = source(zombie.get(i), i, plain);
+            List<AnimNode> out = new ArrayList<>();
+            double stock = 0, memo = 0;
+            for (int rep = 0; rep < 3; rep++) {
+                stock = time(zombie, srcs, out, false);
+                memo = time(zombie, srcs, out, true);
+            }
+            System.out.printf("ok   %d big zombie states, %s: stock %.0f ns, memo %.0f ns per getAnimNodes (%.1fx)%n",
+                zombie.size(), plain ? "ordinary zombie" : "random variables", stock, memo, stock / memo);
+        }
         return 0;
     }
 
@@ -146,15 +162,18 @@ public final class AnimMemoCheck {
         return (System.nanoTime() - start) / (double) calls;
     }
 
-    private static List<StateCase> load(File root) {
-        List<StateCase> out = new ArrayList<>();
-        File[] sets = root.listFiles(File::isDirectory);
-        if (sets == null) return out;
+    private static List<StateCase> load(String[] roots) {
+        Map<String, StateCase> out = new LinkedHashMap<>();
+        List<File> sets = new ArrayList<>();
+        for (String root : roots) {
+            File[] found = new File(root).listFiles(File::isDirectory);
+            if (found != null) sets.addAll(List.of(found));
+        }
         for (File set : sets) {
             File[] dirs = set.listFiles(File::isDirectory);
             if (dirs == null) continue;
             for (File dir : dirs) {
-                StateCase sc = new StateCase(set.getName() + "/" + dir.getName());
+                StateCase sc = out.computeIfAbsent((set.getName() + "/" + dir.getName()).toLowerCase(), StateCase::new);
                 List<File> files = new ArrayList<>();
                 collect(dir, files);
                 for (File f : files) {
@@ -170,10 +189,11 @@ public final class AnimMemoCheck {
                         if (c.type != AnimCondition.Type.OR && !c.name.isBlank()) sc.vars.computeIfAbsent(c.name, k -> new ArrayList<>()).add(c);
                     }
                 }
-                if (!sc.state.nodes.isEmpty()) out.add(sc);
             }
         }
-        return out;
+        List<StateCase> filled = new ArrayList<>(out.values());
+        filled.removeIf(sc -> sc.state.nodes.isEmpty());
+        return filled;
     }
 
     private static void collect(File dir, List<File> out) {

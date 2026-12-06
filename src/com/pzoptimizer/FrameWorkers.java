@@ -1,15 +1,24 @@
 package com.pzoptimizer;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 /**
- * Per-frame fork/join pool for work the game thread splits across cores. The game thread posts a batch of indexed
- * tasks, helps out, and returns once every index is done. Workers spin for a few microseconds after a batch and then
- * sleep, so an idle game costs nothing.
+ * PZO's job system. A job is a task run for every index 0..count-1, spread over the workers.
  *
- * One batch at a time, only started by the game thread. Each batch has its own cursor, so a worker that wakes up late
- * can't grab an index from the next one. A task that throws is recorded and the batch still finishes; the caller
- * decides what that means.
+ * run() is fork/join: the calling thread helps and gets control back once every index is done. submit() returns at once
+ * and the caller joins later, so the game thread can carry on in the meantime. A job can wait for other jobs. Background
+ * jobs only get workers that have no frame work to do, and never more than half of them.
+ *
+ * join() runs whatever the job still needs itself, so a task may start and join jobs of its own. A task must not join
+ * the job it belongs to.
+ *
+ * If a task throws, the other indices still run and join() returns the first failure. Jobs that were waiting for it are
+ * skipped and return the same failure. Workers spin for a few microseconds after their last task and then sleep.
  */
 public final class FrameWorkers {
 
@@ -17,6 +26,7 @@ public final class FrameWorkers {
     public static final class Worker extends Thread {
         final Object[] scratch = new Object[PerThreadScratch.MAX_SLOTS];
         final java.util.ArrayDeque<Object> matrices = new java.util.ArrayDeque<>();
+        final AtomicBoolean parked = new AtomicBoolean();
 
         Worker(Runnable body, String name) {
             super(body, name);
@@ -28,39 +38,130 @@ public final class FrameWorkers {
         void run(int index) throws Throwable;
     }
 
-    private static final class Batch {
-        final Task task;
-        final int count;
-        final AtomicInteger cursor = new AtomicInteger();
-        final AtomicInteger remaining;
-        volatile Throwable failure;
+    public static final class Job {
+        private final Task task;
+        private final int count;
+        private final boolean background;
+        private final AtomicInteger cursor = new AtomicInteger();
+        private final AtomicInteger remaining;
+        private final AtomicInteger blockers;
+        private volatile Job[] after;
+        private List<Job> dependents;
+        private volatile boolean released, done;
+        private volatile Throwable failure;
 
-        Batch(Task task, int count) {
+        private Job(Task task, int count, boolean background, Job[] after) {
             this.task = task;
             this.count = count;
-            this.remaining = new AtomicInteger(count);
+            this.background = background;
+            this.after = after;
+            remaining = new AtomicInteger(count);
+            blockers = new AtomicInteger(after.length + 1);
         }
 
-        void drain() {
-            int i;
-            while ((i = cursor.getAndIncrement()) < count) {
-                try {
-                    task.run(i);
-                } catch (Throwable e) {
-                    if (failure == null) failure = e;
-                } finally {
-                    remaining.decrementAndGet();
+        public boolean isDone() {
+            return done;
+        }
+
+        private boolean hasWork() {
+            return cursor.get() < count;
+        }
+
+        private boolean runNext() {
+            if (!hasWork()) return false;
+            int i = cursor.getAndIncrement();
+            if (i >= count) return false;
+            try {
+                task.run(i);
+            } catch (Throwable e) {
+                fail(e);
+            }
+            if (remaining.decrementAndGet() == 0) complete();
+            return true;
+        }
+
+        private synchronized void fail(Throwable e) {
+            if (failure == null) failure = e;
+        }
+
+        // False once this job is done: the caller then has nothing to wait for
+        private synchronized boolean addDependent(Job job) {
+            if (done) return false;
+            if (dependents == null) dependents = new ArrayList<>(2);
+            dependents.add(job);
+            return true;
+        }
+
+        private void unblock(Throwable upstream) {
+            if (upstream != null) fail(upstream);
+            if (blockers.decrementAndGet() != 0) return;
+            after = null;
+            if (failure != null || count == 0) {
+                complete();
+                return;
+            }
+            released = true;
+            (background ? backgroundJobs : frameJobs).add(this);
+            wake(background ? 1 : Math.min(count, 2));
+        }
+
+        private void complete() {
+            List<Job> next;
+            synchronized (this) {
+                done = true;
+                next = dependents;
+                dependents = null;
+                notifyAll();
+            }
+            if (next != null) {
+                for (Job job : next) job.unblock(failure);
+            }
+        }
+
+        /** Helps until every index is done; returns the first failure, or null. */
+        public Throwable join() {
+            Job[] upstream = after;
+            if (upstream != null) {
+                for (Job job : upstream) job.join();
+            }
+            long start = 0;
+            boolean interrupted = false;
+            while (!done) {
+                if (released && runNext()) continue;
+                long now = System.nanoTime();
+                if (start == 0) start = now;
+                if (now - start < SPIN_NS) {
+                    Thread.onSpinWait();
+                } else if (now - start < YIELD_NS) {
+                    Thread.yield();
+                } else {
+                    interrupted |= napInterrupted();
                 }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+            return failure;
+        }
+
+        // Someone else is on a long task. The timeout is for the job being released while I'm in here.
+        private synchronized boolean napInterrupted() {
+            if (done) return false;
+            try {
+                wait(1);
+                return false;
+            } catch (InterruptedException e) {
+                return true;
             }
         }
     }
 
     private static final int SPIN_NS = 50_000;
+    private static final int YIELD_NS = 1_000_000;
+    private static final Job[] NONE = new Job[0];
 
-    private static final Object lock = new Object();
-    private static volatile Batch current;
-    private static volatile int generation;
-    private static Worker[] workers;
+    private static final ConcurrentLinkedQueue<Job> frameJobs = new ConcurrentLinkedQueue<>();
+    private static final ConcurrentLinkedQueue<Job> backgroundJobs = new ConcurrentLinkedQueue<>();
+    private static final AtomicInteger backgroundRunning = new AtomicInteger();
+    private static volatile Worker[] workers;
 
     private FrameWorkers() {}
 
@@ -73,60 +174,122 @@ public final class FrameWorkers {
         return Math.max(1, Math.min(8, n));
     }
 
-    private static void start() {
-        int n = workerCount();
-        workers = new Worker[n];
-        for (int i = 0; i < n; i++) {
-            Worker w = new Worker(FrameWorkers::workerLoop, "PZO-FrameWorker-" + (i + 1));
-            workers[i] = w;
-            w.start();
+    private static synchronized void start() {
+        if (workers != null) return;
+        Worker[] started = new Worker[workerCount()];
+        for (int i = 0; i < started.length; i++) {
+            started[i] = new Worker(FrameWorkers::workerLoop, "PZO-FrameWorker-" + (i + 1));
         }
-        PZOLogger.success("[FrameWorkers] " + n + " frame worker threads started");
+        workers = started;
+        for (Worker w : started) w.start();
+        PZOLogger.success("[FrameWorkers] " + started.length + " frame worker threads started");
+    }
+
+    /** Starts task(0..count-1) once the given jobs are done, without waiting. */
+    public static Job submit(int count, Task task, Job... after) {
+        return submit(count, task, false, after);
+    }
+
+    /** Like submit, but only on workers with no frame work to do. Keep each index short (a millisecond or two). */
+    public static Job background(int count, Task task, Job... after) {
+        return submit(count, task, true, after);
+    }
+
+    private static Job submit(int count, Task task, boolean background, Job[] after) {
+        if (workers == null) start();
+        Job job = new Job(task, Math.max(0, count), background, after.length == 0 ? NONE : after.clone());
+        for (Job upstream : after) {
+            if (!upstream.addDependent(job)) job.unblock(upstream.failure);
+        }
+        job.unblock(null);
+        return job;
+    }
+
+    static Throwable run(ThreadingDiagnostics.Phase phase, int count, Task task) {
+        return run(count, ThreadingDiagnostics.track(phase, task));
     }
 
     /** Runs task(0..count-1) on the workers and the calling thread; returns the first failure, or null. */
-    public static Throwable run(int count, Task t) {
+    public static Throwable run(int count, Task task) {
         if (count <= 0) return null;
-        if (workers == null) start();
-        Batch b = new Batch(t, count);
-        synchronized (lock) {
-            current = b;
-            generation++;
-            lock.notifyAll();
-        }
-        b.drain();
-        long spinUntil = System.nanoTime() + SPIN_NS;
-        while (b.remaining.get() > 0) {
-            if (System.nanoTime() < spinUntil) {
-                Thread.onSpinWait();
-            } else {
-                Thread.yield();
+        if (count == 1) {
+            try {
+                task.run(0);
+                return null;
+            } catch (Throwable e) {
+                return e;
             }
         }
-        current = null;
-        return b.failure;
+        return submit(count, task, false, NONE).join();
+    }
+
+    // Each woken worker wakes the next, so the game thread only pays for the first two
+    private static void wake(int n) {
+        for (Worker w : workers) {
+            if (n <= 0) return;
+            if (w.parked.get() && w.parked.compareAndSet(true, false)) {
+                LockSupport.unpark(w);
+                n--;
+            }
+        }
+    }
+
+    private static Job next(ConcurrentLinkedQueue<Job> queue) {
+        Job job;
+        while ((job = queue.peek()) != null) {
+            if (job.hasWork()) return job;
+            queue.remove(job);
+        }
+        return null;
+    }
+
+    private static int backgroundLimit() {
+        return Math.max(1, workers.length / 2);
+    }
+
+    private static boolean anyWork() {
+        return next(frameJobs) != null || backgroundRunning.get() < backgroundLimit() && next(backgroundJobs) != null;
+    }
+
+    private static boolean work() {
+        Job job = next(frameJobs);
+        if (job != null) {
+            if (job.count - job.cursor.get() > 1) wake(2);
+            boolean ran = false;
+            while (job.runNext()) ran = true;
+            return ran;
+        }
+        if (next(backgroundJobs) == null) return false;
+        if (backgroundRunning.incrementAndGet() > backgroundLimit()) {
+            backgroundRunning.decrementAndGet();
+            return false;
+        }
+        try {
+            // One index at a time, so frame work gets this worker back in between
+            job = next(backgroundJobs);
+            if (job == null) return false;
+            if (job.count - job.cursor.get() > 1) wake(1);
+            return job.runNext();
+        } finally {
+            backgroundRunning.decrementAndGet();
+        }
     }
 
     private static void workerLoop() {
-        int seen = 0;
+        Worker self = (Worker) Thread.currentThread();
         while (true) {
+            if (work()) continue;
             long spinUntil = System.nanoTime() + SPIN_NS;
-            while (generation == seen && System.nanoTime() < spinUntil) {
-                Thread.onSpinWait();
+            boolean found;
+            while (!(found = anyWork()) && System.nanoTime() < spinUntil) Thread.onSpinWait();
+            if (found) continue;
+            // Parked first, then one more look: a job added in between either shows up here or wakes me
+            self.parked.set(true);
+            if (anyWork()) {
+                self.parked.set(false);
+                continue;
             }
-            if (generation == seen) {
-                synchronized (lock) {
-                    while (generation == seen) {
-                        try {
-                            lock.wait();
-                        } catch (InterruptedException ignored) {
-                        }
-                    }
-                }
-            }
-            seen = generation;
-            Batch b = current;
-            if (b != null) b.drain();
+            while (self.parked.get()) LockSupport.park(self);
         }
     }
 }

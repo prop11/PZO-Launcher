@@ -14,7 +14,7 @@ import java.util.HexFormat;
  */
 final class SourcePins {
     static final int PERCEPTION = 0, APPROACH = 1, HANDLERS = 2, FENCE = 3, HORDE = 4, SEATS = 5, SPEED = 6,
-        SQUARE_LOAD = 7;
+        SQUARE_LOAD = 7, ANIMATION_CLIENT = 8, FOOTSTEPS = 9, EXPERIMENTS = 10, ANIM_TEST = 11, INVESTIGATION = 12;
 
     static final String[] FILES = {
         "media/lua/server/projectalife/senses/alifeperception.lua",
@@ -25,6 +25,11 @@ final class SourcePins {
         "media/lua/shared/projectalife/driving/alifedrivingseats.lua",
         "media/lua/server/projectalife/outposts/alifeoutpostspeed.lua",
         "media/lua/shared/projectalife/core/alifesquareload.lua",
+        "media/lua/client/projectalife/shells/alifeanimationclient.lua",
+        "media/lua/client/projectalife/audio/alifenpcfootsteps.lua",
+        "media/lua/shared/projectalife/core/alifeexperiments.lua",
+        "media/lua/shared/projectalife/experimental/alifeanimtest.lua",
+        "media/lua/server/projectalife/senses/alifeinvestigation.lua",
     };
 
     // A-Life 1.5.4 (the first two are unchanged since 1.5.3)
@@ -37,7 +42,15 @@ final class SourcePins {
         "e7dbfdb2a6e93ee110c21cd893a1e4a908d42dbed5299152cdcb6a2cc0a473a9",
         "29479644888e49e08ce364bdfa66c0ec9f72f81e77770d095b6234fbbf225407",
         "a966f3647ad91ab80904946395fd8c01a69039f7f393101d53a2e11a6b62a1bb",
+        "a36f9affa9f3e3c70803638d9d96d06f2f3d1fea63d45e6928fc285f90f59fc5",
+        "3081e2092f26d2cbd38af0933fb8db2daefd09325f0f95c35555ff52264cb926",
+        "7cdebb1cab0a4268519204aa47c38485e9b25f77c83cd32d89b2a8e34adae046",
+        "2a3cc6d846f224f9232e0f08d01c46048d79f9b4361c574fa6be9a15902d9eba",
+        "d4700c926bfe56541d53331e6094a5420bfb8e50745c33e099f0799c467ec842",
     };
+
+    // A-Life adds rows to its flag list in every release, so only the two functions I copy are pinned there
+    static final String PART_START = "function Experiments.animBlocked(name)", PART_END = "function Experiments.list()";
 
     private static final boolean[] matched = new boolean[FILES.length];
 
@@ -63,10 +76,15 @@ final class SourcePins {
 
     /** Records whether the loaded source matches its pin. The source must already have LF line endings. */
     static boolean check(int file, String normalized, String path) {
-        boolean ok = SHA[file].equals(sha256(normalized));
+        boolean ok = SHA[file].equals(sha256(file == EXPERIMENTS ? part(normalized) : normalized));
         if (!ok) PZOLogger.info("[PZOAmodOptim] Using original Lua for changed source: " + path);
         matched[file] = ok;
         return ok;
+    }
+
+    static String part(String source) {
+        int start = source.indexOf(PART_START), end = source.indexOf(PART_END, Math.max(start, 0));
+        return start < 0 || end < 0 ? "" : source.substring(start, end);
     }
 
     static String sha256(String source) {

@@ -1,13 +1,21 @@
 @echo off
 setlocal DisableDelayedExpansion
-if exist "%~dp0PZO-Setup.exe" (
-    start "" "%~dp0PZO-Setup.exe" %*
-    exit /b 0
-)
-if exist "%~dp0dist\PZO-Setup.exe" (
-    start "" "%~dp0dist\PZO-Setup.exe" %*
-    exit /b 0
-)
-echo PZO-Setup.exe is missing. Extract the Windows installer archive.
+if not exist "%~dp0pzo_windows_setup.ps1" goto extract
+if not exist "%~dp0pzo_windows_core.ps1" goto extract
+if not exist "%~dp0pzo_windows_setup.xaml" goto extract
+
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Unrestricted -STA -File "%~dp0pzo_windows_setup.ps1" %*
+if not errorlevel 1 exit /b 0
+if not "%~1"=="" exit /b 1
+echo.
+echo PZO Setup could not start. See the error above.
+echo If PowerShell says the download is blocked, check the trusted ZIP's
+echo Properties for Unblock, then use Extract All again into a fresh folder.
+pause
+exit /b 1
+
+:extract
+echo Right-click PZO-Setup.zip and choose Extract All.
+echo Open the extracted folder, then double-click install.bat.
 if "%~1"=="" pause
 exit /b 1

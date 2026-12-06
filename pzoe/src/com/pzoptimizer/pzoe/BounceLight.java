@@ -59,6 +59,12 @@ final class BounceLight {
     private static final java.util.Set<Texture> queued = ConcurrentHashMap.newKeySet();
     private static final java.util.ArrayDeque<Texture> toMeasure = new java.util.ArrayDeque<>();
     private static byte[] albedo;
+    // What each albedo slot was last worked out from (a floor texture, or a NO_FLOOR / BARE_GROUND marker) and
+    // measuredCount at the time. Same key and no new measurement since means the slot's colour can't have changed.
+    private static Object[] slotKey;
+    private static int[] slotCount;
+    private static final Object NO_FLOOR = new Object(), BARE_GROUND = new Object();
+    private static final java.util.concurrent.atomic.AtomicInteger measuredCount = new java.util.concurrent.atomic.AtomicInteger();
     private static int albedoRing, scanCursor;
     private static boolean albedoDirty;
     private static long lastAlbedoSend;
@@ -93,6 +99,8 @@ final class BounceLight {
         if (cell == null || pl == null || r <= 0) return;
         if (albedo == null || albedoRing != r) {
             albedo = new byte[r * r * LEVELS * 4];
+            slotKey = new Object[r * r * LEVELS];
+            slotCount = new int[r * r * LEVELS];
             albedoRing = r;
             scanCursor = 0;
         }
@@ -132,10 +140,19 @@ final class BounceLight {
             int x = x0 + rest % side, y = y0 + rest / side;
             int o = ((lvl * r + Math.floorMod(y, r)) * r + Math.floorMod(x, r)) * 4;
             IsoGridSquare sq = cell.getGridSquare(x, y, lvl);
-            byte cr = 0, cg = 0, cb = 0, ca = 0;
+            Texture tex = null;
             if (sq != null) {
                 IsoObject floor = sq.getFloor();
-                Texture tex = floor == null || floor.sprite == null ? null : floor.sprite.getTextureForCurrentFrame(zombie.iso.IsoDirections.N);
+                tex = floor == null || floor.sprite == null ? null : floor.sprite.getTextureForCurrentFrame(zombie.iso.IsoDirections.N);
+            }
+            // Read the count before the lookup: a measurement landing in between only costs a re-check next time
+            Object key = tex != null ? tex : sq != null && lvl == 0 ? BARE_GROUND : NO_FLOOR;
+            int slot = o >> 2, measured = measuredCount.get();
+            if (slotKey[slot] == key && slotCount[slot] == measured) continue;
+            slotKey[slot] = key;
+            slotCount[slot] = measured;
+            byte cr = 0, cg = 0, cb = 0, ca = 0;
+            if (sq != null) {
                 if (tex != null) {
                     float[] st = albedoOf.get(tex);
                     if (st == null && queued.add(tex)) {
@@ -189,6 +206,7 @@ final class BounceLight {
                         } catch (Throwable ignored) {
                         }
                         albedoOf.put(t, st != null ? st : new float[] {0.4f, 0.4f, 0.4f});
+                        measuredCount.incrementAndGet();
                     }
                 }
                 run(this);

@@ -86,8 +86,11 @@ try {
             if ($script:Job) { return }
             try {
                 if ($script:ViewTest.State -eq 0) {
-                    Assert ($script:Pane -eq 'DetectPane' -and $script:Ui.BrandIcon.Source.PixelWidth -eq 48) 'Detection or icon failed.'
-                    Open-Configure
+                    Assert ($script:Pane -eq 'DetectPane' -and $script:Window.Icon.PixelWidth -eq 48 -and $script:Ui.BrandIcon.Source.PixelWidth -eq 96) 'Detection or icon failed.'
+                    $script:SelectedAction = 'repair'
+                    Show-Detect
+                    Assert ($script:Ui.Next.Content -eq 'Review changes') 'The main path should go directly to review.'
+                    $script:Ui.Secondary.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
                 } elseif ($script:ViewTest.State -eq 1) {
                     Assert ($script:Pane -eq 'ConfigurePane') "Configure failed: $($script:Ui.MessageText.Text)"
                     $script:Ui.Secondary.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
@@ -103,7 +106,6 @@ try {
                     $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
                     $stream = [IO.File]::Create($script:ViewTest.Preview)
                     try { $encoder.Save($stream) } finally { $stream.Dispose() }
-                    $script:SelectedAction = 'update'
                     $script:Ui.Next.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
                 } else {
                     Assert ($script:Pane -eq 'ReviewPane') "Review failed: $($script:Ui.MessageText.Text)"

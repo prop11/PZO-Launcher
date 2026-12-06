@@ -10,8 +10,6 @@ import sys
 import shutil
 import zipfile
 import hashlib
-import importlib.util
-import subprocess
 
 # The V1.9.7 release natives for macOS/Linux (Windows ships none: WinApi makes those calls from Java). A rebuilt native
 # must never ship by accident. When pzo_native.c really changes: rebuild in CI and take it with PZO_TAKE_CI_NATIVES=1,
@@ -74,35 +72,25 @@ def add_file_to_archive(zf, fp, arcname):
 
 
 SETUP_SOURCES = ("pzo_setup.py", "pzo_install_core.py", "pzo_launcher_config.py")
-WINDOWS_SETUP = "PZO-Setup.exe"
-# Files pzo_setup.py reads next to itself
+WINDOWS_SETUP = "PZO-Setup.zip"
 SETUP_ASSETS = ("app.ico", "pzo_mascot.png")
+WINDOWS_SETUP_FILES = (
+    "install.bat", "pzo_windows_setup.ps1", "pzo_windows_core.ps1",
+    "pzo_windows_setup.xaml", *SETUP_ASSETS,
+)
 
 
 def build_windows_setup(root_dir, dist_dir):
-    if sys.platform != "win32":
-        sys.exit("Build the standalone Windows setup on Windows.")
-    work = os.path.join(root_dir, "build", "installer")
-    staging = os.path.join(work, "staging")
-    icon = os.path.join(root_dir, "app.ico")
-    data = [arg for name in SETUP_ASSETS for arg in ("--add-data", os.path.join(root_dir, name) + ":.")]
-    subprocess.run([
-        sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile", "--windowed",
-        "--name", "PZO-Setup", "--icon", icon, *data,
-        "--distpath", staging, "--workpath", work, "--specpath", work,
-        os.path.join(root_dir, "pzo_setup.py"),
-    ], cwd=root_dir, check=True)
     os.makedirs(dist_dir, exist_ok=True)
-    os.replace(os.path.join(staging, WINDOWS_SETUP), os.path.join(dist_dir, WINDOWS_SETUP))
+    destination = os.path.join(dist_dir, WINDOWS_SETUP)
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in WINDOWS_SETUP_FILES:
+            add_file_to_archive(archive, os.path.join(root_dir, name), name)
+    print(f"[+] Packaged: {WINDOWS_SETUP} ({os.path.getsize(destination):,} bytes)")
 
 
 def package_client_installers(root_dir, dist_dir):
-    executable = os.path.join(dist_dir, WINDOWS_SETUP)
-    if sys.platform == "win32" and importlib.util.find_spec("PyInstaller"):
-        built = os.path.getmtime(executable) if os.path.isfile(executable) else 0
-        if any(os.path.getmtime(os.path.join(root_dir, name)) > built
-               for name in (*SETUP_SOURCES, "package_release.py", *SETUP_ASSETS)):
-            build_windows_setup(root_dir, dist_dir)
+    build_windows_setup(root_dir, dist_dir)
     for name in (*SETUP_SOURCES, *SETUP_ASSETS, "pzo_optimizer.sh", "pzo_optimizer.command"):
         shutil.copy2(os.path.join(root_dir, name), os.path.join(dist_dir, name))
     archives = {
@@ -112,17 +100,11 @@ def package_client_installers(root_dir, dist_dir):
             "README.md", "README_DOWNGRADE.md", "libpzo_native64.so", "libpzo_native64.dylib",
         ),
     }
-    # Windows ships PZO-Setup.exe as its own release asset, no zip.
-    stale = os.path.join(dist_dir, "PZO-Optimizer-Windows.zip")
-    if os.path.isfile(stale):
-        os.remove(stale)
-    if not os.path.isfile(executable):
-        print("[!] PZO-Setup.exe missing from dist. Build or stage it before release.")
     for archive, names in archives.items():
         destination = os.path.join(dist_dir, archive)
         with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as zf:
             for name in names:
-                roots = [dist_dir, root_dir] if name.endswith((".jar", ".exe")) else [root_dir, dist_dir]
+                roots = [dist_dir, root_dir] if name.endswith(".jar") else [root_dir, dist_dir]
                 source = find_file(name, [*roots, os.path.join(root_dir, "native")])
                 if source:
                     add_file_to_archive(zf, source, name)

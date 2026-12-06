@@ -25,9 +25,12 @@ public final class ParityCheck {
         Path root = Path.of(args[0]);
         check.perception(root);
         check.openings(root);
+        check.presentation(root);
+        check.footsteps();
         check.binding(Path.of(args[1]));
         try {
             GateCheck.run(root);
+            OffloadCheck.run(root);
         } catch (Throwable t) {
             // PZOLogger's uncaught handler drops the trace
             t.printStackTrace(System.out);
@@ -72,7 +75,8 @@ public final class ParityCheck {
         String body = between(source, "                local bodies = snapshot.bodies",
             "\n            end)\n        end\n        table.sort(shortlist", from);
         return eval("return function(snapshot, shell, ox, oy, oz, range, cap, recycle)\n"
-            + "local pzoAmodCellOrder, pzoAmodBuildCells = Perception.cellOrder, Perception.buildCells\n"
+            + "local pzoAmodCellOrder, pzoAmodBuildCells, pzoAmodTakeRow, pzoAmodGiveRow = "
+            + "Perception.cellOrder, Perception.buildCells, Perception.takeRow, Perception.giveRow\n"
             + "Perception.maximumZombieCandidates = cap\n"
             + "local shortlist, shortlistCount, worst = {}, 0, range * range\n"
             + body + "\ntable.sort(shortlist, Perception.nearerFirst)\nreturn shortlist\nend");
@@ -185,6 +189,83 @@ public final class ParityCheck {
         Object count = call(env.rawget("benchQueries"), function, 1000.0);
         if (!Double.valueOf(48_000).equals(count)) throw new AssertionError(count);
         return (System.nanoTime() - start) / 1_000_000.0;
+    }
+
+    private void presentation(Path root) throws Exception {
+        String path = "media/lua/client/ProjectALife/Shells/ALifeAnimationClient.lua";
+        String source = patched(path, Files.readString(root.resolve(path)));
+        eval("""
+            Client = { presented = {}, bandageShown = {}, woundShown = {}, showBandages = function() end }
+            ProjectALife = {}
+            AIFence = { track = function() end, silenceNativeVoice = function() end }
+            function setVariable() end
+            function applyColor() end
+            function noop() end
+            """ + between(source, "local function humanSkinIndex", "local function applyColor", 0)
+            + between(source, "local function presentationSignature", "Client.bandageShown = setmetatable", 0)
+            + """
+            local data = {}
+            local visual = {
+                name = "MaleZombie1", clear = noop, setSkinTextureIndex = noop, removeBlood = noop,
+                removeDirt = noop, setHairModel = noop, setBeardModel = noop,
+                getSkinTexture = function(self) return self.name end,
+                setSkinTextureName = function(self, name) self.name = name end,
+            }
+            local shell = { resetCount = 0, isDead = function() return false end, getModData = function() return data end, setFemaleEtc = noop,
+                getHumanVisual = function(self) return self.visual end, getItemVisuals = function() end,
+                onWornItemsChanged = noop, setDressInRandomOutfit = noop, setPersistentOutfitID = noop,
+                resetModelNextFrame = function(self) self.resetCount = self.resetCount + 1 end }
+            local packet = { uid = "npc-one", generation = 7, presentation = { female = false, skin = 2 } }
+            applyPresentation(shell, packet)
+            assert(Client.presented[shell] == nil, "missing visual committed")
+            shell.visual = visual
+            applyPresentation(shell, packet)
+            assert(Client.presented[shell] ~= nil and visual.name == "MaleBody03", "initial painting")
+            visual.name = "MaleZombie1"
+            applyPresentation(shell, { uid = packet.uid, generation = packet.generation })
+            assert(visual.name == "MaleBody03" and shell.resetCount == 2, "skin did not repair")
+            applyPresentation(shell, packet)
+            assert(shell.resetCount == 2, "unnecessary reset")
+            data.ProjectALifeGeneration = 8
+            visual.name = "MaleZombie1"
+            applyPresentation(shell, { uid = packet.uid, generation = packet.generation })
+            assert(visual.name == "MaleZombie1" and shell.resetCount == 2, "stale identity repainted")
+            """);
+        System.out.println("NPC presentation retried missing visuals and repaired overwritten skin for the same identity");
+    }
+
+    private void footsteps() throws Exception {
+        Object shell = new Object();
+        env.rawset("testFootstepShell", shell);
+        KahluaTable marks = (KahluaTable) eval("""
+            local shell = testFootstepShell
+            local marks = { ProjectALifeUID = "npc", ProjectALifeGeneration = 3 }
+            testFootstepRecord = { shell = shell, marks = marks, generation = 3, human = true }
+            ProjectALife = { AIFence = { owned = { [shell] = true } },
+                NpcFootsteps = { byUid = { npc = testFootstepRecord } } }
+            return marks
+            """);
+        if (!NativeFootsteps.humanStep(env, shell, marks)) throw new AssertionError("owned human step was missed");
+        if (NativeFootsteps.humanStep(env, new Object(), marks)) throw new AssertionError("different zombie was suppressed");
+        marks.rawset("ProjectALifeGeneration", 4.0);
+        if (NativeFootsteps.humanStep(env, shell, marks)) throw new AssertionError("reused zombie was suppressed");
+        marks.rawset("ProjectALifeGeneration", 3.0);
+        eval("testFootstepRecord.human = false");
+        if (NativeFootsteps.humanStep(env, shell, marks)) throw new AssertionError("native-only step was suppressed");
+
+        String name = "zombie/characters/ZombieFootstepManager";
+        ClassLoader parent = ParityCheck.class.getClassLoader();
+        byte[] bytes;
+        try (var input = parent.getResourceAsStream(name + ".class")) {
+            bytes = extension.transform(parent, name, input.readAllBytes());
+        }
+        if (bytes == null) throw new AssertionError("native footstep patch did not apply");
+        class Verifier extends ClassLoader {
+            Verifier() { super(parent); }
+            Class<?> verify() { return defineClass("zombie.characters.ZombieFootstepManager", bytes, 0, bytes.length); }
+        }
+        new Verifier().verify().getDeclaredMethod("playSound", zombie.characters.IsoZombie.class);
+        System.out.println("Native footstep guard checked NPC identity and verified the game bytecode");
     }
 
     private void openings(Path root) throws Exception {
