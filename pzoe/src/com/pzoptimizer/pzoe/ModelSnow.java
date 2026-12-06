@@ -516,6 +516,9 @@ public final class ModelSnow {
     // Render thread. Location per program, re-read twice a second: a rebuild can hand back the same program id
     private static final Map<Integer, float[]> programs = new HashMap<>();
     private static long programsClearedNs;
+    // Nearly every character in a row uses the same program
+    private static int lastProg = -1;
+    private static float[] lastProgLocs;
     private static ModelInstanceRenderData vehicleData;
     private static AnimatedModel.AnimatedModelInstanceRenderData previewData;
 
@@ -525,8 +528,10 @@ public final class ModelSnow {
             programsClearedNs = now;
             programs.clear();
             localLoc.clear();
+            lastProg = -1;
+            lastProgLocs = null;
         }
-        float[] c = programs.get(prog);
+        float[] c = prog == lastProg ? lastProgLocs : programs.get(prog);
         if (c == null) {
             c = new float[] {GL20.glGetUniformLocation(prog, UNIFORM), Float.NaN, Float.NaN, Float.NaN, Float.NaN,
                 GL20.glGetUniformLocation(prog, WET_UNIFORM), Float.NaN, Float.NaN, Float.NaN, Float.NaN,
@@ -537,6 +542,8 @@ public final class ModelSnow {
                 GL20.glGetUniformLocation(prog, WATER_UNIFORM), Float.NaN, Float.NaN, Float.NaN, Float.NaN};
             programs.put(prog, c);
         }
+        lastProg = prog;
+        lastProgLocs = c;
         if (c[0] >= 0f) send(c, 0, d, UNIFORM, 1f);
         if (c[5] >= 0f) send(c, 5, d, WET_UNIFORM, 0f);
         if (c[10] >= 0f) send(c, 10, d, CLIP_UNIFORM, 0f);

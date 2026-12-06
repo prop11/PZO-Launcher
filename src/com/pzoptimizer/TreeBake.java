@@ -12,7 +12,7 @@ import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Bakes distant trees into the chunk texture (JVM_TreeBake, experimental).
+ * Bakes distant trees into the chunk texture (JVM_TreeBake, on by default).
  *
  * FBORenderCell.isTreeRenderedEveryFrame is plain "object instanceof IsoTree", so every tree on screen is drawn on its
  * own every frame, wind or not, near or far. The chunk bake already has a tree path behind it (bakes open an
@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class TreeBake {
 
-    public static volatile boolean active = false;
+    public static volatile boolean active = true;
     public static final AtomicLong treesBaked = new AtomicLong();
 
     private static boolean wasInVehicle;

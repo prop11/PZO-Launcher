@@ -6,6 +6,7 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL21;
+import org.lwjgl.opengl.GL32;
 
 /**
  * How bright the scene is, for PZO Enhancements' Eye Adaptation card (screen.frag declares PZOEye):
@@ -18,8 +19,9 @@ import org.lwjgl.opengl.GL21;
  * brightness stays the game's.
  *
  * The brightness is read from the world image's own mipmaps (the same ones bloom uses): one small level, about 32
- * texels across the visible part, copied into a pixel buffer and read three frames later, so nothing waits on the
- * GPU. Centre-weighted log average, like a camera's metering. Render thread only.
+ * texels across the visible part, copied into a pixel buffer and read three frames later. Each copy has a fence and
+ * the read waits until the GPU has passed it, so a GPU running more than three frames behind skips a read instead of
+ * stalling the render thread. Centre-weighted log average, like a camera's metering. Render thread only.
  */
 final class EyeAdapt {
 
@@ -30,6 +32,8 @@ final class EyeAdapt {
     private static final int[] pboW = new int[RING], pboH = new int[RING], pboPlayer = new int[RING];
     private static final float[][] pboRect = new float[RING][4];
     private static final boolean[] pending = new boolean[RING];
+    private static final long[] fence = new long[RING];
+    static volatile long readsSkipped;
     private static int slot;
 
     private static final float[] cur = new float[4], adapted = new float[4], dark = new float[4];
@@ -58,8 +62,8 @@ final class EyeAdapt {
         if (worldTex != 0 && rect != null && frame != lastFrame[player]) {
             lastFrame[player] = frame;
             try {
-                collect();
-                request(worldTex, frame, player, rect);
+                // Slot still in flight: keep it, try again next frame
+                if (collect()) request(worldTex, frame, player, rect);
             } catch (Throwable t) {
                 // A driver without pixel buffers just leaves the card at the game's exposure
             }
@@ -84,15 +88,24 @@ final class EyeAdapt {
     }
 
     // The oldest buffer, written RING frames ago, read just before it's written again
-    private static void collect() {
+    private static boolean collect() {
         int s = slot;
-        if (!pending[s]) return;
+        if (!pending[s]) return true;
+        if (fence[s] != 0) {
+            int r = GL32.glClientWaitSync(fence[s], 0, 0L);
+            if (r == GL32.GL_TIMEOUT_EXPIRED) {
+                readsSkipped++;
+                return false;
+            }
+            GL32.glDeleteSync(fence[s]);
+            fence[s] = 0;
+        }
         pending[s] = false;
         int prev = GlGet.integer(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbo[s]);
         try {
             mapped = GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY, mapped);
-            if (mapped == null) return;
+            if (mapped == null) return true;
             float lum = average(mapped, pboW[s], pboH[s], pboRect[s]);
             GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
             int p = pboPlayer[s];
@@ -109,6 +122,7 @@ final class EyeAdapt {
         } finally {
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, prev);
         }
+        return true;
     }
 
     private static float average(ByteBuffer b, int w, int h, float[] r) {
@@ -164,6 +178,8 @@ final class EyeAdapt {
                 pboH[s] = h;
             }
             GL11.glGetTexImage(GL11.GL_TEXTURE_2D, level, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
+            if (fence[s] != 0) GL32.glDeleteSync(fence[s]);
+            fence[s] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             System.arraycopy(rect, 0, pboRect[s], 0, 4);
             pboPlayer[s] = player;
             pending[s] = true;
@@ -176,7 +192,7 @@ final class EyeAdapt {
     }
 
     static String stateText() {
-        return "eyeReads=" + reads + ";eyeLum=" + String.format(java.util.Locale.ROOT, "%.3f", Math.exp(cur[0]))
+        return "eyeReads=" + reads + ";eyeSkips=" + readsSkipped + ";eyeLum=" + String.format(java.util.Locale.ROOT, "%.3f", Math.exp(cur[0]))
             + ";eyeAdapted=" + String.format(java.util.Locale.ROOT, "%.3f", Math.exp(adapted[0]));
     }
 }

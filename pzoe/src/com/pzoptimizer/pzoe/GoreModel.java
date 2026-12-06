@@ -462,6 +462,9 @@ public final class GoreModel {
     private static final Map<Integer, int[]> locs = new HashMap<>();
     private static final Map<Integer, float[]> sent = new HashMap<>();
     private static long locsClearedNs;
+    // Nearly every character in a row uses the same program
+    private static int lastProg = -1;
+    private static int[] lastProgLocs;
     private static final FloatBuffer buf = ByteBuffer.allocateDirect(MAX_STUMPS * 8 * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
     /** Program bound (ModelSnow's character, preview and vehicle hooks). */
@@ -472,8 +475,10 @@ public final class GoreModel {
             locsClearedNs = now;
             locs.clear();
             sent.clear();
+            lastProg = -1;
+            lastProgLocs = null;
         }
-        int[] l = locs.get(prog);
+        int[] l = prog == lastProg ? lastProgLocs : locs.get(prog);
         if (l == null) {
             l = new int[] {GL20.glGetUniformLocation(prog, "PZOWound"), GL20.glGetUniformLocation(prog, "PZOGoreInfo"),
                 GL20.glGetUniformLocation(prog, "PZOGoreCut"), GL20.glGetUniformLocation(prog, VEH),
@@ -483,6 +488,8 @@ public final class GoreModel {
                 GL20.glGetUniformLocation(prog, "PZOFlinch")};
             locs.put(prog, l);
         }
+        lastProg = prog;
+        lastProgLocs = l;
         if (l[3] >= 0) {
             ShaderParameter q = d == null ? null : d.properties.GetParameter(VEH);
             if (q != null && q.GetValue() instanceof org.lwjgl.util.vector.Vector4f g) GL20.glUniform4f(l[3], g.x, g.y, g.z, g.w);
