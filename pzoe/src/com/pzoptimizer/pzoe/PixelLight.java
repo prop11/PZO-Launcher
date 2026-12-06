@@ -30,6 +30,7 @@ import zombie.core.textures.TextureDraw;
 import zombie.iso.IsoChunk;
 import zombie.iso.IsoChunkMap;
 import zombie.iso.IsoGridSquare;
+import zombie.iso.SpriteDetails.IsoFlagType;
 import zombie.iso.fboRenderChunk.FBORenderChunk;
 import zombie.iso.fboRenderChunk.FBORenderLevels;
 
@@ -1389,13 +1390,30 @@ public final class PixelLight {
         return r != null && r.def != null && r.def.lightsActive && (sq.hasGridPower() || sq.haveElectricity());
     }
 
+    // The shader shifts every above-ground pixel of a flagged square, not just the plant's, so grass growing against a
+    // fence bent the fence with it whenever someone walked up (Grass Bending is strong). A square with anything
+    // upright that isn't a plant (wall, fence, door, window, solid object) stays put; its grass loses the sway.
     private static boolean hasWindFoliage(IsoGridSquare sq) {
         java.util.List<zombie.iso.IsoObject> objects = com.pzoptimizer.GameCompat.objects(sq);
+        boolean foliage = false;
         for (int i = 0, n = objects.size(); i < n; i++) {
             zombie.iso.IsoObject o = objects.get(i);
-            if (!(o instanceof zombie.iso.objects.IsoTree) && o.getWindRenderEffects() != null) return true;
+            if (o instanceof zombie.iso.objects.IsoTree) continue;
+            if (o.getWindRenderEffects() != null) {
+                foliage = true;
+            } else if (!o.isFloor() && isUpright(o.getProperties())) {
+                return false;
+            }
         }
-        return false;
+        return foliage;
+    }
+
+    private static boolean isUpright(zombie.core.properties.PropertyContainer p) {
+        return p != null && (p.has(IsoFlagType.collideN) || p.has(IsoFlagType.collideW) || p.has(IsoFlagType.WallN)
+            || p.has(IsoFlagType.WallW) || p.has(IsoFlagType.WallNW) || p.has(IsoFlagType.WallSE)
+            || p.has(IsoFlagType.HoppableN) || p.has(IsoFlagType.HoppableW) || p.has(IsoFlagType.doorN)
+            || p.has(IsoFlagType.doorW) || p.has(IsoFlagType.windowN) || p.has(IsoFlagType.windowW)
+            || p.has(IsoFlagType.solid) || p.has(IsoFlagType.solidtrans));
     }
 
     // Render thread GL work, queued in frame order
