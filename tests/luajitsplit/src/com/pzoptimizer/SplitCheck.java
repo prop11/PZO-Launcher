@@ -50,6 +50,9 @@ public final class SplitCheck {
         "mt.__concat = function(a, b) return 'C' end",
         "mt.__index = function(t, k) return k .. '!' end",
         "local function mk(v) return setmetatable({v = v}, mt) end",
+        "local shared = setmetatable({}, {__index = function(t, key) return 'miss_' .. key end})",
+        "local objs = {}",
+        "for i = 1, 100 do objs[i] = {x = i, y = -i} end",
         "local co = coroutine.wrap(function() for i = 1, 100000000 do coroutine.yield(i) end end)",
         "local big",
         "big = function(round)",
@@ -99,6 +102,24 @@ public final class SplitCheck {
             "    local acc = ''",
             "    for key, val in pairs({p = 1}) do acc = acc .. key .. val end",
             "    put(acc)",
+            "    G_ic = (G_ic or 0) + k",
+            "    put(G_ic)",
+            "    local mod = {a = 1}",
+            "    for q = 1, 30 do",
+            "      mod.a = q; put(mod.a)",
+            "      if q == 10 then mod.a = nil; put(mod.a); mod.b = 2 end",
+            "      if q == 20 then rawset(mod, 'a', 'x'); put(mod.a); mod.c = 1; mod.d = 2; mod.e = 3; put(mod.b) end",
+            "    end",
+            "    shared.v = round + k; put(shared.v); shared.v = nil; put(shared.v)",
+            "    local sx = 0",
+            "    for q = 1, #objs do sx = sx + objs[q].x end",
+            "    put(sx)",
+            "    local oldf = string.format",
+            "    string.format = function() return 'F' end",
+            "    put(string.format('%d', 1))",
+            "    string.format = oldf",
+            "    put(string.format('%d', 2))",
+            "    if round % 50 == k then G_ic = nil end",
             "    put(#out)",
             "  end");
     }
@@ -167,6 +188,11 @@ public final class SplitCheck {
             bad++;
         }
         System.out.println("Lua compiler: " + LuaJit.stats() + ", entries " + LuaJit.entries.sum());
+        System.out.println("inline caches: " + LuaInlineCache.report());
+        if (LuaInlineCache.hits == 0) {
+            System.out.println("FAIL inline caches never hit");
+            bad++;
+        }
         if (LuaJit.compiled.sum() == 0) {
             System.out.println("FAIL nothing compiled");
             bad++;
@@ -297,12 +323,53 @@ public final class SplitCheck {
         "  return s",
         "end");
 
+    // Shaped like mod code in game: a _G of thousands of entries, big module tables, globals and module fields read in
+    // hot functions, objects with a dozen fields
+    private static final String MODS = String.join("\n",
+        "for i = 1, 6000 do _G['Junk' .. i] = {i} end",
+        "ALife = {Config = {}, Util = {}, State = {}}",
+        "for i = 1, 400 do ALife['F' .. i] = i; ALife.Config['opt' .. i] = i * 0.5 end",
+        "ALife.Config.range = 30; ALife.Config.enabled = true",
+        "function ALife.Util.dist(a, b) local dx, dy = a.x - b.x, a.y - b.y return math.sqrt(dx * dx + dy * dy) end",
+        "function ALife.Util.ok(n) return n.alive and ALife.Config.enabled and not n.busy end",
+        "local npcs = {}",
+        "for i = 1, 300 do npcs[i] = {x = i % 37, y = i % 53, alive = i % 7 ~= 0, busy = i % 11 == 0, hp = 100, name = 'n' .. i,",
+        "  faction = 'f' .. i % 5, mood = 0, target = nil, last = 0, kind = 'npc', id = i} end",
+        "local player = {x = 10, y = 10}",
+        "return function()",
+        "  local hits = 0",
+        "  for pass = 1, 5 do",
+        "    for i = 1, #npcs do",
+        "      local n = npcs[i]",
+        "      if ALife.Util.ok(n) then",
+        "        local d = ALife.Util.dist(n, player)",
+        "        if d < ALife.Config.range then hits = hits + 1; n.mood = math.min(n.mood + 1, ALife.Config.opt10) end",
+        "        if n.faction == 'f1' and type(n.target) == 'nil' then n.last = math.floor(d) end",
+        "      end",
+        "    end",
+        "  end",
+        "  return hits",
+        "end");
+
     private static int speed() throws Exception {
+        {
+            double stock = time(false, MODS), jit = time(true, MODS);
+            LuaInlineCache.active = false;
+            double noIc = time(true, MODS);
+            LuaInlineCache.active = true;
+            System.out.printf("mod-shaped:   interpreted %.3f ms, compiled %.3f ms per call (%.2fx), without inline caches %.3f ms (%.2fx)%n",
+                stock, jit, stock / jit, noIc, stock / noIc);
+        }
         String src = source(Integer.getInteger("blocks", 8));
         double bigStock = time(false, src), bigJit = time(true, src);
         double hotStock = time(false, HOT), hotJit = time(true, HOT);
-        System.out.printf("big function: interpreted %.3f ms, compiled %.3f ms per call (%.2fx)%n", bigStock, bigJit, bigStock / bigJit);
-        System.out.printf("hot loop:     interpreted %.3f ms, compiled %.3f ms per call (%.2fx)%n", hotStock, hotJit, hotStock / hotJit);
+        LuaInlineCache.active = false;
+        double bigNoIc = time(true, src), hotNoIc = time(true, HOT);
+        LuaInlineCache.active = true;
+        System.out.printf("big function: interpreted %.3f ms, compiled %.3f ms per call (%.2fx), without inline caches %.3f ms (%.2fx)%n",
+            bigStock, bigJit, bigStock / bigJit, bigNoIc, bigStock / bigNoIc);
+        System.out.printf("hot loop:     interpreted %.3f ms, compiled %.3f ms per call (%.2fx), without inline caches %.3f ms (%.2fx)%n",
+            hotStock, hotJit, hotStock / hotJit, hotNoIc, hotStock / hotNoIc);
         System.out.println("Lua compiler: " + LuaJit.stats());
         return 0;
     }

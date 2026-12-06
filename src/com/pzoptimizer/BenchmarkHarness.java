@@ -216,6 +216,11 @@ public final class BenchmarkHarness {
                 FirstBakeBudget.active = "1".equals(cfg.get("firstbake"));
                 notes.add("first bake budget " + (FirstBakeBudget.active ? "on" : "off") + " (firstbake=" + cfg.get("firstbake") + ")");
             }
+            if (cfg.containsKey("luaic")) {
+                luaInlineForced = "1".equals(cfg.get("luaic"));
+                LuaInlineCache.active = luaInlineForced;
+                notes.add("compiled Lua inline caches " + (luaInlineForced ? "on" : "off") + " (luaic=" + cfg.get("luaic") + ")");
+            }
             if (cfg.containsKey("luajit")) {
                 luaJitForced = "1".equals(cfg.get("luajit"));
                 LuaJit.active = luaJitForced;
@@ -357,6 +362,8 @@ public final class BenchmarkHarness {
     static volatile boolean new18ForcedOff = false;
     // Card keys a bench config switched off; the Lua settings sync arrives later and mustn't turn them back on
     static final java.util.Set<String> heldOff = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // luaic=0/1: compiled Lua's inline caches held off or on, like luajit
+    public static volatile Boolean luaInlineForced;
     // luajit=0/1: the Lua compiler held off or on whatever the Lua settings send; null when the run doesn't say
     static volatile Boolean luaJitForced = null;
     static volatile Boolean methodCacheForced = null;
@@ -990,6 +997,7 @@ public final class BenchmarkHarness {
             w.println("  \"lua_sampler\": " + luaSampler + ",");
             w.println("  \"fast_java_calls\": \"" + esc(FastJavaCalls.report()) + "\",");
             w.println("  \"lua_method_cache\": \"" + esc(LuaLookupCache.report()) + "\",");
+            w.println("  \"lua_inline_cache\": \"" + esc(LuaInlineCache.report()) + "\",");
             w.println("  \"translucent_draws_by_reason\": " + TranslucentStats.reasonsJson() + ",");
             w.println("  \"translucent_draws_by_sprite\": " + TranslucentStats.spritesJson() + ",");
             w.println("  \"script_lookup_fills\": " + ScriptLookupCache.fills.sum() + ",");

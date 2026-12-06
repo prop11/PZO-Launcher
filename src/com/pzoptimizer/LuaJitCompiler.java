@@ -49,6 +49,9 @@ final class LuaJitCompiler {
     private static final String DBL = "java/lang/Double";
     static final String FN = "com/pzoptimizer/LuaJit$Fn";
     private static final String JFN = "se/krka/kahlua/vm/JavaFunction";
+    private static final String IC = "com/pzoptimizer/LuaInlineCache";
+    private static final String SITE = IC + "$Site";
+    private static final String SITE_DESC = "L" + SITE + ";";
 
     // Locals of run()
     private static final int THIS = 0, T = 1, CF = 2, DIRECT = 3, K = 4, CL = 5, X = 6, Y = 7, Z = 8, EX = 9, N = 10,
@@ -93,6 +96,7 @@ final class LuaJitCompiler {
     private Label end;
     private int segStart, segEnd;
     private final java.util.BitSet helpers = new java.util.BitSet();
+    private final java.util.BitSet icSites = new java.util.BitSet();
     private int largest;
     int compiledOps, handedBackOps;
 
@@ -206,6 +210,7 @@ final class LuaJitCompiler {
             dispatcher(starts);
         }
         emitHelpers();
+        emitSites();
         cw.visitEnd();
         return measuring ? null : cw.toByteArray();
     }
@@ -341,13 +346,12 @@ final class LuaJitCompiler {
             }
             case GETGLOBAL -> {
                 setPc(i + 1);
-                set(a, () -> {
-                    mv.visitVarInsn(Opcodes.ALOAD, T);
-                    mv.visitVarInsn(Opcodes.ALOAD, CL);
-                    mv.visitFieldInsn(Opcodes.GETFIELD, LCLOSURE, "env", "L" + TABLE + ";");
-                    constant(bx);
-                    tableget();
-                });
+                mv.visitVarInsn(Opcodes.ALOAD, CL);
+                mv.visitFieldInsn(Opcodes.GETFIELD, LCLOSURE, "env", "L" + TABLE + ";");
+                mv.visitVarInsn(Opcodes.ASTORE, X);
+                constant(bx);
+                mv.visitVarInsn(Opcodes.ASTORE, Y);
+                set(a, () -> cachedGet(i));
             }
             case GETTABLE -> {
                 setPc(i + 1);
@@ -356,6 +360,10 @@ final class LuaJitCompiler {
                 rk(c);
                 mv.visitVarInsn(Opcodes.ASTORE, Y);
                 set(a, () -> {
+                    if (c >= 256) {
+                        cachedGet(i);
+                        return;
+                    }
                     mv.visitVarInsn(Opcodes.ALOAD, T);
                     mv.visitVarInsn(Opcodes.ALOAD, X);
                     mv.visitVarInsn(Opcodes.ALOAD, Y);
@@ -392,10 +400,14 @@ final class LuaJitCompiler {
                 mv.visitVarInsn(Opcodes.ASTORE, X);
                 mv.visitVarInsn(Opcodes.ALOAD, CF);
                 mv.visitFieldInsn(Opcodes.PUTSTATIC, HOST, "lastCallFrame", "L" + FRAME + ";");
-                mv.visitVarInsn(Opcodes.ALOAD, T);
-                mv.visitVarInsn(Opcodes.ALOAD, X);
-                mv.visitVarInsn(Opcodes.ALOAD, Y);
-                tableget();
+                if (c >= 256) {
+                    cachedGet(i);
+                } else {
+                    mv.visitVarInsn(Opcodes.ALOAD, T);
+                    mv.visitVarInsn(Opcodes.ALOAD, X);
+                    mv.visitVarInsn(Opcodes.ALOAD, Y);
+                    tableget();
+                }
                 mv.visitVarInsn(Opcodes.ASTORE, Z);
                 set(a, () -> mv.visitVarInsn(Opcodes.ALOAD, Z));
                 set(a + 1, () -> mv.visitVarInsn(Opcodes.ALOAD, X));
@@ -1489,6 +1501,41 @@ final class LuaJitCompiler {
 
     private void tableget() {
         mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, HOST, "tableget", "(L" + OBJ + ";L" + OBJ + ";)L" + OBJ + ";", false);
+    }
+
+    // X[Y] with a constant key: this site's inline cache first (see LuaInlineCache), tableget when it can't answer
+    private void cachedGet(int site) {
+        icSites.set(site);
+        Label done = new Label();
+        mv.visitVarInsn(Opcodes.ALOAD, X);
+        mv.visitVarInsn(Opcodes.ALOAD, Y);
+        mv.visitFieldInsn(Opcodes.GETSTATIC, OWN, "ic" + site, SITE_DESC);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, IC, "get", "(L" + OBJ + ";L" + OBJ + ";" + SITE_DESC + ")L" + OBJ + ";", false);
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitJumpInsn(Opcodes.IFNONNULL, done);
+        mv.visitInsn(Opcodes.POP);
+        mv.visitVarInsn(Opcodes.ALOAD, T);
+        mv.visitVarInsn(Opcodes.ALOAD, X);
+        mv.visitVarInsn(Opcodes.ALOAD, Y);
+        tableget();
+        mv.visitLabel(done);
+    }
+
+    // One static Site per cached read, made when the class initialises
+    private void emitSites() {
+        if (icSites.isEmpty()) return;
+        MethodVisitor clinit = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        clinit.visitCode();
+        for (int s = icSites.nextSetBit(0); s >= 0; s = icSites.nextSetBit(s + 1)) {
+            cw.visitField(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL, "ic" + s, SITE_DESC, null, null).visitEnd();
+            clinit.visitTypeInsn(Opcodes.NEW, SITE);
+            clinit.visitInsn(Opcodes.DUP);
+            clinit.visitMethodInsn(Opcodes.INVOKESPECIAL, SITE, "<init>", "()V", false);
+            clinit.visitFieldInsn(Opcodes.PUTSTATIC, OWN, "ic" + s, SITE_DESC);
+        }
+        clinit.visitInsn(Opcodes.RETURN);
+        clinit.visitMaxs(0, 0);
+        clinit.visitEnd();
     }
 
     private void rawTostring() {

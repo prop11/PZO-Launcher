@@ -21,6 +21,7 @@ Uses the same in-engine BenchmarkHarness route as fsr_compare.py, run twice on b
   pzo_nonewfixes  as pzo, with the flies fix and chunk mip cap off (newfixes=0)
   pzo_treebake  as pzo, with distant trees baked into chunk textures (treebake=1)
   pzo_luajit / pzo_noluajit  as pzo, with the Lua compiler forced on / off (luajit=1 / luajit=0)
+  pzo_luajit_noic  compiler on, its table read inline caches off (luaic=0)
   pzo_noluajit_nocache  compiler off and the Lua method lookup cache off too (methodcache=0)
   pzo_firstbake  as pzo, with distant first bakes spread over frames (firstbake=1)
   pzo_no18  as pzo, with the options new in 1.8 off (new18=0)
@@ -210,6 +211,9 @@ def main():
                     extra["luajit"] = 1
                 if run == "pzo_noluajit":
                     extra["luajit"] = 0
+                if run == "pzo_luajit_noic":
+                    extra["luajit"] = 1
+                    extra["luaic"] = 0
                 if run == "pzo_noluajit_nocache":
                     extra["luajit"] = 0
                     extra["methodcache"] = 0

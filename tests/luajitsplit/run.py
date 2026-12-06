@@ -50,7 +50,7 @@ def main():
         def check(name, jvm, mode, scan_jit):
             nonlocal failed
             print("==", name)
-            cmd = [java, f"-javaagent:{agent}", "-Xss8m", *SHORT_WINDOWS, *jvm]
+            cmd = [java, f"-javaagent:{agent}", "-Xss8m", "--add-opens", "java.base/java.util=ALL-UNNAMED", *SHORT_WINDOWS, *jvm]
             if scan_jit:
                 cmd.append("-XX:+PrintCompilation")
             r = run([*cmd, "-cp", cp, "com.pzoptimizer.SplitCheck", *mode], cwd=work, stdout=PIPE, text=True,

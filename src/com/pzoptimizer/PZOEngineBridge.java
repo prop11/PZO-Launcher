@@ -445,6 +445,9 @@ public class PZOEngineBridge {
             } else if ("JVM_LuaMethodCache".equals(key)) {
                 Boolean forced = BenchmarkHarness.methodCacheForced;
                 LuaLookupCache.active = forced != null ? forced : value;
+            } else if ("JVM_LuaInlineCache".equals(key)) {
+                Boolean forced = BenchmarkHarness.luaInlineForced;
+                LuaInlineCache.active = forced != null ? forced : value;
             } else if ("JVM_LuaDirectCalls".equals(key)) {
                 Boolean forced = BenchmarkHarness.luaDirectForced;
                 LuaJit.directCalls = forced != null ? forced : value;
