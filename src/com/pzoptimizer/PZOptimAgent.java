@@ -36,7 +36,7 @@ public class PZOptimAgent {
         "zombie.core.properties.PropertyContainer", "zombie.core.skinnedmodel.HelperFunctions",
         "zombie.core.skinnedmodel.advancedanimation.AnimatedModel$AnimatedModelInstanceRenderData",
         "zombie.core.skinnedmodel.advancedanimation.AnimationVariableHandlePool",
-        "zombie.core.skinnedmodel.animation.AnimationPlayer",
+        "zombie.core.skinnedmodel.animation.AnimationPlayer", "zombie.core.skinnedmodel.model.VertexBufferObject",
         "zombie.core.skinnedmodel.model.FileTask_AbstractLoadModel",
         "zombie.core.skinnedmodel.model.ModelSlotRenderData", "zombie.core.skinnedmodel.model.SkinningBoneHierarchy",
         "zombie.core.skinnedmodel.population.PopTemplateManager", "zombie.core.textures.Texture",
@@ -706,6 +706,13 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoLightSwitch.hasElectricityAround: per-switch power answer cached for a few frames");
                 }
                 return ls;
+            }
+            if (ModelViewCheckPatch.OWNER.equals(className) && classfileBuffer != null) {
+                byte[] mv = AsmSupport.transform(classfileBuffer, loader, "VertexBufferObject matrix check", ModelViewCheckPatch::patch);
+                if (mv != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched VertexBufferObject.setModelViewProjection: camera matrices compared bit for bit");
+                }
+                return mv;
             }
             if (BoneMapCachePatch.OWNER.equals(className) && classfileBuffer != null) {
                 byte[] bm = AsmSupport.transform(classfileBuffer, loader, "SkinTransformData bone map cache", BoneMapCachePatch::patch);

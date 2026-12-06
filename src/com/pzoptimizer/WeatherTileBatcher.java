@@ -299,23 +299,67 @@ public final class WeatherTileBatcher {
     }
 
     private static void packQuads(ByteBuffer particles, int[] positions, int n, Texture texture) {
-        int bytes = n * 4 * STRIDE;
-        if (staging == null || staging.capacity() < bytes) staging = BufferUtils.createByteBuffer(Math.max(bytes, 1 << 16));
-        staging.clear();
-        float u0 = texture.getXStart(), v0 = texture.getYStart(), u1 = texture.getXEnd(), v1 = texture.getYEnd();
-        for (int j = 0; j < n; j++) {
-            int p = positions[j];
-            float r = particles.getFloat(p + 32), g = particles.getFloat(p + 36), bl = particles.getFloat(p + 40), a = particles.getFloat(p + 44);
-            vertex(particles.getFloat(p), particles.getFloat(p + 4), r, g, bl, a, u0, v0);
-            vertex(particles.getFloat(p + 8), particles.getFloat(p + 12), r, g, bl, a, u1, v0);
-            vertex(particles.getFloat(p + 16), particles.getFloat(p + 20), r, g, bl, a, u1, v1);
-            vertex(particles.getFloat(p + 24), particles.getFloat(p + 28), r, g, bl, a, u0, v1);
-        }
-        staging.flip();
+        pack(particles, positions, n, texture.getXStart(), texture.getYStart(), texture.getXEnd(), texture.getYEnd());
     }
 
-    private static void vertex(float x, float y, float r, float g, float b, float a, float u, float v) {
-        staging.putFloat(x).putFloat(y).putFloat(0.0F).putFloat(r).putFloat(g).putFloat(b).putFloat(a).putFloat(u).putFloat(v);
+    private static final VarHandle FLOAT_BE = MethodHandles.byteArrayViewVarHandle(float[].class, java.nio.ByteOrder.BIG_ENDIAN);
+    private static final VarHandle FLOAT_LE = MethodHandles.byteArrayViewVarHandle(float[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
+    private static java.nio.FloatBuffer stagingFloats;
+    private static float[] packed = new float[0];
+    private static final float[] QUAD = new float[12];
+
+    /*
+     * The quads go into a float array first and into the direct buffer in one copy: putting them one float at a time
+     * paid the buffer's bounds and memory-session checks 36 times a particle. Particle floats are read straight from
+     * the drawer's heap buffer when it has one. Same floats in the same order as before.
+     */
+    static ByteBuffer pack(ByteBuffer particles, int[] positions, int n, float u0, float v0, float u1, float v1) {
+        int floats = n * 4 * (STRIDE / 4);
+        if (staging == null || staging.capacity() < floats * 4) {
+            staging = BufferUtils.createByteBuffer(Math.max(floats * 4, 1 << 16));
+            stagingFloats = staging.asFloatBuffer();
+        }
+        if (packed.length < floats) packed = new float[Math.max(floats, 1 << 14)];
+        float[] out = packed;
+        boolean heap = particles.hasArray() && !particles.isReadOnly();
+        byte[] ba = heap ? particles.array() : null;
+        int base = heap ? particles.arrayOffset() : 0;
+        VarHandle vh = particles.order() == java.nio.ByteOrder.BIG_ENDIAN ? FLOAT_BE : FLOAT_LE;
+        float[] q = QUAD;
+        int w = 0;
+        for (int j = 0; j < n; j++) {
+            int p = positions[j];
+            if (heap) {
+                // Same bounds as getFloat(index): it throws when index + 4 > limit
+                if (p < 0 || p + 48 > particles.limit()) throw new IndexOutOfBoundsException(p);
+                for (int k = 0; k < 12; k++) q[k] = (float) vh.get(ba, base + p + k * 4);
+            } else {
+                for (int k = 0; k < 12; k++) q[k] = particles.getFloat(p + k * 4);
+            }
+            float r = q[8], g = q[9], bl = q[10], a = q[11];
+            w = vertex(out, w, q[0], q[1], r, g, bl, a, u0, v0);
+            w = vertex(out, w, q[2], q[3], r, g, bl, a, u1, v0);
+            w = vertex(out, w, q[4], q[5], r, g, bl, a, u1, v1);
+            w = vertex(out, w, q[6], q[7], r, g, bl, a, u0, v1);
+        }
+        stagingFloats.clear();
+        stagingFloats.put(out, 0, floats);
+        staging.clear();
+        staging.limit(floats * 4);
+        return staging;
+    }
+
+    private static int vertex(float[] o, int w, float x, float y, float r, float g, float b, float a, float u, float v) {
+        o[w] = x;
+        o[w + 1] = y;
+        o[w + 2] = 0.0F;
+        o[w + 3] = r;
+        o[w + 4] = g;
+        o[w + 5] = b;
+        o[w + 6] = a;
+        o[w + 7] = u;
+        o[w + 8] = v;
+        return w + 9;
     }
 
     // No usable shader: same quads through VBORenderer, one per cell, the way stock would have added them

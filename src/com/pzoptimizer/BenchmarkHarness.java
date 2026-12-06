@@ -182,6 +182,11 @@ public final class BenchmarkHarness {
                 heldOff.add("JVM_PaletteBulkCopy");
                 notes.add("bulk matrix palette copy disabled (palette=0)");
             }
+            if ("0".equals(cfg.get("mvcheck"))) {
+                MatrixCheck.active = false;
+                heldOff.add("JVM_MatrixCheck");
+                notes.add("camera matrix bit compare disabled (mvcheck=0)");
+            }
             if ("0".equals(cfg.get("tsort"))) {
                 TranslucentSort.active = false;
                 heldOff.add("JVM_TranslucentSort");
@@ -554,6 +559,9 @@ public final class BenchmarkHarness {
     private static long[] simBase;
     private static long simFrameBase;
 
+    private static long gameWaitNs;
+    private static int gameWaitFrames;
+
     private static void sampleFrame(long now) {
         int fc = IsoCamera.frameState.frameCount;
         if (fc == lastFrameCount) return;
@@ -563,7 +571,12 @@ public final class BenchmarkHarness {
             simBase[simBase.length - 1] = UnseenZombieSimGovernor.zombiesCapped.get();
             simFrameBase = zombie.MovingObjectUpdateScheduler.instance.getFrameCounter();
         }
-        if (lastFrameCount != -1) frameTimes.add(now - lastFrameNs);
+        if (lastFrameCount != -1) {
+            frameTimes.add(now - lastFrameNs);
+            // How long the last frame hand-off waited for the render thread to free a slot
+            gameWaitNs += zombie.core.SpriteRenderer.getWaitTime();
+            gameWaitFrames++;
+        }
         // An unfocused window is scheduled differently by Windows (no foreground boost, often efficiency cores)
         if (!org.lwjglx.opengl.Display.isActive()) unfocusedFrames++;
         lastFrameCount = fc;
@@ -734,6 +747,8 @@ public final class BenchmarkHarness {
                         frameTimes.clear();
                         unfocusedFrames = 0;
                         lastFrameCount = -1;
+                        gameWaitNs = 0;
+                        gameWaitFrames = 0;
                         GpuFrameTimer.start();
                         enter(Phase.ROUTE);
                     }
@@ -816,9 +831,9 @@ public final class BenchmarkHarness {
         zoomJson.append(String.format(Locale.ROOT,
             "    {" + (seg == null ? "" : "\"segment\": \"" + esc(seg) + "\", \"weather\": \"" + (storm ? "storm" : "clear")
                 + "\", \"threat\": " + threat + ", ") + "\"zoom\": %.2f, \"frames\": %d, \"avg_ms\": %.3f, \"avg_fps\": %.1f, \"p99_ms\": %.3f, \"low1_fps\": %.1f, "
-                + "\"unfocused_pct\": %.1f, \"render_thread\": %s, \"shot_noui\": \"%s\", \"shot_ui\": \"%s\"}",
+                + "\"unfocused_pct\": %.1f, \"render_thread\": %s, \"game_thread\": {\"wait_ms\": %.3f}, \"shot_noui\": \"%s\", \"shot_ui\": \"%s\"}",
             zooms[zoomIndex], ft.length, avgMs, avgMs > 0 ? 1000.0 / avgMs : 0, p99, low > 0 ? 1000.0 / low : 0, unfocusedPct,
-            render == null ? "null" : render, shotName(false), shotName(true)));
+            render == null ? "null" : render, gameWaitFrames > 0 ? gameWaitNs / 1e6 / gameWaitFrames : 0.0, shotName(false), shotName(true)));
     }
 
     // threat=1: zombies see, chase and attack the player (only death is prevented), so AI, pathfinding and

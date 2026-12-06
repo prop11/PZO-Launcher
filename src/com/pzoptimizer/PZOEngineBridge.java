@@ -341,6 +341,8 @@ public class PZOEngineBridge {
                 DirectionVectorFix.active = value;
             } else if ("JVM_SkinPrecompute".equals(key)) {
                 BoneBatch.skinPrecompute = value;
+            } else if ("JVM_MatrixCheck".equals(key)) {
+                MatrixCheck.active = value;
             } else if ("JVM_PaletteBulkCopy".equals(key)) {
                 PaletteBuffers.active = value;
             } else if ("JVM_TranslucentSort".equals(key)) {

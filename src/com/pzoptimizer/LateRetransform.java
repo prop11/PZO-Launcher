@@ -20,22 +20,27 @@ final class LateRetransform {
 
     static void check() {
         if (done) return;
-        if (BoneMapCachePatch.applied || ++checks > 3) {
+        boolean bones = BoneMapCachePatch.applied, matrices = ModelViewCheckPatch.applied;
+        if ((bones && matrices) || ++checks > 3) {
             done = true;
             return;
         }
+        if (!bones) retransform(BoneMapCachePatch.OWNER, () -> BoneMapCachePatch.applied);
+        if (!matrices) retransform(ModelViewCheckPatch.OWNER, () -> ModelViewCheckPatch.applied);
+        if (BoneMapCachePatch.applied && ModelViewCheckPatch.applied) done = true;
+    }
+
+    private static void retransform(String owner, java.util.function.BooleanSupplier applied) {
         try {
-            Class<?> c = Class.forName(BoneMapCachePatch.OWNER.replace('/', '.'), false, LateRetransform.class.getClassLoader());
-            if (!BoneMapCachePatch.applied) {
+            Class<?> c = Class.forName(owner.replace('/', '.'), false, LateRetransform.class.getClassLoader());
+            if (!applied.getAsBoolean()) {
                 Instrumentation inst = PZOptimAgent.getInstrumentation();
                 if (inst != null && inst.isModifiableClass(c)) inst.retransformClasses(c);
                 PZOLogger.info("[PZO Agent] " + c.getName() + " came in unpatched; retransformed: "
-                    + (BoneMapCachePatch.applied ? "patched" : "still stock"));
+                    + (applied.getAsBoolean() ? "patched" : "still stock"));
             }
-            if (BoneMapCachePatch.applied) done = true;
         } catch (Throwable t) {
-            PZOLogger.warn("[PZO Agent] late retransform of SkinTransformData failed: " + t);
-            done = true;
+            PZOLogger.warn("[PZO Agent] late retransform of " + owner + " failed: " + t);
         }
     }
 }
