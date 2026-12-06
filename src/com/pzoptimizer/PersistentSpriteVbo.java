@@ -80,6 +80,13 @@ public final class PersistentSpriteVbo {
                 PZOLogger.info("[PersistentSpriteVbo] GLVertexBufferObject isn't hooked (another mod patches it), sprite buffers stay stock");
                 return;
             }
+            if (intelIntegrated()) {
+                if (!announced) {
+                    announced = true;
+                    PZOLogger.info("[PersistentSpriteVbo] Intel integrated graphics, sprite buffers stay stock");
+                }
+                return;
+            }
             org.lwjgl.opengl.GLCapabilities caps = org.lwjgl.opengl.GL.getCapabilities();
             boolean core = caps.OpenGL44;
             if (!core && !caps.GL_ARB_buffer_storage) {
@@ -100,6 +107,16 @@ public final class PersistentSpriteVbo {
         } catch (Throwable t) {
             PZOLogger.warn("[PersistentSpriteVbo] Set-up failed, stock sprite buffers: " + t);
         }
+    }
+
+    // Issue #94: a UHD 620 crashed in Intel's GL driver (ig9icd64, glClear in DeadBodyAtlas) on the first in-game
+    // frame with the persistent ring on. Intel's Windows GL drivers are shaky with persistent mapping, so Intel stays
+    // stock unless it's an Arc card. Read from the live context, so a laptop drawing on its dedicated GPU still gets it.
+    private static boolean intelIntegrated() {
+        String vendor = org.lwjgl.opengl.GL11C.glGetString(org.lwjgl.opengl.GL11C.GL_VENDOR);
+        if (vendor == null || !vendor.toLowerCase(java.util.Locale.ROOT).contains("intel")) return false;
+        String renderer = org.lwjgl.opengl.GL11C.glGetString(org.lwjgl.opengl.GL11C.GL_RENDERER);
+        return renderer == null || !renderer.toLowerCase(java.util.Locale.ROOT).contains("arc");
     }
 
     private static boolean setUp(GLVertexBufferObject b, boolean core) {
