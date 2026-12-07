@@ -734,6 +734,13 @@ public class PZOptimAgent {
                 }
                 return lamp;
             }
+            if (MapCellCheck.OWNER.equals(className) && classfileBuffer != null) {
+                byte[] map = AsmSupport.transform(classfileBuffer, loader, "WorldMapVisited explored-area test", MapCellCheck::patch);
+                if (map != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched WorldMapVisited.hasFlags: explored-area test reads the flags directly");
+                }
+                return map;
+            }
             if ("zombie/iso/LightingJNI$JNILighting".equals(className) && classfileBuffer != null) {
                 byte[] li = AsmSupport.transform(classfileBuffer, loader, "JNILighting light info once", LightInfoOnce::patchLighting);
                 if (li != null) {
@@ -1127,9 +1134,14 @@ public class PZOptimAgent {
                 byte[] cm = AsmSupport.transform(iw != null ? iw : classfileBuffer, loader, "IsoWorld cull score memo", CullScoreMemo::patchSceneCull);
                 if (cm != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoWorld.sceneCullZombies: cull score memo cleared per cull");
-                    return cm;
                 }
-                return iw;
+                byte[] base = cm != null ? cm : iw != null ? iw : classfileBuffer;
+                byte[] ax = AsmSupport.transform(base, loader, "IsoWorld animation skip exemptions", AnimSkipExempt::patch);
+                if (ax != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched IsoWorld.sceneCullZombies: listed mods' characters keep full animation at any distance");
+                    return ax;
+                }
+                return cm != null ? cm : iw;
             }
             if ("zombie/core/skinnedmodel/animation/AnimationPlayer".equals(className) && classfileBuffer != null) {
                 byte[] ap = patchAnimationPlayer(classfileBuffer);

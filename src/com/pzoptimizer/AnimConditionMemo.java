@@ -34,6 +34,8 @@ import zombie.util.StringUtils;
  * ActionParallel uses for its worker reads). Anything else goes through AnimCondition.check as stock. Nodes are sorted by
  * priority, so passing over some never changes where the stock loop stops.
  *
+ * States with nodes from a mod on the card's list (ModAnimNodes.MEMO) always take the stock loop.
+ *
  * One call in CHECK_EVERY is also done the stock way and compared; MAX_MISMATCHES differences turn this off for the
  * session.
  */
@@ -95,13 +97,14 @@ public final class AnimConditionMemo {
         // Per node: its two guards (-1 for none) and the next node with a different one
         final int[][] guard = new int[2][], next = new int[2][];
         boolean usable;
+        int gen;
     }
 
     private static final WeakHashMap<AnimState, Index> indexes = new WeakHashMap<>();
 
     private static Index index(AnimState state) {
         Index x = indexes.get(state);
-        if (x == null || x.size != state.nodes.size()) indexes.put(state, x = build(state.nodes));
+        if (x == null || x.size != state.nodes.size() || x.gen != ModAnimNodes.MEMO.gen()) indexes.put(state, x = build(state.nodes));
         return x;
     }
 
@@ -121,6 +124,9 @@ public final class AnimConditionMemo {
     private static Index build(List<AnimNode> nodes) {
         Index x = new Index();
         int n = x.size = nodes.size();
+        x.gen = ModAnimNodes.MEMO.gen();
+        // A state holding nodes of a mod on the settings screen's list keeps the stock loop
+        if (ModAnimNodes.anyFrom(ModAnimNodes.MEMO, nodes)) return x;
         List<AnimCondition> guards = new ArrayList<>();
         for (int i = 1; i < n; i++) {
             if (nodes.get(i - 1).compareSelectionConditions(nodes.get(i)) < 0) return x;

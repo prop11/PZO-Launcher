@@ -116,11 +116,19 @@ public final class FoliageLod {
                     c.invalidateRenderChunkLevels(zombie.iso.fboRenderChunk.FBORenderChunk.DIRTY_TREES);
                     chunkFlips.incrementAndGet();
                 }
+                // A chunk that's new or just re-baking as far is where TreeBake may decide on live trees
+                if (far && (prev == null || !prev)) TreeBake.chunkTurnedFar(k);
                 seen.put(k, far);
             }
         }
         nextFar = farByChunk;
         farByChunk = seen;
+        TreeBake.endFrame(seen, map);
+    }
+
+    /** Chunk key of a chunk, the same one the far map uses. */
+    static long keyOf(zombie.iso.IsoChunk c) {
+        return key(c.wx, c.wy);
     }
 
     /** JVM_TranslucentNearBake: every loaded chunk re-bakes with the new answer. */

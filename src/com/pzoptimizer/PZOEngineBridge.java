@@ -308,6 +308,8 @@ public class PZOEngineBridge {
                 BoneMapCache.active = value;
             } else if ("JVM_LampLightCheck".equals(key)) {
                 LampLightCheck.active = value;
+            } else if ("JVM_MapCellCheck".equals(key)) {
+                MapCellCheck.active = value;
             } else if ("JVM_BoneBatch".equals(key)) {
                 BoneBatch.setActive(value);
             } else if ("JVM_LuaEventFastPath".equals(key)) {
@@ -359,6 +361,8 @@ public class PZOEngineBridge {
                 WeatherParticleGovernor.active = value;
             } else if ("JVM_ActionReadParallel".equals(key)) {
                 ActionParallel.setActive(value);
+            } else if ("JVM_DistantAnimSkip".equals(key)) {
+                AnimSkipExempt.setStronger(value);
             } else if ("JVM_AnimConditionMemo".equals(key)) {
                 AnimConditionMemo.active = value && !BenchmarkHarness.animMemoForcedOff;
             } else if ("JVM_ChunkBakeBudget".equals(key) || "Combat_BurstSmoother".equals(key)) {
@@ -524,6 +528,8 @@ public class PZOEngineBridge {
                 WorldUpscalerGovernor.setUserScale(value / 100.0f);
             } else if ("JVM_FSRSharpness".equals(key)) {
                 WorldUpscalerGovernor.setSharpness(value / 100.0f);
+            } else if ("JVM_TreeBakePauseKmh".equals(key)) {
+                if (BenchmarkHarness.benchTreePauseKmh < 0) TreeBake.pauseKmh = Math.max(0, value);
             } else if ("JVM_ChunkLoadDistance".equals(key)) {
                 ChunkLoadDistance.setWidth(value);
             } else if ("JVM_CompatMode".equals(key)) {

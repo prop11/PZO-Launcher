@@ -20,6 +20,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * never taken. Trees in chunks FoliageLod counts as far now take it. Near trees keep the stock per-frame path, since
  * those are the ones that fade, peek or sway around the player, and so do XL trees while the player drives, which stock
  * fades in the car's view cone out to 64 tiles. FoliageLod's near/far flips already re-bake the chunk.
+ *
+ * Driving fast (JVM_TreeBakePauseKmh, dashboard speed), a chunk lives on screen for a second or two, and baking its
+ * trees costs more than drawing them for that long. So a chunk that turns far while the car is over that speed keeps
+ * live trees until it re-bakes anyway. The choice is made only where FoliageLod adds a chunk or flips it to far (both
+ * before its next bake) and is undone only together with a re-bake, so the bake and the per-frame draw always agree.
+ * Once the car has been slow for a while those chunks re-bake with their trees, a couple per frame.
  */
 public final class TreeBake {
 
@@ -28,22 +34,78 @@ public final class TreeBake {
 
     private static boolean wasInVehicle;
 
+    // 0 = never pause; else dashboard km/h at which far chunks stop baking their trees
+    public static volatile int pauseKmh = 0;
+    public static final AtomicLong chunksLeftLive = new AtomicLong(), chunksCaughtUp = new AtomicLong();
+    // Slow again for this long (frames at ~60 fps) before live-tree chunks start re-baking
+    private static final int CALM_FRAMES = 120;
+    private static final int CATCH_UP_PER_FRAME = 2;
+    // Game thread only: far chunks drawing their trees live, by FoliageLod key (primitive set: bakes() asks per tree).
+    // In a holder because TreeBake loads while FBORenderCell is being transformed.
+    private static final class Live {
+        static final gnu.trove.set.hash.TLongHashSet SET = new gnu.trove.set.hash.TLongHashSet();
+    }
+    private static boolean fast;
+    private static int calmFrames;
+
     private TreeBake() {}
 
     /** JVM_TreeBake: every loaded chunk re-bakes with the new answer. */
     public static void setActive(boolean value) {
         if (active == value) return;
         active = value;
+        Live.SET.clear();
         FoliageLod.invalidateAllLoaded();
     }
 
     /** Once per frame from FoliageLod.update: getting in or out of a car changes the XL tree answer. */
     static void frame(zombie.characters.IsoPlayer player) {
         if (!active || player == null) return;
-        boolean in = player.getVehicle() != null;
+        zombie.vehicles.BaseVehicle car = player.getVehicle();
+        boolean in = car != null;
         if (in != wasInVehicle) {
             wasInVehicle = in;
             FoliageLod.invalidateAllLoaded();
+        }
+        int limit = pauseKmh;
+        float kmh = in ? Math.abs(car.getCurrentSpeedKmHour()) : 0.0f;
+        if (limit > 0 && kmh >= limit) {
+            fast = true;
+            calmFrames = 0;
+        } else if (fast && (limit <= 0 || kmh < limit * 0.8f)) {
+            fast = false;
+            calmFrames = 0;
+        } else if (!fast) {
+            calmFrames++;
+        }
+    }
+
+    /** From FoliageLod.update: chunk k is new this frame or just flipped to far, i.e. it bakes next with this answer. */
+    static void chunkTurnedFar(long k) {
+        if (active && fast) {
+            if (Live.SET.add(k)) chunksLeftLive.incrementAndGet();
+        } else {
+            Live.SET.remove(k);
+        }
+    }
+
+    /** End of FoliageLod.update: drop chunks that left or went near, and re-bake a few live ones once it's calm. */
+    static void endFrame(java.util.Map<Long, Boolean> far, zombie.iso.IsoChunkMap map) {
+        if (Live.SET.isEmpty()) return;
+        for (gnu.trove.iterator.TLongIterator it = Live.SET.iterator(); it.hasNext(); ) {
+            if (!Boolean.TRUE.equals(far.get(it.next()))) it.remove();
+        }
+        if (fast || calmFrames < CALM_FRAMES || Live.SET.isEmpty()) return;
+        int left = CATCH_UP_PER_FRAME;
+        int n = zombie.iso.IsoChunkMap.chunkGridWidth;
+        for (int y = 0; y < n && left > 0; y++) {
+            for (int x = 0; x < n && left > 0; x++) {
+                zombie.iso.IsoChunk c = map.getChunk(x, y);
+                if (c == null || !Live.SET.remove(FoliageLod.keyOf(c))) continue;
+                c.invalidateRenderChunkLevels(zombie.iso.fboRenderChunk.FBORenderChunk.DIRTY_TREES);
+                chunksCaughtUp.incrementAndGet();
+                left--;
+            }
         }
     }
 
@@ -52,6 +114,7 @@ public final class TreeBake {
         if (!active || !(object instanceof zombie.iso.objects.IsoTree tree)) return false;
         zombie.iso.IsoGridSquare sq = tree.square;
         if (sq == null || sq.chunk == null || !FoliageLod.isFarChunk(sq.chunk)) return false;
+        if (!Live.SET.isEmpty() && Live.SET.contains(FoliageLod.keyOf(sq.chunk))) return false;
         if (wasInVehicle && tree.sprite != null && tree.sprite.name != null && tree.sprite.name.contains("XL")) return false;
         treesBaked.incrementAndGet();
         return true;

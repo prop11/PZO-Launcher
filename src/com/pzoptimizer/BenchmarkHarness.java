@@ -197,6 +197,11 @@ public final class BenchmarkHarness {
                 heldOff.add("JVM_BoneMapCache");
                 notes.add("bone map cache disabled (bonemap=0)");
             }
+            if ("0".equals(cfg.get("mapcell"))) {
+                MapCellCheck.active = false;
+                heldOff.add("JVM_MapCellCheck");
+                notes.add("direct explored-area test disabled (mapcell=0)");
+            }
             if ("0".equals(cfg.get("lamplight"))) {
                 LampLightCheck.active = false;
                 heldOff.add("JVM_LampLightCheck");
@@ -245,6 +250,15 @@ public final class BenchmarkHarness {
             if (cfg.containsKey("treebake")) {
                 TreeBake.active = "1".equals(cfg.get("treebake"));
                 notes.add("tree bake " + (TreeBake.active ? "on" : "off") + " (treebake=" + cfg.get("treebake") + ")");
+            }
+            if (cfg.containsKey("treepause")) {
+                try {
+                    benchTreePauseKmh = Math.max(0, Integer.parseInt(cfg.get("treepause").trim()));
+                    TreeBake.pauseKmh = benchTreePauseKmh;
+                    notes.add("tree bake pause at " + benchTreePauseKmh + " km/h (treepause=" + cfg.get("treepause") + ")");
+                } catch (NumberFormatException e) {
+                    notes.add("treepause=" + cfg.get("treepause") + " is not a number, ignored");
+                }
             }
             if (cfg.containsKey("start")) {
                 String[] p = cfg.get("start").split(",");
@@ -362,6 +376,8 @@ public final class BenchmarkHarness {
     static volatile boolean new18ForcedOff = false;
     // Card keys a bench config switched off; the Lua settings sync arrives later and mustn't turn them back on
     static final java.util.Set<String> heldOff = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // Set by treepause= in pzo-bench.txt; the F10 value is ignored while a bench sets it
+    static volatile int benchTreePauseKmh = -1;
     // luaic=0/1: compiled Lua's inline caches held off or on, like luajit
     public static volatile Boolean luaInlineForced;
     // luajit=0/1: the Lua compiler held off or on whatever the Lua settings send; null when the run doesn't say

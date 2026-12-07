@@ -92,12 +92,12 @@ public class EngineFeaturesTuner {
 
                 try {
                     Field falloffField = perfClass.getField("zombieAnimationSpeedFalloffCount");
-                    falloffField.setInt(null, 4); // frame skip for distant horde zombies
+                    falloffField.setInt(null, AnimSkipExempt.stronger ? AnimSkipExempt.STRONG_FALLOFF : AnimSkipExempt.STOCK_FALLOFF);
                 } catch (Throwable ignored) {}
 
                 try {
                     Field blendField = perfClass.getField("numberZombiesBlended");
-                    blendField.setInt(null, 16); // full blending for the 16 closest zombies
+                    blendField.setInt(null, AnimSkipExempt.stronger ? AnimSkipExempt.STRONG_BLENDED : AnimSkipExempt.STOCK_BLENDED);
                 } catch (Throwable ignored) {}
 
                 // UI FBO is left to display init, probing TextureFBO this early goes wrong

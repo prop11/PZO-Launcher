@@ -70,6 +70,12 @@ public final class ModApi {
             case "mapLoadExempt":
                 MapLoadScriptPacer.setExemptPaths(a == null ? "" : a.toString());
                 return Boolean.TRUE;
+            case "animMemoExempt":
+                ModAnimNodes.setMemoExempt(a == null ? "" : a.toString());
+                return Boolean.TRUE;
+            case "animSkipExempt":
+                ModAnimNodes.setSkipExempt(a == null ? "" : a.toString());
+                return Boolean.TRUE;
             case "luaJitExclude":
                 // The whole list at once: path tokens ("/mods/<folder>/") joined with ;
                 LuaJit.setExcludedPaths(a == null ? java.util.List.of() : java.util.Arrays.asList(a.toString().split(";")));
