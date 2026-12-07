@@ -35,41 +35,22 @@ import java.util.Map;
  */
 public final class LiveProfiler {
 
-    // Checked by the hooks on every call; true while the overlay is open or a recording runs
+    // Checked by the hooks on every call; true while the overlay or profiler window is open or a recording runs
     public static volatile boolean on;
-    private static boolean live, recording;
+    private static boolean live;
+    static boolean recording;
     private static long recordStartNs, recordDurationNs;
     private static boolean reportReady;
     private static String lastExport;
+    // Main loop iterations since start, counted even with the profiler off (ProfilerSystem reads it once a second)
+    static volatile long framesEver;
+    private static long lastServerTick;
 
     // Current frame
     private static long logicStart, renderStart, chunkStart;
-    private static int chunkDepth, luaDepth;
+    private static int chunkDepth;
     private static long logicNs, renderNs, chunkNs, luaLogicNs, luaRenderNs, luaChunkNs;
     private static boolean inLogic, inRender, savedThisFrame;
-    private static Handler frameTop;
-    private static long frameTopNs;
-
-    // Every Lua callback seen, by its compiled function
-    private static final class Handler {
-        final Object prototype;
-        final String event, where;
-        String mod;
-        long frameNs, windowNs, recordNs, slowNs, calls, recCalls;
-        boolean touched;
-        // PZO's own Lua (profiler screen and overlay included) is left out of the mod lists, recording keeps it busy
-        boolean self;
-
-        Handler(Object prototype, String event, String where) {
-            this.prototype = prototype;
-            this.event = event;
-            this.where = where;
-        }
-    }
-
-    private static final IdentityHashMap<Object, Handler> handlers = new IdentityHashMap<>();
-    private static final ArrayList<Handler> touched = new ArrayList<>();
-    private static final Handler[] recent = new Handler[16];
 
     // Ring of recent frames for the overlay (10 s at up to ~800 FPS)
     private static final int RING = 8192;
@@ -188,84 +169,65 @@ public final class LiveProfiler {
         if (on) savedThisFrame = true;
     }
 
-    /** Before a Lua event callback; returns the start time. */
-    public static long luaBegin() {
-        luaDepth++;
-        return System.nanoTime();
+    /** A top-level Lua call just ended (LuaCost); its time is split off update, render or chunk streaming. */
+    static void topLua(long ns) {
+        if (chunkDepth > 0) luaChunkNs += ns;
+        else if (inRender) luaRenderNs += ns;
+        else luaLogicNs += ns;
     }
 
-    /** After a Lua event callback started with luaBegin. */
-    public static void luaEnd(Object closure, String event, long start) {
-        long dt = System.nanoTime() - start;
-        if (--luaDepth > 0) {
-            // A callback that fired another event: that time is already in the outer callback's total
-            attribute(closure, event, dt);
-            return;
-        }
-        if (chunkDepth > 0) luaChunkNs += dt;
-        else if (inRender) luaRenderNs += dt;
-        else luaLogicNs += dt;
-        Handler h = attribute(closure, event, dt);
-        if (h != null && !h.self && h.frameNs > frameTopNs) {
-            frameTop = h;
-            frameTopNs = h.frameNs;
-        }
-    }
-
-    private static Handler attribute(Object closure, String event, long dt) {
-        Object proto = closure;
-        String where = "?";
-        if (closure instanceof se.krka.kahlua.vm.LuaClosure lc && lc.prototype != null) {
-            proto = lc.prototype;
-        }
-        int slot = System.identityHashCode(proto) & 15;
-        Handler h = recent[slot];
-        if (h == null || h.prototype != proto) {
-            h = handlers.get(proto);
-            if (h != null) recent[slot] = h;
-        }
-        if (h == null) {
-            if (proto instanceof se.krka.kahlua.vm.Prototype p) {
-                String file = LuaSource.originPath(p);
-                where = (file == null ? "?" : file.replace('\\', '/')) + ":" + p.name;
-            }
-            h = new Handler(proto, event == null ? "?" : event, where);
-            h.mod = modOf(where);
-            h.self = SELF_MOD.equalsIgnoreCase(h.mod);
-            handlers.put(proto, h);
-            recent[slot] = h;
-        }
-        if (!h.touched) {
-            h.touched = true;
-            touched.add(h);
-        }
-        h.frameNs += dt;
-        h.calls++;
-        if (recording) h.recCalls++;
-        return h;
-    }
+    // Last 60 seconds of frame times for the overview chart: sum, frames and longest frame per second
+    private static final double[] secSum = new double[60];
+    private static final float[] secMax = new float[60];
+    private static final int[] secCount = new int[60], secStamp = new int[60];
+    // Frames with a GC pause against the rest, since the last reset
+    private static long gcFrames, plainFrames;
+    private static double gcFrameMs, plainFrameMs, gcFrameWorst;
+    private static final double[] parts = new double[8];
 
     /** End of every main loop iteration (FrameDropDiagnosticEngine.onFrameTick), with the iteration's length. */
     public static void onFrame(long frameNanos) {
+        framesEver++;
         if (!on) return;
         long now = System.nanoTime();
         if (inLogic) logicEnd();
         if (inRender) renderEnd();
         double ms = frameNanos / 1e6;
         double gc = gcPauseMsSinceLast();
-        double luaMs = (luaLogicNs + luaRenderNs) / 1e6;
-        double chunks = chunkNs / 1e6;
-        double update = Math.max(0, (logicNs - chunkNs - luaLogicNs) / 1e6);
-        double render = Math.max(0, (renderNs - luaRenderNs) / 1e6);
-        double other = Math.max(0, ms - logicNs / 1e6 - renderNs / 1e6);
         // Last on purpose: readers that expect seven parts ignore it. Mod Lua run inside the chunk update (LoadGridsquare)
         // is part of "chunks"; this says how much of it
-        double[] parts = {update, chunks, luaMs, render, other, gc, presentMsSinceLast(), luaChunkNs / 1e6};
+        parts[0] = Math.max(0, (logicNs - chunkNs - luaLogicNs) / 1e6);
+        parts[1] = chunkNs / 1e6;
+        parts[2] = (luaLogicNs + luaRenderNs) / 1e6;
+        parts[3] = Math.max(0, (renderNs - luaRenderNs) / 1e6);
+        parts[4] = Math.max(0, ms - logicNs / 1e6 - renderNs / 1e6);
+        parts[5] = gc;
+        parts[6] = presentMsSinceLast();
+        parts[7] = luaChunkNs / 1e6;
 
         ringEnd[ringHead] = now;
         ringMs[ringHead] = (float) ms;
         ringHead = (ringHead + 1) % RING;
         if (ringCount < RING) ringCount++;
+
+        int sec = (int) (now / 1_000_000_000L), ss = Math.floorMod(sec, 60);
+        if (secStamp[ss] != sec) {
+            secStamp[ss] = sec;
+            secSum[ss] = 0;
+            secMax[ss] = 0;
+            secCount[ss] = 0;
+        }
+        secSum[ss] += ms;
+        secCount[ss]++;
+        secMax[ss] = Math.max(secMax[ss], (float) ms);
+        if (gc > 0) {
+            gcFrames++;
+            gcFrameMs += ms;
+            gcFrameWorst = Math.max(gcFrameWorst, ms);
+        } else {
+            plainFrames++;
+            plainFrameMs += ms;
+        }
 
         windowFrames++;
         for (int i = 0; i < parts.length; i++) windowParts[i] += parts[i];
@@ -286,21 +248,12 @@ public final class LiveProfiler {
             if (recFrames % 30 == 1) sampleContext();
         }
 
-        for (int i = 0, n = touched.size(); i < n; i++) {
-            Handler h = touched.get(i);
-            h.windowNs += h.frameNs;
-            if (recording) {
-                h.recordNs += h.frameNs;
-                if (slow) h.slowNs += h.frameNs;
-            }
-            h.frameNs = 0;
-            h.touched = false;
-        }
-        touched.clear();
+        LuaCost.endFrame(now, slow, recording);
+        LuaGlobalsScan.step();
+        ModChecks.endFrame();
+        if (BlackBox.on) BlackBox.frame(now, frameNanos, parts, LuaCost.loadingNow());
 
         logicNs = renderNs = chunkNs = luaLogicNs = luaRenderNs = luaChunkNs = 0;
-        frameTop = null;
-        frameTopNs = 0;
         savedThisFrame = false;
 
         if (now - windowStart >= 2_000_000_000L) closeWindow(now);
@@ -352,9 +305,10 @@ public final class LiveProfiler {
         row[1] = ms;
         System.arraycopy(parts, 0, row, 2, 6);
         row[8] = savedThisFrame ? 1 : 0;
-        row[9] = frameTopNs / 1e6;
+        row[9] = LuaCost.frameTopNs / 1e6;
         row[10] = parts[7];
-        String top = frameTop == null ? "" : frameTop.mod + "  " + frameTop.event + " " + shortWhere(frameTop.where);
+        LuaCost.Handler ft = LuaCost.frameTop;
+        String top = ft == null ? "" : ft.mod + "  " + ft.label + " " + shortWhere(ft.where);
         int at = 0;
         while (at < slowest.size() && slowest.get(at)[1] >= ms) at++;
         slowest.add(at, row);
@@ -409,26 +363,13 @@ public final class LiveProfiler {
         sb.append('B');
         for (double p : windowParts) sb.append('\t').append(fmt(p / f));
         sb.append('\n');
-        for (Map.Entry<String, Double> e : modTotals(true, f, 5)) {
-            sb.append("M\t").append(clean(e.getKey())).append('\t').append(fmt(e.getValue())).append('\n');
+        for (Object[] e : LuaCost.modTotals(true, 5)) {
+            sb.append("M\t").append(clean((String) e[0])).append('\t').append(fmt((Double) e[1])).append('\n');
         }
         windowSnapshot = sb.toString();
         windowStart = now;
         windowFrames = 0;
         Arrays.fill(windowParts, 0);
-        for (Handler h : handlers.values()) h.windowNs = 0;
-    }
-
-    // Lua milliseconds per frame by mod, costliest first; window or recording totals
-    private static List<Map.Entry<String, Double>> modTotals(boolean window, int frames, int limit) {
-        HashMap<String, Double> byMod = new HashMap<>();
-        for (Handler h : handlers.values()) {
-            long ns = window ? h.windowNs : h.recordNs;
-            if (ns > 0 && !h.self) byMod.merge(h.mod, ns / 1e6 / frames, Double::sum);
-        }
-        List<Map.Entry<String, Double>> list = new ArrayList<>(byMod.entrySet());
-        list.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
-        return list.size() > limit ? list.subList(0, limit) : list;
     }
 
     private static void startRecording(int seconds) {
@@ -453,14 +394,13 @@ public final class LiveProfiler {
         ctxSamples = ctxDriving = ctxRaining = ctxZombiesMax = ctxAnimalsMax = 0;
         ctxZombies = ctxAnimals = 0;
         ctxHeapPeak = 0;
-        for (Handler h : handlers.values()) {
-            h.recordNs = 0;
-            h.slowNs = 0;
-            h.recCalls = 0;
-        }
+        LuaCost.recordingStarted();
         reportReady = false;
         lastExport = null;
         recording = true;
+        // A recording measures even if REC was paused in the window
+        LuaCost.setPaused(false);
+        if (samplingInRecordings) ProfilerSampler.begin(ProfilerSampler.RECORDING);
         refreshOn();
         PZOLogger.info("[LiveProfiler] Recording for " + seconds + " s");
     }
@@ -469,13 +409,33 @@ public final class LiveProfiler {
         if (!recording) return;
         recording = false;
         reportReady = recFrames > 0;
+        ProfilerSampler.end(ProfilerSampler.RECORDING);
         refreshOn();
+        saveHistory();
         PZOLogger.info("[LiveProfiler] Recording finished: " + recFrames + " frames");
+    }
+
+    // JVM_ProfilerSampling: Lua and Java stack samples during recordings
+    static volatile boolean samplingInRecordings = true;
+
+    /** BlackBox switched on or off: it keeps the profiler measuring while it is on. */
+    static void blackBoxChanged() {
+        refreshOn();
+    }
+
+    private static void saveHistory() {
+        try {
+            ProfilerHistory.save(LuaCost.sessionModMs(), LuaCost.modWheres(), LuaCost.sessionFrames());
+        } catch (Throwable t) {
+            PZOLogger.warn("[LiveProfiler] history: " + t);
+        }
     }
 
     private static void refreshOn() {
         boolean was = on;
-        on = live || recording;
+        on = live || recording || BlackBox.on;
+        if (was && !on) saveHistory();
+        LuaCost.setFramed(on);
         if (on && !was) {
             // Start clean: no half-measured frame, fresh counters
             logicNs = renderNs = chunkNs = luaLogicNs = luaRenderNs = luaChunkNs = 0;
@@ -523,6 +483,30 @@ public final class LiveProfiler {
         if (recording) {
             sb.append("R\t").append(fmt((now - recordStartNs) / 1e9)).append('\t').append(fmt(recordDurationNs / 1e9)).append('\n');
         }
+        LuaCost.overview(sb);
+        // W: last 60 seconds, oldest first: seconds ago, average ms, longest ms
+        int sec = (int) (now / 1_000_000_000L);
+        for (int ago = 60; ago >= 1; ago--) {
+            int s = sec - ago, ss = Math.floorMod(s, 60);
+            if (secStamp[ss] != s || secCount[ss] == 0) continue;
+            sb.append("W\t").append(ago).append('\t').append(fmt(secSum[ss] / secCount[ss])).append('\t').append(fmt(secMax[ss])).append('\n');
+        }
+        // D: frames of the last 10 s in 1 ms buckets up to 100 ms (the last one holds everything longer)
+        sb.append('D');
+        for (int b = 0; b < 100; b++) {
+            int c = 0;
+            int top = b == 99 ? liveHist.length : b * 10 + 10;
+            for (int k = b * 10; k < top; k++) c += liveHist[k];
+            sb.append('\t').append(c);
+        }
+        sb.append('\n');
+        // TG: the game's frame limit (0 = none) and the screen's refresh rate
+        int lock = 0;
+        try {
+            lock = zombie.core.PerformanceSettings.instance.isFramerateUncapped() ? 0 : zombie.core.PerformanceSettings.getLockFPS();
+        } catch (Throwable ignored) {
+        }
+        sb.append("TG\t").append(lock).append('\t').append(SmartFpsCap.refreshHz()).append('\n');
         return sb.toString();
     }
 
@@ -606,48 +590,10 @@ public final class LiveProfiler {
             // Mod map-load Lua goes after the top handler so older readers keep their field positions
             sb.append('\t').append(clean(slowestTop.get(i))).append('\t').append(fmt(r[10])).append('\n');
         }
-        // Each mod: ms per frame, share of the time spent in the slowest 1% of frames, calls, its costliest handler
-        HashMap<String, double[]> byMod = new HashMap<>();
-        HashMap<String, Handler> topOf = new HashMap<>();
-        double slowTotal = 0;
-        for (Handler h : handlers.values()) {
-            if (h.recordNs == 0 || h.self) continue;
-            double[] a = byMod.computeIfAbsent(h.mod, k -> new double[3]);
-            a[0] += h.recordNs;
-            a[1] += h.slowNs;
-            a[2] += h.recCalls;
-            Handler t = topOf.get(h.mod);
-            if (t == null || h.recordNs > t.recordNs) topOf.put(h.mod, h);
-        }
-        double slowFrameMs = slowFrameTimeMs();
-        List<Map.Entry<String, double[]>> mods = new ArrayList<>(byMod.entrySet());
-        mods.sort((a, b) -> Double.compare(b.getValue()[0], a.getValue()[0]));
-        for (Map.Entry<String, double[]> e : mods) {
-            double[] a = e.getValue();
-            Handler t = topOf.get(e.getKey());
-            sb.append("M\t").append(clean(e.getKey())).append('\t').append(fmt(a[0] / 1e6 / f)).append('\t')
-                .append(fmt(slowFrameMs > 0 ? 100.0 * a[1] / 1e6 / slowFrameMs : 0)).append('\t').append((long) a[2]).append('\t')
-                .append(clean(t == null ? "" : t.event + " " + shortWhere(t.where))).append('\n');
-        }
-        // Each mod's costliest handlers, so a mod row (and "@game" above all) can be opened up in the report
-        HashMap<String, List<Handler>> handlersOf = new HashMap<>();
-        for (Handler h : handlers.values()) {
-            if (h.recordNs == 0 || h.self) continue;
-            handlersOf.computeIfAbsent(h.mod, k -> new ArrayList<>()).add(h);
-        }
-        for (Map.Entry<String, double[]> e : mods) {
-            List<Handler> list = handlersOf.get(e.getKey());
-            if (list == null) continue;
-            list.sort((a, b) -> Long.compare(b.recordNs, a.recordNs));
-            int keep = Math.min(list.size(), "@game".equals(e.getKey()) ? GAME_HANDLERS_KEPT : MOD_HANDLERS_KEPT);
-            for (int i = 0; i < keep; i++) {
-                Handler h = list.get(i);
-                sb.append("H\t").append(clean(h.mod)).append('\t').append(clean(h.event)).append('\t')
-                    .append(clean(scriptOf(h.where))).append('\t').append(fmt(h.recordNs / 1e6 / f)).append('\t')
-                    .append(fmt(slowFrameMs > 0 ? 100.0 * h.slowNs / 1e6 / slowFrameMs : 0)).append('\t').append(h.recCalls)
-                    .append('\n');
-            }
-        }
+        // Each mod: ms per frame, share of the time spent in the slowest 1% of frames, calls, its costliest handler; then
+        // each mod's costliest handlers, so a mod row (and "@game" above all) can be opened up in the report
+        LuaCost.reportRows(sb, recFrames, slowFrameTimeMs(), GAME_HANDLERS_KEPT, MOD_HANDLERS_KEPT);
+        ProfilerSampler.reportRows(sb);
         return sb.toString();
     }
 
@@ -664,76 +610,108 @@ public final class LiveProfiler {
         return t;
     }
 
-    /** Writes the report as plain text under Zomboid/PZO; returns the path or "". */
+    /**
+     * Writes everything the profiler knows to Zomboid/PZO: profile_<time>.txt for people and .json for tools. The last
+     * recording if there is one, then the live state (since the last reset): mods, scripts, events, spikes, errors,
+     * loading report, network, memory, system and the stack samples. Returns the .txt path or "".
+     */
     private static String export() {
-        String report = reportText();
-        if (report.isEmpty()) return "";
         try {
             File dir = new File(PZOEngineBridge.getZomboidDir(), "PZO");
             if (!dir.isDirectory() && !dir.mkdirs()) return "";
-            File out = new File(dir, "profile_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(new Date()) + ".txt");
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(new Date());
+            File out = new File(dir, "profile_" + stamp + ".txt");
+            String report = reportText();
+            java.util.LinkedHashMap<String, String> live = liveSections();
             try (PrintWriter w = new PrintWriter(out, StandardCharsets.UTF_8)) {
-                w.println("PZO performance recording, PZO " + UpdateChecker.CURRENT_VERSION);
+                w.println("PZO performance profile, PZO " + UpdateChecker.CURRENT_VERSION);
                 w.println("Hardware: " + HardwareProbe.getSummary());
                 w.println();
-                boolean modsHeading = false;
-                String handlerMod = null;
-                for (String line : report.split("\n")) {
-                    String[] c = line.split("\t", -1);
-                    if ("M".equals(c[0]) && !modsHeading) {
-                        modsHeading = true;
-                        w.println();
-                        w.println("Lua event cost by mod (@game = the game's own scripts):");
-                    }
-                    if ("H".equals(c[0]) && c.length > 6) {
-                        if (handlerMod == null) {
-                            w.println();
-                            w.println("Costliest scripts in each mod (event, script:function):");
-                        }
-                        if (!c[1].equals(handlerMod)) {
-                            handlerMod = c[1];
-                            w.println("  " + handlerMod);
-                        }
-                        w.println(String.format(Locale.ROOT, "    %-22s %-60s %8s ms/frame  %6s%% of slowest 1%%  %10s calls",
-                            c[2], c[3], c[4], c[5], c[6]));
-                        continue;
-                    }
-                    switch (c[0]) {
-                        case "S" -> w.println(String.format(Locale.ROOT,
-                            "%s s, %s frames: %s FPS average, 1%% low %s FPS, 99th percentile %s ms, worst %s ms, %s frames over 33 ms, GC pauses %s ms in total (longest %s ms)",
-                            c[7], c[6], c[1], c[2], c[3], c[4], c[5], c[8], c[9]));
-                        case "B" -> {
-                            w.println(String.format(Locale.ROOT,
-                                "Per frame: update %s ms, chunk streaming %s ms (of which other mods' map-load scripts %s ms), Lua events %s ms, render %s ms, other/waiting %s ms, GC %s ms; render thread present %s ms",
-                                c[1], c[2], c.length > 8 ? c[8] : "?", c[3], c[4], c[5], c[6], c[7]));
-                            w.println(MapLoadScriptPacer.summary());
-                            w.println(ShaderPatchHost.summary());
-                        }
-                        case "C" -> w.println(String.format(Locale.ROOT,
-                            "Scene: zombies %s average (%s at most), animals %s average (%s at most), driving %s%% of the time, raining %s%%, Java heap peak %s%% of %s MB",
-                            c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]));
-                        case "K" -> w.println(String.format(Locale.ROOT,
-                            "Smart FPS cap: %s (steady %s FPS, median %s FPS, %s hitch frames for %s s, refresh %s Hz, game limit during recording %s, %s)",
-                            "0".equals(c[1]) ? "none" : c[1] + " FPS", c[2], c[3], c[4], c[5], c[6], "0".equals(c[7]) ? "off" : c[7], c[8]));
-                        case "F" -> w.println(String.format(Locale.ROOT,
-                            "  slow frame at %s s: %s ms (update %s, chunks %s%s, Lua %s, render %s, other %s, GC %s%s)%s",
-                            c[1], c[2], c[3], c[4], c.length > 12 ? " incl. mod map-load scripts " + c[12] : "", c[5], c[6], c[7], c[8], "1".equals(c[9]) ? ", saving" : "",
-                            c.length > 11 && !c[11].isEmpty() ? "  top Lua: " + c[11] + " " + c[10] + " ms" : ""));
-                        case "M" -> w.println(String.format(Locale.ROOT, "  %-40s %8s ms/frame  %6s%% of slowest 1%%  %10s calls  %s",
-                            c[1], c[2], c[3], c[4], c.length > 5 ? c[5] : ""));
-                        default -> { }
-                    }
-                    if ("B".equals(c[0])) {
-                        w.println();
-                        w.println("Slowest frames:");
-                    }
+                if (!report.isEmpty()) {
+                    w.println("=== Last recording ===");
+                    writeRecording(w, report);
+                    w.println();
                 }
+                ProfilerExport.writeLive(w, live);
             }
+            File json = new File(dir, "profile_" + stamp + ".json"), folded = new File(dir, "profile_" + stamp + ".folded");
+            ProfilerExport.writeJson(json, report, live);
+            // Flame graph of the Lua samples, when there are any (open in speedscope.app or flamegraph.pl)
+            ProfilerSampler.writeFolded(folded);
+            ProfilerHtml.write(new File(dir, "profile_" + stamp + ".html"), json, folded);
             lastExport = out.getAbsolutePath();
             return lastExport;
         } catch (Throwable t) {
             PZOLogger.warn("[LiveProfiler] Export failed: " + t);
             return "";
+        }
+    }
+
+    // Live state for the export, one block of rows per tab
+    private static java.util.LinkedHashMap<String, String> liveSections() {
+        java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+        for (String tab : new String[] {"overview", "mods:all", "handlers:all:total::", "events:all", "spikes", "errors", "loading",
+                "net", "memory:all", "system", "java", "cost", "stutters", "problems", "overrides", "controls"}) {
+            m.put(tab, tabText(tab));
+        }
+        return m;
+    }
+
+    private static void writeRecording(PrintWriter w, String report) {
+        boolean modsHeading = false;
+        String handlerMod = null;
+        for (String line : report.split("\n")) {
+            String[] c = line.split("\t", -1);
+            if ("M".equals(c[0]) && !modsHeading) {
+                modsHeading = true;
+                w.println();
+                w.println("Lua cost by mod, every call from the game into Lua, self time (@game = the game's own scripts):");
+            }
+            if ("H".equals(c[0]) && c.length > 6) {
+                if (handlerMod == null) {
+                    w.println();
+                    w.println("Costliest scripts in each mod (event or caller, script:function):");
+                }
+                if (!c[1].equals(handlerMod)) {
+                    handlerMod = c[1];
+                    w.println("  " + handlerMod);
+                }
+                w.println(String.format(Locale.ROOT, "    %-22s %-60s %8s ms/frame  %6s%% of slowest 1%%  %10s calls",
+                    c[2], c[3], c[4], c[5], c[6]));
+                continue;
+            }
+            switch (c[0]) {
+                case "S" -> w.println(String.format(Locale.ROOT,
+                    "%s s, %s frames: %s FPS average, 1%% low %s FPS, 99th percentile %s ms, worst %s ms, %s frames over 33 ms, GC pauses %s ms in total (longest %s ms)",
+                    c[7], c[6], c[1], c[2], c[3], c[4], c[5], c[8], c[9]));
+                case "B" -> {
+                    w.println(String.format(Locale.ROOT,
+                        "Per frame: update %s ms, chunk streaming %s ms (of which other mods' map-load scripts %s ms), Lua %s ms, render %s ms, other/waiting %s ms, GC %s ms; render thread present %s ms",
+                        c[1], c[2], c.length > 8 ? c[8] : "?", c[3], c[4], c[5], c[6], c[7]));
+                    w.println(MapLoadScriptPacer.summary());
+                    w.println(ShaderPatchHost.summary());
+                }
+                case "C" -> w.println(String.format(Locale.ROOT,
+                    "Scene: zombies %s average (%s at most), animals %s average (%s at most), driving %s%% of the time, raining %s%%, Java heap peak %s%% of %s MB",
+                    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]));
+                case "K" -> w.println(String.format(Locale.ROOT,
+                    "Smart FPS cap: %s (steady %s FPS, median %s FPS, %s hitch frames for %s s, refresh %s Hz, game limit during recording %s, %s)",
+                    "0".equals(c[1]) ? "none" : c[1] + " FPS", c[2], c[3], c[4], c[5], c[6], "0".equals(c[7]) ? "off" : c[7], c[8]));
+                case "F" -> w.println(String.format(Locale.ROOT,
+                    "  slow frame at %s s: %s ms (update %s, chunks %s%s, Lua %s, render %s, other %s, GC %s%s)%s",
+                    c[1], c[2], c[3], c[4], c.length > 12 ? " incl. mod map-load scripts " + c[12] : "", c[5], c[6], c[7], c[8], "1".equals(c[9]) ? ", saving" : "",
+                    c.length > 11 && !c[11].isEmpty() ? "  top Lua: " + c[11] + " " + c[10] + " ms" : ""));
+                case "M" -> w.println(String.format(Locale.ROOT, "  %-40s %8s ms/frame  %6s%% of slowest 1%%  %10s calls  %s",
+                    c[1], c[2], c[3], c[4], c.length > 5 ? c[5] : ""));
+                default -> {
+                    String extra = ProfilerExport.recordingLine(c);
+                    if (extra != null) w.println(extra);
+                }
+            }
+            if ("B".equals(c[0])) {
+                w.println();
+                w.println("Slowest frames:");
+            }
         }
     }
 
@@ -769,6 +747,89 @@ public final class LiveProfiler {
                 case "export" -> {
                     return export();
                 }
+                // The profiler window: one tab's rows, see tabText
+                case "tab" -> {
+                    return tabText(arg == null ? "" : arg.toString());
+                }
+                case "reset" -> {
+                    resetAll();
+                    return Boolean.TRUE;
+                }
+                case "pause" -> {
+                    LuaCost.setPaused(Boolean.TRUE.equals(arg));
+                    return Boolean.TRUE;
+                }
+                case "allocs" -> {
+                    LuaCost.allocs = Boolean.TRUE.equals(arg);
+                    return Boolean.TRUE;
+                }
+                case "spikeMs" -> {
+                    if (arg instanceof Number n) LuaCost.spikeNs = (long) (Math.max(0.5, Math.min(1000, n.doubleValue())) * 1e6);
+                    return Boolean.TRUE;
+                }
+                case "clearErrors" -> {
+                    LuaCost.clearErrors();
+                    return Boolean.TRUE;
+                }
+                case "scan" -> {
+                    LuaGlobalsScan.start();
+                    return Boolean.TRUE;
+                }
+                // Lua and Java stack samples while the window's Java tab is open
+                case "sampler" -> {
+                    if (Boolean.TRUE.equals(arg)) ProfilerSampler.begin(ProfilerSampler.WINDOW);
+                    else ProfilerSampler.end(ProfilerSampler.WINDOW);
+                    return Boolean.TRUE;
+                }
+                // A dedicated server draws no frames; its Lua sends one per OnTick while an admin watches remotely
+                case "serverTick" -> {
+                    long now = System.nanoTime();
+                    if (lastServerTick > 0 && now - lastServerTick < 1_000_000_000L) onFrame(now - lastServerTick);
+                    lastServerTick = now;
+                    return Boolean.TRUE;
+                }
+                // Stutter recorder: on, off, snap, clear, or the auto threshold in ms
+                case "bb" -> {
+                    String a = arg == null ? "" : arg.toString();
+                    switch (a) {
+                        case "on" -> BlackBox.setOn(true);
+                        case "off" -> BlackBox.setOn(false);
+                        case "snap" -> {
+                            return (double) BlackBox.snapshot();
+                        }
+                        case "clear" -> BlackBox.clear();
+                        default -> {
+                            try {
+                                BlackBox.autoMs = Math.max(20, Math.min(5000, Double.parseDouble(a)));
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    }
+                    return Boolean.TRUE;
+                }
+                // Throttle / mute one handler (HandlerControl.command)
+                case "hc" -> {
+                    HandlerControl.command(arg == null ? "" : arg.toString());
+                    return Boolean.TRUE;
+                }
+                // PZOApi.profileBegin / profileEnd
+                case "zb" -> {
+                    LuaCost.zoneBegin(arg == null ? "?" : arg.toString());
+                    return Boolean.TRUE;
+                }
+                case "ze" -> {
+                    LuaCost.zoneEnd();
+                    return Boolean.TRUE;
+                }
+                case "overscan" -> {
+                    OverrideScan.scan();
+                    return Boolean.TRUE;
+                }
+                case "flags" -> {
+                    return (LuaCost.paused() ? "paused " : "") + (LuaCost.allocs ? "allocs " : "") + (recording ? "recording " : "")
+                        + (ProfilerSampler.running() ? "sampling " : "") + (LuaGlobalsScan.running() ? "scanning " : "")
+                        + (BlackBox.on ? "blackbox " : "") + (HandlerControl.any ? "controls " : "");
+                }
                 default -> {
                     return Boolean.FALSE;
                 }
@@ -779,10 +840,70 @@ public final class LiveProfiler {
         }
     }
 
+    /**
+     * One tab of the profiler window (or a server's reply to an admin's window). Names: overview, mods:live|all,
+     * handlers:live|all:sort:mod:label, events:live|all, spikes, errors, loading, net, memory:live|all, system, java, cost.
+     */
+    static String tabText(String tab) {
+        String[] a = tab.split(":", -1);
+        boolean live = a.length < 2 || !"all".equals(a[1]);
+        StringBuilder sb = new StringBuilder(4096);
+        switch (a[0]) {
+            case "overview" -> sb.append(liveText());
+            case "mods" -> LuaCost.mods(sb, live);
+            case "handlers" -> LuaCost.handlers(sb, live, a.length > 2 ? a[2] : "total", a.length > 3 ? a[3] : "", a.length > 4 ? a[4] : "");
+            case "events" -> LuaCost.events(sb, live);
+            case "spikes" -> LuaCost.spikes(sb);
+            case "errors" -> LuaCost.errors(sb);
+            case "loading" -> LuaCost.loading(sb);
+            case "net" -> LuaCost.net(sb);
+            case "memory" -> {
+                LuaCost.allocations(sb, live);
+                LuaGlobalsScan.rows(sb);
+            }
+            case "system" -> {
+                ProfilerSystem.rows(sb);
+                sb.append("GF\t").append(gcFrames).append('\t').append(fmt(gcFrames > 0 ? gcFrameMs / gcFrames : 0)).append('\t')
+                    .append(fmt(gcFrameWorst)).append('\t').append(fmt(plainFrames > 0 ? plainFrameMs / plainFrames : 0)).append('\n');
+                sb.append(windowSnapshot);
+            }
+            case "java" -> ProfilerSampler.rows(sb);
+            case "stutters" -> BlackBox.rows(sb);
+            case "stutter" -> BlackBox.detail(sb, a.length > 1 ? parseIntOr(a[1], -1) : -1, a.length > 2 ? parseIntOr(a[2], -1) : -1);
+            case "problems" -> {
+                ModChecks.rows(sb);
+                LuaCost.errorTime(sb);
+                ProfilerHistory.rows(sb);
+                LuaGlobalsScan.growthRows(sb);
+            }
+            case "overrides" -> OverrideScan.rows(sb);
+            case "source" -> ProfilerSampler.source(sb, a.length > 1 ? parseIntOr(a[1], -1) : -1);
+            case "controls" -> HandlerControl.rows(sb);
+            case "cost" -> sb.append("CO\t").append(fmt(LuaCost.costMsPerFrame())).append('\t').append(fmt(LuaCost.selfMsPerFrame()))
+                .append('\t').append(LuaCost.liveFrames()).append('\n');
+            default -> { }
+        }
+        return sb.toString();
+    }
+
+    private static void resetAll() {
+        LuaCost.reset();
+        gcFrames = plainFrames = 0;
+        gcFrameMs = plainFrameMs = gcFrameWorst = 0;
+        Arrays.fill(secStamp, 0);
+        ringCount = 0;
+        ProfilerSampler.clear(ProfilerSampler.WINDOW);
+    }
+
     // Helpers
 
-    // My Lua mod's folder, as modOf returns it for both the Workshop staging copy and the subscribed one
-    private static final String SELF_MOD = "MPOptimiser";
+    static int parseIntOr(String s, int or) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return or;
+        }
+    }
 
     // Mod folder from a Lua file path; "@game" for the game's own scripts
     static String modOf(String where) {
@@ -796,7 +917,7 @@ public final class LiveProfiler {
         return "@other";
     }
 
-    private static String shortWhere(String where) {
+    static String shortWhere(String where) {
         int slash = where.lastIndexOf('/');
         return slash >= 0 ? where.substring(slash + 1) : where;
     }
@@ -807,12 +928,12 @@ public final class LiveProfiler {
         return m >= 0 ? where.substring(m + 10) : shortWhere(where);
     }
 
-    private static String clean(String s) {
+    static String clean(String s) {
         return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ');
     }
 
     // Two decimals without String.format, which is slow enough to show up in the overlay
-    private static String fmt(double v) {
+    static String fmt(double v) {
         if (Double.isNaN(v) || Double.isInfinite(v)) return "0.00";
         long c = Math.round(Math.abs(v) * 100.0);
         long frac = c % 100;

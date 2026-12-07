@@ -91,6 +91,47 @@ Events.OnZombieUpdate.Add(onZombieUpdate)
 if PZOApi then PZOApi.exemptHandler(onZombieUpdate) end
 ```
 
+### Handler wrappers
+
+If your mod wraps other mods' event handlers (a profiler, an error catcher), PZO sees every wrapped handler as
+yours: pacing exemptions and the PZO profiler then point at your mod. Tell PZO which function each wrapper calls:
+
+| Function | Effect |
+|---|---|
+| `PZOApi.wrapHandler(wrapper, original)` | PZO treats `wrapper` as `original` and its mod, for pacing and in the profiler. Chains of wrappers are followed. |
+
+```lua
+local function wrap(fn)
+    local w = function(...) return fn(...) end
+    if PZOApi and PZOApi.wrapHandler then PZOApi.wrapHandler(w, fn) end
+    return w
+end
+```
+
+### Profiler zones
+
+Time parts of your own code in the PZO profiler (F9). Zones show in the Scripts and Zones tabs as kind "Zone", charged
+to your mod, and their time is taken out of the function around them.
+
+| Function | Effect |
+|---|---|
+| `PZOApi.profileBegin(name)` | Starts a zone. Needs a `profileEnd` in the same function call; one left open is closed when that call returns. |
+| `PZOApi.profileEnd()` | Ends the innermost zone. |
+| `PZOApi.benchable(name, fn)` | Lists `fn` in the Zones tab with a "Time it" button. Only for functions that are safe to call many times with no arguments. |
+| `PZOApi.bench(name)` | Runs a registered function for about 50 ms and returns the average in microseconds and the run count, or nil and the error. |
+
+Each `profileBegin` / `profileEnd` costs about a microsecond with the profiler closed, so keep them out of loops that
+run thousands of times a frame.
+
+```lua
+function MyMod.update()
+    PZOApi.profileBegin("pathing")
+    MyMod.updatePaths()
+    PZOApi.profileEnd()
+end
+PZOApi.benchable("MyMod.scoreTile", function() MyMod.scoreTile(100, 100) end)
+```
+
 ### Zombies
 
 Mark zombies that your mod drives from Lua (NPCs, special infected, bosses). PZO then updates a marked zombie like

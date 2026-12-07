@@ -424,7 +424,8 @@ public class PZOptimAgent {
                     boolean done = ModelShadersAhead.patchLoadingDone(n);
                     boolean bar = ShaderCacheBar.patchBeforeEndFrameUI(n, "render", "()V");
                     boolean hold = ModelShadersAhead.patchLoadingHold(n);
-                    return done || bar || hold;
+                    boolean load = LuaCostPatch.patchGameLoading(n);
+                    return done || bar || hold || load;
                 });
                 if (gl != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched GameLoadingState: model shaders made ahead once loaded, progress bar armed");
@@ -602,13 +603,17 @@ public class PZOptimAgent {
                 return proto;
             }
             if ("se/krka/kahlua/vm/KahluaThread".equals(className) && classfileBuffer != null) {
-                boolean[] done = new boolean[3];
+                boolean[] done = new boolean[4];
                 byte[] thread = AsmSupport.transform(classfileBuffer, loader, "KahluaThread Lua compiler hook and method lookup cache", n -> {
                     done[0] = LuaJitPatch.patchThread(n);
                     done[1] = LuaLookupPatch.patchThread(n);
                     done[2] = LuaBreakpointSkip.patchThread(n);
-                    return done[0] || done[1] || done[2];
+                    done[3] = LuaCostPatch.patchThread(n);
+                    return done[0] || done[1] || done[2] || done[3];
                 });
+                if (thread != null && done[3]) {
+                    PZOLogger.success("[PZO Agent] ASM-patched KahluaThread pcall family: every Java-to-Lua call can be timed by the profiler");
+                }
                 if (thread != null && done[2]) {
                     PZOLogger.success("[PZO Agent] ASM-patched KahluaThread.luaMainloop: -debug breakpoint lookup skipped while none are set");
                 }
@@ -1173,6 +1178,11 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched LuaManager.init: PZO globals bound into every new Lua state before mods load");
                     lm = li;
                 }
+                byte[] lr = AsmSupport.transform(lm != null ? lm : classfileBuffer, loader, "LuaManager loading report", LuaCostPatch::patchLuaInit);
+                if (lr != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched LuaManager.init: the profiler's loading report starts with each Lua load");
+                    lm = lr;
+                }
                 byte[] cu = AsmSupport.transform(lm != null ? lm : classfileBuffer, loader, "LuaManager companion UI", LuaInitHook::patchLoadDirBase);
                 if (cu != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched LuaManager.LoadDirBase: PZO panel loads on servers without the Lua mod");
@@ -1235,6 +1245,13 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched FBORenderChunk.endRenderThread: chunk mip chain capped at " + ChunkMipLimit.maxLevel + " levels");
                 }
                 return mip;
+            }
+            if ("zombie/Lua/LuaManager$GlobalObject".equals(className) && classfileBuffer != null) {
+                byte[] go = AsmSupport.transform(classfileBuffer, loader, "LuaManager.GlobalObject network commands", LuaCostPatch::patchSendCommands);
+                if (go != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched sendClientCommand / sendServerCommand: the profiler counts mods' network commands");
+                }
+                return go;
             }
             if ("zombie/Lua/Event".equals(className) && classfileBuffer != null) {
                 byte[] ev = AsmSupport.transform(classfileBuffer, loader, "Lua Event.trigger", LuaEventPatches::patchEvent);

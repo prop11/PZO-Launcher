@@ -11,7 +11,9 @@ enum LaunchOptimization {
     ATLAS_SPRITE_BATCH("AtlasSpriteBatch", "atlasSpriteBatch", false),
     PLAYER_SIGHT_BATCH("PlayerSightBatch", "playerSightBatch", false),
     RETAINED_PANEL_DRAW("RetainedPanelDraw", "retainedPanelDraw", false),
-    BLOOD_TEXTURE_APPEND("BloodTextureAppend", "bloodTextureAppend", false);
+    BLOOD_TEXTURE_APPEND("BloodTextureAppend", "bloodTextureAppend", false),
+    // The profiler's loading report times every Lua file and handler until the game starts (LuaCost)
+    PROFILER_LOAD_REPORT("ProfilerLoadReport", "disableProfilerLoadReport", true);
 
     final String key;
     private final String property;

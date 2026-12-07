@@ -149,6 +149,12 @@ public final class LuaEventPatches {
         if ("OnTick".equals(name)) {
             zombieLODTick++;
         }
+        if (LuaCost.on) {
+            LuaCost.eventSeen(name);
+            ModChecks.trigger(name);
+        }
+        if (ModChecks.baselineDue != 0 && "OnTick".equals(name)) ModChecks.baselineTick();
+        else if ("OnGameStart".equals(name)) ModChecks.gameStarted();
         if (depth < eventStack.length) eventStack[depth] = name;
         depth++;
     }
@@ -166,6 +172,7 @@ public final class LuaEventPatches {
     }
 
     public static boolean isModClosure(Object closure) {
+        if (ModApi.anyWrapper) closure = ModApi.originalOf(closure);
         if (!(closure instanceof se.krka.kahlua.vm.LuaClosure lc)) return false;
         if (lc.prototype == null) return false;
         Boolean cached = modPrototypeCache.get(lc.prototype);
@@ -290,19 +297,13 @@ public final class LuaEventPatches {
         // A loaded ZombieBuddy mod hooks Event.trigger too (pacing broke a 3D camera mod's left click, #41): every
         // callback runs as stock, only the profiler still times it
         if (ZombieBuddyCompat.eventTriggerShared) {
-            if (LiveProfiler.on) {
-                long t0 = LiveProfiler.luaBegin();
-                try {
-                    caller.protectedCallVoid(thread, closure, params);
-                } finally {
-                    LiveProfiler.luaEnd(closure, event, t0);
-                }
-            } else {
-                caller.protectedCallVoid(thread, closure, params);
-            }
+            if (LuaCost.on) label(event, params);
+            caller.protectedCallVoid(thread, closure, params);
             return;
         }
 
+        // Throttled or muted from the profiler window
+        if (HandlerControl.any && HandlerControl.skip(closure, event)) return;
         // Mod LoadGridsquare handlers: queued and run after the chunk update under a time budget
         if (MapLoadScriptPacer.defer(caller, thread, closure, event, params)) return;
 
@@ -343,13 +344,10 @@ public final class LuaEventPatches {
             }
         }
 
-        if (LiveProfiler.on) {
-            long t0 = LiveProfiler.luaBegin();
-            try {
-                caller.protectedCallVoid(thread, closure, params);
-            } finally {
-                LiveProfiler.luaEnd(closure, event, t0);
-            }
+        if (LuaCost.on) {
+            // KahluaThread's pcall times it (LuaCostPatch); this only names it
+            label(event, params);
+            caller.protectedCallVoid(thread, closure, params);
             return;
         }
         if (!timing) {
@@ -370,6 +368,16 @@ public final class LuaEventPatches {
             long[] t = handlerTimes.computeIfAbsent(event + " " + where, k -> new long[2]);
             t[0] += dt;
             t[1]++;
+        }
+    }
+
+    // The event name for the profiler, and the module and command of a network command
+    private static void label(String event, Object[] params) {
+        LuaCost.nextEvent = event;
+        if (("OnServerCommand".equals(event) || "OnClientCommand".equals(event)) && params != null && params.length > 1) {
+            String net = LiveProfiler.clean(String.valueOf(params[0])) + '\t' + LiveProfiler.clean(String.valueOf(params[1]));
+            if (params.length > 2 && params[2] instanceof zombie.characters.IsoPlayer p) net += '\t' + LiveProfiler.clean(p.getUsername());
+            LuaCost.nextNet = net;
         }
     }
 

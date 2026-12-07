@@ -335,6 +335,10 @@ public class PZOEngineBridge {
                 LightInfoOnce.active = value;
             } else if ("JVM_TreeBake".equals(key)) {
                 TreeBake.setActive(value);
+            } else if ("JVM_ProfilerSampling".equals(key)) {
+                LiveProfiler.samplingInRecordings = value;
+            } else if ("JVM_ProfilerBlackBox".equals(key)) {
+                BlackBox.setOn(value);
             } else if ("JVM_FoliageLod".equals(key) || "GFX_ForestCanopyCull".equals(key)) {
                 FoliageLod.active = value;
             } else if ("JVM_DirectionVectorFix".equals(key)) {

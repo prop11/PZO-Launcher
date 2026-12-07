@@ -28,6 +28,10 @@ public final class ModApi {
     // Setting key -> "modId: reason"
     private static final Map<String, String> standdowns = new ConcurrentHashMap<>();
     static volatile boolean zombieMarks;
+    // Handler wrappers other mods registered (PZOApi.wrapHandler): wrapper closure -> the function it calls. Pacing and
+    // the profiler judge the original, so a profiler or error-catcher mod that wraps every handler changes nothing.
+    private static final Map<Object, Object> wrappers = Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    static volatile boolean anyWrapper;
 
     private ModApi() {}
 
@@ -43,6 +47,12 @@ public final class ModApi {
                 return Boolean.TRUE;
             case "exemptHandler":
                 return Boolean.valueOf(addExemptHandler(a));
+            case "wrapHandler":
+                if (!(a instanceof se.krka.kahlua.vm.LuaClosure) || !(b instanceof se.krka.kahlua.vm.LuaClosure) || a == b) return Boolean.FALSE;
+                wrappers.put(a, b);
+                anyWrapper = true;
+                LuaEventPatches.clearModCache();
+                return Boolean.TRUE;
             case "standdown":
                 if (a == null) return Boolean.FALSE;
                 standdowns.put(a.toString(), (b == null ? "?" : b.toString()) + (c == null || c.toString().isEmpty() ? "" : ": " + c));
@@ -122,9 +132,21 @@ public final class ModApi {
         anyExemptPrototype = false;
         standdowns.clear();
         zombieMarks = false;
+        wrappers.clear();
+        anyWrapper = false;
         LuaEventPatches.clearModCache();
         ShaderPatchHost.reset();
         Extensions.reset();
+    }
+
+    /** The function a registered wrapper calls (through any chain of wrappers), or fn itself. */
+    static Object originalOf(Object fn) {
+        for (int i = 0; i < 8; i++) {
+            Object o = wrappers.get(fn);
+            if (o == null) return fn;
+            fn = o;
+        }
+        return fn;
     }
 
     // Lua numbers arrive as Double; a define has to read as a GLSL float literal ("1.0", not "1")

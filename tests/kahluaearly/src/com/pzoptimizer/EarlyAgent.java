@@ -31,6 +31,7 @@ public final class EarlyAgent {
                             byte[] out = AsmSupport.transform(bytes, loader, "test KahluaThread", n -> {
                                 done[0] = LuaJitPatch.patchThread(n);
                                 done[1] = LuaLookupPatch.patchThread(n);
+                                LuaCostPatch.patchThread(n);
                                 return done[0] || done[1];
                             });
                             threadPatched = out != null && done[0] && done[1];
