@@ -22,7 +22,8 @@ public class PZOptimAgent {
     private static final java.util.Set<String> EARLY_TARGETS = java.util.Set.of(
         "se.krka.kahlua.j2se.KahluaTableImpl", "se.krka.kahlua.vm.KahluaThread", "zombie.FileGuidTable", "zombie.ai.StateMachine",
         "zombie.core.skinnedmodel.advancedanimation.AnimState",
-        "zombie.characters.Stats", "zombie.core.opengl.ShaderProgram", "zombie.core.skinnedmodel.model.Model",
+        "zombie.characters.Stats", "zombie.characters.WornItems.WornItems", "zombie.core.opengl.ShaderProgram",
+        "zombie.core.skinnedmodel.model.Model", "zombie.core.skinnedmodel.population.OutfitManager",
         "zombie.gameStates.GameLoadingState", "zombie.iso.FishSchoolManager", "zombie.iso.IsoWorld$CompScoreToPlayer", "zombie.FliesSound$ChunkLevelData",
         "zombie.GameProfiler", "zombie.GameWindow", "zombie.Lua.Event", "zombie.Lua.LuaManager",
         "zombie.MovingObjectUpdateScheduler", "zombie.MovingObjectUpdateSchedulerUpdateBucket",
@@ -351,6 +352,14 @@ public class PZOptimAgent {
         }
 
         private byte[] transformSpecific(ClassLoader loader, String className, byte[] classfileBuffer) {
+            if (MultiplayerClothingFix.WORN_ITEMS.equals(className) && classfileBuffer != null) {
+                return AsmSupport.transform(classfileBuffer, loader, "character creation clothing item types",
+                    MultiplayerClothingFix::patchWornItems);
+            }
+            if (MultiplayerClothingFix.OUTFIT_MANAGER.equals(className) && classfileBuffer != null) {
+                return AsmSupport.transform(classfileBuffer, loader, "server zombie outfit preload",
+                    MultiplayerClothingFix::patchOutfitManager);
+            }
             if ("zombie/iso/IsoChunkMap".equals(className) && classfileBuffer != null) {
                 byte[] base = patchIsoChunkMap(classfileBuffer, loader);
                 byte[] paced = AsmSupport.transform(base != null ? base : classfileBuffer, loader,
