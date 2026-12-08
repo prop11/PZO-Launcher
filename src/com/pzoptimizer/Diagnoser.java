@@ -8,6 +8,7 @@ import java.io.RandomAccessFile;
 import java.nio.channels.Channels;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -19,9 +20,8 @@ import java.util.regex.Pattern;
  * Works out what most likely caused a crash from console.txt, pzo_engine.log, any JVM crash logs and Windows' own crash
  * records of the game.
  *
- * Every rule lives in diagnose_rules.json (packed into the jar from the repo root), which the Discord bot reads too,
- * so the two can't disagree. The file's "_doc" entry describes how a rule is applied; this class is that description
- * in code and nothing more.
+ * The verdict rules live in diagnose_rules.json (packed into the jar from the repo root), which the Discord bot reads
+ * too. The file's "_doc" entry describes how a rule is applied.
  */
 final class Diagnoser {
 
@@ -76,6 +76,7 @@ final class Diagnoser {
         List<Object> rules = (List<Object>) root.get("rules");
 
         List<String> consoleLines = tail(console, CONSOLE_TAIL_BYTES);
+        ignoreHandledAdminCheckErrors(consoleLines);
         List<String> engineLines = tail(engineLog, CONSOLE_TAIL_BYTES);
         List<String> hsLines = new ArrayList<>();
         if (hsErr != null) {
@@ -107,6 +108,28 @@ final class Diagnoser {
             if (!m[0].equals(best.ruleId)) best.alsoSeen.add(m[1]);
         }
         return best;
+    }
+
+    private static void ignoreHandledAdminCheckErrors(List<String> lines) {
+        String invalidAdmin = "java.lang.IllegalArgumentException: No enum constant zombie.characters.Capability.Admin";
+        String adminCheck = "Lua((MOD:Project Zomboid Optimiser)).IsAdmin(MPOptim_Utils.lua:";
+        for (int i = 0; i + 2 < lines.size(); i++) {
+            if (!lines.get(i).startsWith("ERROR: General") || !lines.get(i).endsWith("> Exception thrown")
+                || !lines.get(i + 1).stripLeading().startsWith(invalidAdmin + " at ")
+                || !lines.get(i + 2).strip().equals("Stack trace:")) {
+                continue;
+            }
+
+            int end = i + 3;
+            boolean fromAdminCheck = false;
+            while (end < lines.size() && !lines.get(end).isBlank() && Character.isWhitespace(lines.get(end).charAt(0))) {
+                fromAdminCheck |= lines.get(end).stripLeading().startsWith(adminCheck);
+                end++;
+            }
+            // Keep line offsets so this handled exception does not widen any rule's search window.
+            if (fromAdminCheck) Collections.fill(lines.subList(i, end), "");
+            i = end - 1;
+        }
     }
 
     private static Verdict verdict(String s) {
