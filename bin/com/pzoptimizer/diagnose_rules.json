@@ -1,7 +1,7 @@
 {
   "version": 1,
   "_doc": [
-    "Rules for the PZO crash diagnoser. The Java engine (Diagnoser.java) and the Discord bot's /diagnose read this same file, so a verdict is the same wherever it is worked out.",
+    "Rules shared by the Java engine (Diagnoser.java) and the Discord bot's /diagnose. The Java engine clears console stack traces from PZO's obsolete Capability.Admin permission check before applying these rules.",
     "Inputs: 'console' = the last 4 MB of console.txt, 'engine' = pzo_engine.log of the crashed session (pzo_engine.prev.log when read at the next launch), 'hs_err' = each hs_err_pid*.log, only the lines above the first '---------------  P R O C E S S' header (the crashing thread). 'windows' = Windows' own crash records of the game (Application Error, event 1000), one line each, crash/windows_events.txt in a report zip; a line reads 'Windows crash record <time>: <exe> (pid <n>) crashed in <module> <version>, exception 0x<code> (<name>), offset 0x<n>, module <path>'.",
     "A rule is tried against every line of each input in 'files'. 'pattern' is a regex that must work in both Java and Python (search, not full match). 'flags': 'i' = ignore case. 'tail_lines' limits console/engine to their last N lines.",
     "'mod_group' is the capture group holding a mod's name. 'kind': 'rewritten_frame' has no pattern: it matches a stack frame (class.method followed by an opening bracket) whose class.method is listed on a '[PZO Rewrites] class: method, method' line of 'engine'. Its 'ignore_frames' lists class.method names that never count, for rewritten methods every stack on a thread goes through.",
