@@ -1,7 +1,5 @@
 package com.pzoptimizer;
 
-import com.pzoptimizer.shaded.asm.Opcodes;
-import com.pzoptimizer.shaded.asm.tree.*;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
@@ -21,9 +19,8 @@ import zombie.iso.IsoWorld;
 import zombie.network.GameClient;
 import zombie.network.GameServer;
 
-/** Experimental single-player fixed-rate simulation with render-only actor and camera interpolation. */
+/** Single-player fixed-rate simulation with render-only actor and camera interpolation. */
 public final class FixedSimulation {
-    private static final String SELF = "com/pzoptimizer/FixedSimulation";
     static final long STEP_NS = 1_000_000_000L / 60;
     private static final Clock clock = new Clock();
     private static final IdentityHashMap<IsoMovingObject, Motion> poses = new IdentityHashMap<>();
@@ -32,7 +29,6 @@ public final class FixedSimulation {
     private static boolean active, step = true, failed;
     private static int sample;
     private static float cameraDeltaX, cameraDeltaY;
-    static volatile boolean worldHookReady;
 
     private FixedSimulation() {}
 
@@ -86,7 +82,7 @@ public final class FixedSimulation {
     public static void beginFrame() {
         IsoPlayer player = IsoPlayer.players[0];
         Object currentCell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
-        active = worldHookReady && !failed && !GameServer.server && !GameClient.client && IsoPlayer.numPlayers == 1
+        active = FixedSimulationPatch.worldHookReady && !failed && !GameServer.server && !GameClient.client && IsoPlayer.numPlayers == 1
             && GameWindow.states.current instanceof IngameState && currentCell != null && player != null
             && !player.isDead() && player.getVehicle() == null && !GameTime.isGamePaused()
             && !ViewpointStanddownGovernor.isOwnViewActive()
@@ -256,97 +252,5 @@ public final class FixedSimulation {
         float oldX, oldY, x, y, z, drawX, drawY;
         int sample;
         boolean smooth;
-    }
-
-    static boolean patchWindow(ClassNode node) {
-        var frame = AsmSupport.findMethod(node, "frameStep", "()V");
-        var logic = AsmSupport.findMethod(node, "logic", "()V");
-        var render = AsmSupport.findMethod(node, "renderInternal", "()V");
-        if (frame == null || logic == null || render == null) return false;
-        int start = 0, wrap = 0, state = 0, lighting = 0, inlineLighting = 0, input = 0;
-        for (var n : frame.instructions.toArray()) {
-            if (!(n instanceof MethodInsnNode call)) continue;
-            if (call.owner.equals(node.name) && call.name.equals("logic") && call.desc.equals("()V")) {
-                frame.instructions.insertBefore(call, helper("beginFrame", "()V"));
-                start++;
-            } else if (call.owner.equals("zombie/iso/LightingThread") && call.name.equals("update") && call.desc.equals("()V")) {
-                skip(frame, call, 1);
-                lighting++;
-            }
-        }
-        for (var n : render.instructions.toArray()) {
-            if (n instanceof FieldInsnNode field && field.getOpcode() == Opcodes.GETSTATIC
-                    && field.owner.equals("zombie/core/PerformanceSettings") && field.name.equals("lightingThread")) {
-                var next = n.getNext();
-                while (next != null && next.getOpcode() < 0) next = next.getNext();
-                if (!(next instanceof JumpInsnNode skip) || skip.getOpcode() != Opcodes.IFNE) return false;
-                var gate = new InsnList();
-                gate.add(helper("shouldStep", "()Z"));
-                gate.add(new JumpInsnNode(Opcodes.IFEQ, skip.label));
-                render.instructions.insertBefore(n, gate);
-                inlineLighting++;
-            }
-            if (!(n instanceof MethodInsnNode call)) continue;
-            if (call.owner.equals("zombie/gameStates/GameStateMachine") && call.name.equals("render") && call.desc.equals("()V")) {
-                render.instructions.set(call, helper("renderState", "(Lzombie/gameStates/GameStateMachine;)V"));
-                wrap++;
-            }
-        }
-        for (var n : logic.instructions.toArray()) {
-            if (!(n instanceof MethodInsnNode call)) continue;
-            if (call.owner.equals("zombie/gameStates/GameStateMachine") && call.name.equals("update") && call.desc.equals("()V")) {
-                logic.instructions.set(call, helper("updateState", "(Lzombie/gameStates/GameStateMachine;)V"));
-                state++;
-            } else if (call.owner.equals("zombie/input/Mouse") && call.name.equals("update") && call.desc.equals("()V")) {
-                logic.instructions.set(call, helper("updateMouse", "()V"));
-                input++;
-            } else if (call.desc.equals("()V") && (call.owner.equals("zombie/input/GameKeyboard") && call.name.equals("update")
-                    || call.owner.endsWith("/SinglePlayerClient") && call.name.equals("update")
-                    || call.owner.endsWith("/SinglePlayerServer") && call.name.equals("update"))) {
-                skip(logic, call, 0);
-                input++;
-            } else if (call.owner.equals("zombie/core/input/Input") && call.name.equals("updateGameThread")
-                    && call.desc.equals("()V")) {
-                skip(logic, call, 1);
-                input++;
-            } else if (call.owner.equals("zombie/MapCollisionData") && call.name.equals("updateGameState") && call.desc.equals("()V")) {
-                skip(logic, call, 1);
-            } else if (call.owner.equals("zombie/CombatManager") && call.name.equals("update") && call.desc.equals("(Z)V")) {
-                skip(logic, call, 2);
-            }
-        }
-        return start == 1 && wrap == 1 && state == 1 && lighting == 1 && inlineLighting == 1 && input == 5;
-    }
-
-    static boolean patchWorld(ClassNode node) {
-        int count = 0;
-        for (var method : node.methods) {
-            if (!method.name.equals("renderInternal")) continue;
-            for (var instruction : method.instructions.toArray()) {
-                if (instruction instanceof MethodInsnNode call && call.owner.equals(node.name)
-                        && call.name.equals("sceneCullZombies") && call.desc.equals("()V")) {
-                    method.instructions.set(call, helper("sceneCull", "(Lzombie/iso/IsoWorld;)V"));
-                    count++;
-                }
-            }
-        }
-        return count == 1;
-    }
-
-    private static void skip(MethodNode method, MethodInsnNode call, int words) {
-        var invoke = new LabelNode();
-        var end = new LabelNode();
-        var branch = new InsnList();
-        branch.add(helper("shouldStep", "()Z"));
-        branch.add(new JumpInsnNode(Opcodes.IFNE, invoke));
-        if (words > 0) branch.add(new InsnNode(words == 2 ? Opcodes.POP2 : Opcodes.POP));
-        branch.add(new JumpInsnNode(Opcodes.GOTO, end));
-        branch.add(invoke);
-        method.instructions.insertBefore(call, branch);
-        method.instructions.insert(call, end);
-    }
-
-    private static MethodInsnNode helper(String name, String desc) {
-        return new MethodInsnNode(Opcodes.INVOKESTATIC, SELF, name, desc, false);
     }
 }

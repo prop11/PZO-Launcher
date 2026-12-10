@@ -30,7 +30,7 @@ public final class HalfResolutionFog {
     private HalfResolutionFog() {}
 
     static String shaderSource(String name, String source) {
-        if (!LaunchOptimization.HALF_RESOLUTION_FOG.enabled() || name == null || source == null || !ShaderPatchHost.baseName(name).equals("fog.frag")
+        if (!LaunchOptimization.HALF_RESOLUTION_FOG.enabled() || LaunchOptimization.ONE_PASS_FOG.enabled() || name == null || source == null || !ShaderPatchHost.baseName(name).equals("fog.frag")
                 || !source.contains("gl_FragCoord") || !source.contains("void main(") || source.contains(SCALE)) return source;
         return source.replace("void main(", "uniform float " + SCALE + ";\nvoid main(")
             .replace("gl_FragCoord.x", "(gl_FragCoord.x * max(1.0, " + SCALE + "))")

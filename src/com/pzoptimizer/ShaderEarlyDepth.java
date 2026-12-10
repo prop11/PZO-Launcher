@@ -62,6 +62,7 @@ public final class ShaderEarlyDepth {
         // Mods' shader patches (PZO Enhancements) share this hook
         String patched = ShaderPatchHost.apply(unit, fileName, code);
         if (code != null && code.equals(patched)) patched = ChunkCoverageMask.shaderSource(fileName, patched);
+        if (LaunchOptimization.ONE_PASS_FOG.enabled()) patched = OnePassFog.shaderSource(fileName, patched);
         return HalfResolutionFog.shaderSource(fileName, patched);
     }
 

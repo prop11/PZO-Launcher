@@ -60,13 +60,19 @@ public final class GCLauncherOptimizer {
             List<?> rawList = (List<?>) vmObj;
             List<String> vmArgs = new ArrayList<>();
             boolean changed = false;
+            // The migrator adds it to the main list when the setting is on and the game's Java is 25 or newer
+            boolean keepCompact = JvmRuntime.wantCompactHeaders(gameDir);
 
             for (Object item : rawList) {
                 if (item == null) continue;
                 String s = item.toString().trim();
                 if (s.contains("UseCompactObjectHeaders")) {
+                    if (keepCompact && s.equals(JvmRuntime.COMPACT_HEADERS)) {
+                        if (!vmArgs.contains(s)) vmArgs.add(s);
+                        continue;
+                    }
                     changed = true;
-                    continue; // drop the bad flag
+                    continue;
                 }
                 if (ZomboidConfigMigrator.isPzoAgentArg(s) && !s.equals(ZomboidConfigMigrator.TARGET_AGENTLIB)) {
                     changed = true;

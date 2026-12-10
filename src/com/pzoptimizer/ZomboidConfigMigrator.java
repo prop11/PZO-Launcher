@@ -441,7 +441,7 @@ public final class ZomboidConfigMigrator {
                     if (zbArg == null) zbArg = tok;
                     continue;
                 }
-                if (tok.contains("UseCompactObjectHeaders")) continue; // not a Java 17 option
+                if (tok.contains("UseCompactObjectHeaders")) continue; // added back below when wanted
                 if (tok.equals(PRE_TOUCH)) continue;
                 if (isGcArg(tok)) continue;
                 user.add(tok);
@@ -488,6 +488,7 @@ public final class ZomboidConfigMigrator {
         for (String pf : PERFORMANCE_ARGS) {
             if (!args.contains(pf)) args.add(pf);
         }
+        if (JvmRuntime.wantCompactHeaders(gameDir)) args.add(JvmRuntime.COMPACT_HEADERS);
         args.addAll(gc);
         return args;
     }

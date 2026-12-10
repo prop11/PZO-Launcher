@@ -8,6 +8,8 @@ enum LaunchOptimization {
     ZOMBIE_MODEL_BATCH("ZombieModelBatch", "zombieModelBatch", false),
     RESIDENT_PUDDLES("ResidentPuddles", "residentPuddles", false),
     HALF_RESOLUTION_FOG("HalfResolutionFog", "halfResolutionFog", false),
+    // Takes over from HalfResolutionFog when both are on
+    ONE_PASS_FOG("OnePassFog", "onePassFog", false),
     ATLAS_SPRITE_BATCH("AtlasSpriteBatch", "atlasSpriteBatch", false),
     PLAYER_SIGHT_BATCH("PlayerSightBatch", "playerSightBatch", false),
     RETAINED_PANEL_DRAW("RetainedPanelDraw", "retainedPanelDraw", false),
@@ -24,6 +26,19 @@ enum LaunchOptimization {
     INDEXED_ENTITY_BUCKETS("IndexedEntityBuckets", "indexedEntityBuckets", false),
     TEXTURE_PACK_CACHE("TexturePackCache", "texturePackCache", false),
     DEPTH_MAP_FAST("DepthMapCache", "depthMapCache", false),
+    ZOMBIE_GROUP_TICK("ZombieGroupTick", "zombieGroupTick", false),
+    PARALLEL_CHUNK_RECALC("ParallelChunkRecalc", "parallelChunkRecalc", false),
+    ZOOM_EASE("ZoomEase", "zoomEase", false),
+    LIGHT_INFO_CHUNK_GATE("LightInfoChunkGate", "lightInfoChunkGate", false),
+    FMOD_ASYNC("FmodAsync", "fmodAsync", false),
+    ANIM_SETS_AT_BOOT("AnimSetsAtBoot", "animSetsAtBoot", false),
+    ITEM_PARAM_SWITCH("ItemParamSwitch", "itemParamSwitch", false),
+    SKIP_LOGOS("SkipLogos", "skipLogos", false),
+    NO_LOAD_FADE("NoLoadFade", "noLoadFade", false),
+    NO_INTRO_WAIT("NoIntroWait", "noIntroWait", false),
+    OFFSCREEN_ZOMBIE_TIER("OffscreenZombieTier", "offscreenZombieTier", false),
+    // Written into ProjectZomboid64.json for the next launch, only on Java 25 or newer (JvmRuntime)
+    COMPACT_HEADERS("CompactHeaders", "compactHeaders", false),
     MOD_LUA_PERFORMANCE("ModLuaPerformance", "modLuaPerformance", true, true),
     // The profiler's loading report times every Lua file and handler until the game starts (LuaCost)
     PROFILER_LOAD_REPORT("ProfilerLoadReport", "disableProfilerLoadReport", true);
@@ -47,7 +62,10 @@ enum LaunchOptimization {
     static boolean save(String key, boolean enabled) {
         for (LaunchOptimization option : values()) {
             if (option.key.equals(key)) {
+                boolean before = PZOConfig.launchOptimization(option);
                 PZOConfig.setLaunchOptimization(option, enabled);
+                // A JVM flag: rewrite the launch file now so the next launch has it
+                if (option == COMPACT_HEADERS && before != enabled) ZomboidConfigMigrator.checkAndMigrateCurrentInstallation(null);
                 return true;
             }
         }

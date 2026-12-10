@@ -7,6 +7,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import zombie.MovingObjectUpdateScheduler;
 import zombie.UpdateSchedulerSimulationLevel;
 import zombie.characters.IsoPlayer;
+import zombie.core.Core;
+import zombie.network.GameClient;
 import zombie.characters.IsoZombie;
 import zombie.iso.IsoMovingObject;
 
@@ -17,11 +19,21 @@ import zombie.iso.IsoMovingObject;
  * frame. For those unseen zombies only, I run the vanilla method again with the FPS clamped to capFps, which is
  * exactly the level vanilla would pick at that frame rate. Visible zombies, players, other objects and each state's
  * minimum level are untouched. Also counts objects per level.
+ *
+ * JVM_OffscreenZombieTier: a zombie off every player's screen and more than 8 tiles away updates at most every 4th
+ * frame, never below its state's minimum level. Stock keeps those at full rate above 55 FPS because they still count as
+ * rendered. Whether a zombie is on screen is worked out from its own position, not from the scene cull, so a mod that
+ * replaces the cull can't make every zombie look off screen.
  */
 public final class UnseenZombieSimGovernor {
 
     private static volatile boolean active = true;
     private static volatile float capFps = 30.0f;
+    private static final boolean OFFSCREEN_TIER = LaunchOptimization.OFFSCREEN_ZOMBIE_TIER.enabled();
+    private static final float OFFSCREEN_NEAR = 8f;
+    // Wider than the stock cull's 100 px, so a zombie about to walk into view is already back at its full rate
+    private static final int OFFSCREEN_MARGIN = 300;
+    public static final AtomicLong zombiesOffscreen = new AtomicLong();
 
     public static final AtomicLong zombiesCapped = new AtomicLong();
     public static final AtomicLong frames = new AtomicLong();
@@ -68,9 +80,33 @@ public final class UnseenZombieSimGovernor {
                     zombiesCapped.incrementAndGet();
                 }
             }
+            if (OFFSCREEN_TIER && sim.ordinal() > UpdateSchedulerSimulationLevel.QUARTER.ordinal() && !GameClient.client
+                    && obj.getDoRender() && !obj.isSceneCulled() && !RealLimbsCompat.isBody(obj)
+                    && !ModApi.isFullRate((IsoZombie) obj) && offscreenAndFar((IsoZombie) obj)) {
+                UpdateSchedulerSimulationLevel quarter = UpdateSchedulerSimulationLevel.QUARTER.max(obj.getMinimumSimulationLevel());
+                if (quarter.ordinal() < sim.ordinal()) {
+                    sim = quarter;
+                    zombiesOffscreen.incrementAndGet();
+                }
+            }
             zombiesPerLevel[sim.ordinal()].incrementAndGet();
         }
         return sim;
+    }
+
+    private static boolean offscreenAndFar(IsoZombie zombie) {
+        boolean anyPlayer = false;
+        for (int i = 0; i < IsoPlayer.numPlayers; i++) {
+            IsoPlayer player = IsoPlayer.players[i];
+            if (player == null) continue;
+            anyPlayer = true;
+            if (zombie.DistTo(player) <= OFFSCREEN_NEAR) return false;
+            int x = zombie.getScreenProperX(i), y = zombie.getScreenProperY(i);
+            if (x >= -OFFSCREEN_MARGIN && y >= -OFFSCREEN_MARGIN
+                    && x <= Core.getInstance().getOffscreenWidth(i) + OFFSCREEN_MARGIN
+                    && y <= Core.getInstance().getOffscreenHeight(i) + OFFSCREEN_MARGIN) return false;
+        }
+        return anyPlayer;
     }
 
     // Same test vanilla uses to demote a rendered object: nobody sees it at alpha 0.25 or more, now or as a target
