@@ -15,8 +15,10 @@ import org.lwjgl.opengl.GL20;
 import zombie.core.rendering.ShaderParameter;
 import zombie.core.skinnedmodel.advancedanimation.AnimatedModel;
 import zombie.core.skinnedmodel.model.ModelInstance;
+import zombie.core.skinnedmodel.model.ModelInstanceRenderData;
 import zombie.core.skinnedmodel.model.ModelMesh;
 import zombie.core.skinnedmodel.model.SkinningData;
+import zombie.core.skinnedmodel.shader.Shader;
 
 /**
  * PZOE Gore on bodies: wounds where the hits landed, missing limbs and heads, bodies cut in two and rot, drawn inside
@@ -378,7 +380,7 @@ public final class GoreModel {
             return;
         }
         try {
-            GoreState corpse = GoreAtlas.current();
+            GoreState corpse = data instanceof ModelInstanceRenderData ? null : GoreAtlas.current();
             GoreState g = corpse == null ? GoreState.of(owner) : corpse;
             if (g != null && g.detachedRoot != 0 && mi.model != null) {
                 if (mi.model.isStatic) {
@@ -465,6 +467,7 @@ public final class GoreModel {
     // Nearly every character in a row uses the same program
     private static int lastProg = -1;
     private static int[] lastProgLocs;
+    private static int geometryProg = -1;
     private static final FloatBuffer buf = ByteBuffer.allocateDirect(MAX_STUMPS * 8 * Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
     /** Program bound (ModelSnow's character, preview and vehicle hooks). */
@@ -501,7 +504,7 @@ public final class GoreModel {
         if (p != null && p.GetValue() instanceof float[] f && f.length == ZERO.length) v = f;
         float[] prior = sent.get(prog);
         if (prior == v) return;
-        sent.put(prog, v);
+        if (v[34] > 0f || ((int) v[35] & 1) != 0 || v[BODY_FX] != 0f) geometryProg = prog;
         if (l[0] >= 0) {
             buf.clear();
             buf.put(v, 0, 32).flip();
@@ -533,6 +536,20 @@ public final class GoreModel {
             buf.put(v, POINTS, (int) v[32] * 4).flip();
             GL20.glUniform4fv(l[8], buf);
         }
+        sent.put(prog, v);
+    }
+
+    /** Clear geometry effects before another draw can use this shared shader without the model hook. */
+    public static void endShader(Shader shader) {
+        if (geometryProg < 0 || shader.getID() != geometryProg) return;
+        int prog = geometryProg;
+        geometryProg = -1;
+        sent.remove(prog);
+        int[] l = prog == lastProg ? lastProgLocs : locs.get(prog);
+        if (l == null) return;
+        if (l[1] >= 0) GL20.glUniform4f(l[1], 0f, 0f, 0f, 0f);
+        if (l[2] >= 0) GL20.glUniform4f(l[2], 0f, 0f, 0f, 0f);
+        if (l[6] >= 0) GL20.glUniform4f(l[6], 0f, 0f, 0f, 0f);
     }
 
     static String stateText() {

@@ -19,6 +19,7 @@ import java.lang.invoke.VarHandle;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import zombie.core.skinnedmodel.DeadBodyAtlas;
+import zombie.core.skinnedmodel.advancedanimation.AnimatedModel;
 import zombie.iso.objects.IsoDeadBody;
 
 /**
@@ -79,14 +80,16 @@ public final class GoreAtlas {
         return g == null || k == null || !GoreCore.woundsLook ? k : k + g.signature() + 'v' + look();
     }
 
-    /** Around RenderJob.renderMain: params = the job's own BodyParams. */
-    public static void begin(Object params) {
+    /** Replaces the atlas job's call that prepares the animated body's model data. */
+    public static int renderBody(AnimatedModel model, Object params) {
+        GoreState previous = drawing;
         drawing = GoreDetached.record(params);
         if (drawing == null) drawing = byParams.get(params);
-    }
-
-    public static void end() {
-        drawing = null;
+        try {
+            return model.renderMain();
+        } finally {
+            drawing = previous;
+        }
     }
 
     // 0 at death, 1 after a week; only while Decay is on (GoreFx sets it)
@@ -209,17 +212,20 @@ public final class GoreAtlas {
 
     public static boolean patchJob(ClassNode node) {
         MethodNode m = AsmSupport.findMethod(node, "renderMain", "()Z");
-        if (m == null || patchParamCalls(node, true) == 0) return false;
-        InsnList pre = new InsnList();
-        pre.add(new VarInsnNode(Opcodes.ALOAD, 0));
-        pre.add(new FieldInsnNode(Opcodes.GETFIELD, JOB, "body", "L" + PARAMS + ";"));
-        pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, SELF, "begin", "(Ljava/lang/Object;)V", false));
-        m.instructions.insert(pre);
-        for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            if (insn.getOpcode() == Opcodes.IRETURN) {
-                m.instructions.insertBefore(insn, new MethodInsnNode(Opcodes.INVOKESTATIC, SELF, "end", "()V", false));
-            }
+        if (m == null) return false;
+        String animated = "zombie/core/skinnedmodel/advancedanimation/AnimatedModel";
+        for (AbstractInsnNode insn : m.instructions.toArray()) {
+            if (!(insn instanceof MethodInsnNode call) || call.getOpcode() != Opcodes.INVOKEVIRTUAL
+                    || !call.owner.equals(animated) || !call.name.equals("renderMain") || !call.desc.equals("()I")) continue;
+            if (patchParamCalls(node, true) == 0) return false;
+            InsnList args = new InsnList();
+            args.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            args.add(new FieldInsnNode(Opcodes.GETFIELD, JOB, "body", "L" + PARAMS + ";"));
+            m.instructions.insertBefore(call, args);
+            m.instructions.set(call, new MethodInsnNode(Opcodes.INVOKESTATIC, SELF, "renderBody",
+                "(L" + animated + ";Ljava/lang/Object;)I", false));
+            return true;
         }
-        return true;
+        return false;
     }
 }

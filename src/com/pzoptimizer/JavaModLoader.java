@@ -83,6 +83,10 @@ public class JavaModLoader {
         return false;
     }
 
+    static boolean hasLoadedExternalCode() {
+        return successCount > 0;
+    }
+
     public static void loadMods(Instrumentation inst) {
         PZOLogger.info("--------------------------------------------------------------------------------");
         if (!PZOConfig.isJavaModsEnabled()) {

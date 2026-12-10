@@ -390,6 +390,8 @@ public final class VehicleMotionSmoother {
         }
         if (stepsSlot < 0) return false;
 
+        int startSlot = mPhysic.maxLocals;
+        String profile = "com/pzoptimizer/VehiclePhysicsProfile";
         boolean patchedAfterSteps = false;
 
         for (AbstractInsnNode insn = mPhysic.instructions.getFirst(); insn != null; insn = insn.getNext()) {
@@ -400,6 +402,9 @@ public final class VehicleMotionSmoother {
                 AbstractInsnNode prev = fi.getPrevious(); // aload_0
                 if (prev != null && prev.getOpcode() == Opcodes.ALOAD) {
                     InsnList post = new InsnList();
+                    post.add(new VarInsnNode(Opcodes.LLOAD, startSlot));
+                    post.add(new VarInsnNode(Opcodes.ILOAD, stepsSlot));
+                    post.add(new MethodInsnNode(Opcodes.INVOKESTATIC, profile, "end", "(JI)V", false));
                     post.add(new VarInsnNode(Opcodes.ILOAD, stepsSlot));
                     post.add(new VarInsnNode(Opcodes.ALOAD, 0)); // this
                     post.add(new FieldInsnNode(Opcodes.GETFIELD, "zombie/core/physics/WorldSimulation", "localTime", "F"));
@@ -436,7 +441,14 @@ public final class VehicleMotionSmoother {
             }
         }
 
-        return patchedAfterSteps && patchedUpdate;
+        if (!patchedAfterSteps || !patchedUpdate) return false;
+
+        mPhysic.maxLocals += 2;
+        InsnList begin = new InsnList();
+        begin.add(new MethodInsnNode(Opcodes.INVOKESTATIC, profile, "begin", "()J", false));
+        begin.add(new VarInsnNode(Opcodes.LSTORE, startSlot));
+        mPhysic.instructions.insert(begin);
+        return true;
     }
 
     /**

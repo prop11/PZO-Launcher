@@ -192,6 +192,11 @@ public final class ZombieBuddyCompat {
         }
     }
 
+    static boolean hasActiveExternalPatches() {
+        int size = loadedMods.size();
+        return size > 1 || (size == 1 && !loadedMods.contains(OWN_MOD));
+    }
+
     private static boolean isActive(String mod) {
         return loadedMods.contains(mod);
     }

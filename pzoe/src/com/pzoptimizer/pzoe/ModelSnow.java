@@ -722,7 +722,12 @@ public final class ModelSnow {
             case SHADER -> {
                 MethodNode m = AsmSupport.findMethod(node, "startCharacter",
                     "(Lzombie/core/skinnedmodel/model/ModelSlotRenderData;Lzombie/core/skinnedmodel/model/ModelInstanceRenderData;)V");
-                if (m == null) return false;
+                MethodNode end = AsmSupport.findMethod(node, "End", "()V");
+                if (m == null || end == null) return false;
+                InsnList reset = new InsnList();
+                reset.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                reset.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/pzoe/GoreModel", "endShader", "(L" + SHADER + ";)V", false));
+                end.instructions.insert(reset);
                 beforeReturns(m, () -> {
                     InsnList l = new InsnList();
                     l.add(new VarInsnNode(Opcodes.ALOAD, 0));

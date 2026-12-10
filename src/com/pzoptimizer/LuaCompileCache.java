@@ -61,8 +61,10 @@ public final class LuaCompileCache {
     public static LuaClosure loadis(Reader reader, String name, KahluaTable env, Object origin) throws IOException {
         String path = LuaSource.currentPath(origin);
         Extension readerExtension = Extensions.luaSourceReader(path);
-        if ((!active || broken) && readerExtension == null) return LuaSource.compile(reader, name, env, origin);
-        String source = readAll(reader);
+        ModLuaPerformance.Patch modPatch = ModLuaPerformance.find(path == null ? LuaSource.currentFile(origin) : path, LuaSource.modId(origin));
+        if ((!active || broken) && readerExtension == null && modPatch == null) return LuaSource.compile(reader, name, env, origin);
+        String original = readAll(reader);
+        String source = original;
         if (readerExtension != null) {
             try {
                 String rewritten = readerExtension.rewriteLuaSource(path, source);
@@ -73,12 +75,14 @@ public final class LuaCompileCache {
                 PZOLogger.warn("[Extensions] Using original Lua for " + path + ": " + e);
             }
         }
-        if (!active || broken) return LuaSource.compile(new StringReader(source), name, env, origin);
+        if (modPatch != null) source = modPatch.rewrite(original);
+        if (source == original) modPatch = null;
+        if (!active || broken) return compileSource(source, original, modPatch, name, env, origin, null);
         String key;
         try {
             key = key(source, name, origin);
         } catch (Throwable t) {
-            return LuaSource.compile(new StringReader(source), name, env, origin);
+            return compileSource(source, original, modPatch, name, env, origin, null);
         }
         synchronized (LuaCompileCache.class) {
             open();
@@ -90,15 +94,29 @@ public final class LuaCompileCache {
                     LuaClosure c = new LuaClosure(p, env);
                     hits.incrementAndGet();
                     hitNanos.addAndGet(System.nanoTime() - t0);
+                    if (modPatch != null) modPatch.logApplied();
                     return c;
                 } catch (Throwable t) {
                     entries.remove(key);
                 }
             }
         }
+        return compileSource(source, original, modPatch, name, env, origin, key);
+    }
+
+    private static LuaClosure compileSource(String source, String original, ModLuaPerformance.Patch patch, String name,
+                                          KahluaTable env, Object origin, String key) throws IOException {
         long t0 = System.nanoTime();
-        // Compile errors come through exactly as before and nothing gets stored
-        LuaClosure c = LuaSource.compile(new StringReader(source), name, env, origin);
+        LuaClosure c;
+        try {
+            c = LuaSource.compile(new StringReader(source), name, env, origin);
+        } catch (IOException | RuntimeException e) {
+            if (patch == null) throw e;
+            PZOLogger.warn("[ModLuaPerformance] Using original " + patch.label() + " Lua: " + e);
+            return LuaSource.compile(new StringReader(original), name, env, origin);
+        }
+        if (patch != null) patch.logApplied();
+        if (key == null) return c;
         compileNanos.addAndGet(System.nanoTime() - t0);
         misses.incrementAndGet();
         store(key, c.prototype);

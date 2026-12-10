@@ -54,6 +54,11 @@ final class RebakeQueue {
         }
     }
 
+    static void add(IsoChunk chunk, long flags) {
+        pending.merge(chunk, flags, (a, b) -> a | b);
+        queuedTotal++;
+    }
+
     /** Main thread: every chunk loaded for any player gets these dirty flags, a few at a time. */
     static void addAll(long flags) {
         zombie.iso.IsoCell cell = zombie.iso.IsoWorld.instance == null ? null : zombie.iso.IsoWorld.instance.currentCell;
@@ -66,8 +71,7 @@ final class RebakeQueue {
                 for (int x = 0; x < g; x++) {
                     IsoChunk c = map.getChunk(x, y);
                     if (c == null) continue;
-                    pending.merge(c, flags, (a, b) -> a | b);
-                    queuedTotal++;
+                    add(c, flags);
                 }
             }
         }

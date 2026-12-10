@@ -128,6 +128,7 @@ public final class LuaCost {
     }
     private static final LinkedHashMap<String, LuaError> errors = new LinkedHashMap<>();
     private static int errorsSeen;
+    private static long errorAlertEpoch;
     static long recErrors;
 
     // Network commands: received (handler time) and sent (count), by module and command
@@ -694,6 +695,8 @@ public final class LuaCost {
         synchronized (errors) {
             errors.clear();
             errorsSeen = 0;
+            pendFirst = null;
+            errorAlertEpoch++;
         }
     }
 
@@ -820,6 +823,13 @@ public final class LuaCost {
         synchronized (errors) {
             commitPending();
             return errorsSeen;
+        }
+    }
+
+    static String errorAlertState() {
+        synchronized (errors) {
+            if (pendFirst != null && System.nanoTime() - pendAt >= 1_000_000_000L) commitPending();
+            return errorAlertEpoch + "\t" + errors.size();
         }
     }
 

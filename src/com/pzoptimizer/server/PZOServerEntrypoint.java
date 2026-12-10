@@ -5,7 +5,7 @@ import java.lang.reflect.Method;
 
 /** Dedicated server entry point: applies PZO's server tuning, then hands over to zombie.network.GameServer. */
 public class PZOServerEntrypoint {
-    public static final String SERVER_VERSION = "3.8.1";
+    public static final String SERVER_VERSION = "4.0";
 
     private static volatile boolean initialized = false;
 
@@ -37,6 +37,11 @@ public class PZOServerEntrypoint {
         PZOServerLogger.info("Host Server Resources: " + cores + " CPU Cores | Max JVM Heap: " + maxHeapMB + " MB");
 
         if (inst != null) {
+            try {
+                com.pzoptimizer.ServerSaveRepair.install(inst);
+            } catch (Exception | LinkageError e) {
+                PZOServerLogger.warn("Could not install dedicated save repair: " + e);
+            }
             try {
                 com.pzoptimizer.PZOptimAgent.premain(null, inst);
             } catch (Throwable t) {

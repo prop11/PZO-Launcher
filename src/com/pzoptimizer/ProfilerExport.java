@@ -57,6 +57,7 @@ final class ProfilerExport {
         row("J", "Game thread Java samples", "view", "pct", "method");
         row("CO", "Profiler cost", "measuring_ms_per_frame", "window_ms_per_frame", "frames_10s");
         row("Q", "Recording extras", "lua_errors", "allocs");
+        row("VP", "Vehicle physics by activity", "activity", "updates", "substeps", "total_ms", "avg_ms", "max_ms");
         row("BB", "Stutter recorder", "on", "auto_ms", "seconds_held");
         row("K", "Stutter captures", "id", "manual", "seconds_ago", "frames", "worst_ms", "top_mod", "top_script", "top_ms", "gc_ms",
             "chunks_ms");
@@ -93,6 +94,11 @@ final class ProfilerExport {
             }
             case "J" -> {
                 return c.length > 3 ? String.format(Locale.ROOT, "  Java %-5s %6s%%  %s", c[1], c[2], c[3]) : null;
+            }
+            case "VP" -> {
+                return c.length > 6 ? String.format(Locale.ROOT,
+                    "  Physics (%s): %s updates, %s substeps, %s ms total, %s ms avg, %s ms max",
+                    c[1], c[2], c[3], c[4], c[5], c[6]) : null;
             }
             case "Q" -> {
                 return c.length > 1 ? "Lua errors during the recording: " + c[1] : null;

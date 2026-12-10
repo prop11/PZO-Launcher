@@ -65,6 +65,28 @@ Open `ProjectZomboid64.json` in your host's File Manager:
 ```
 3. Save the file and restart your server from your host web panel!
 
+## World Dictionary repair (Build 42)
+
+Run these commands from the dedicated server console or via RCON. They target
+the world selected by the server's `-servername` setting.
+
+| Command | Action |
+| --- | --- |
+| `pzorepair preview` | Count candidate items and entities using the saved dictionary and the server's `Mods=` setting on disk. |
+| `pzorepair queue` | Queue a one-time repair for the next startup. |
+| `pzorepair status` | Check whether a repair is queued. |
+| `pzorepair cancel` | Cancel a queued repair before restart. |
+
+Queue the repair while the server is running, shut the server down cleanly,
+update its mod configuration, then start it again. PZO copies the server save
+directory to `PZO/SaveRepairBackups` under the server cache directory before
+loading the world. The startup log reports the backup path. If the backup fails,
+the repair stays queued and the server continues its normal startup.
+
+During that run, PZO removes verified stale clothing visuals as the server
+loads records. Registry IDs stay reserved. Unloaded records and player database
+rows the server does not load are outside the scope of that run.
+
 ---
 
 ## 💡 Why `-javaagent` is Recommended for Linux Server Hosts

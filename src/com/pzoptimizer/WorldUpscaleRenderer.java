@@ -60,6 +60,10 @@ public final class WorldUpscaleRenderer extends TextureDraw.GenericDrawer {
     private static int tempW = 0;
     private static int tempH = 0;
 
+    private static final boolean TRACK_FBO = LaunchOptimization.FSR_TRACKED_FRAMEBUFFER.enabled();
+    private static final boolean CHECK_FBO = Boolean.getBoolean("pzoptimizer.fsrCheckFramebuffer");
+    private static boolean bindingMismatchLogged;
+
     private WorldUpscaleRenderer() {}
 
     public static boolean isFailed() {
@@ -107,8 +111,11 @@ public final class WorldUpscaleRenderer extends TextureDraw.GenericDrawer {
         int inH = Math.max(1, Math.round(outH * scale));
         if (outW <= 0 || outH <= 0) return;
 
-        int prevDraw = GL11C.glGetInteger(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING, = FRAMEBUFFER_BINDING_EXT */);
-        int prevRead = (!legacy || legacyReadBinding) ? GL11C.glGetInteger(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */) : prevDraw;
+        int previous = TextureFBO.lastID;
+        boolean useGameBinding = !legacy && gameBindingMatches(previous);
+        int prevDraw = useGameBinding ? previous : GL11C.glGetInteger(0x8CA6 /* DRAW_FRAMEBUFFER_BINDING */);
+        int prevRead = useGameBinding || (legacy && !legacyReadBinding) ? prevDraw
+            : GL11C.glGetInteger(0x8CAA /* READ_FRAMEBUFFER_BINDING */);
         int prevVao = legacy ? 0 : GL11C.glGetInteger(0x85B5 /* GL_VERTEX_ARRAY_BINDING */);
         LegacyVertexState savedVerts = legacy ? LegacyVertexState.save() : null;
         int worldMin = -1, worldMag = -1;
@@ -199,6 +206,24 @@ public final class WorldUpscaleRenderer extends TextureDraw.GenericDrawer {
             WorldRenderScale.reapplyViewportAndScissor();
             resyncEngineState();
         }
+    }
+
+    // The stock screen composite runs with the default framebuffer bound through TextureFBO.
+    private static boolean gameBindingMatches(int framebuffer) {
+        if (!TRACK_FBO || framebuffer != 0 || "loaded".equals(Extensions.pzoeStatus())
+                || ViewpointStanddownGovernor.isStanddownActive() || JavaModLoader.hasLoadedExternalCode()
+                || ZombieBuddyCompat.hasActiveExternalPatches()) return false;
+        if (!CHECK_FBO) return true;
+
+        int draw = GL11C.glGetInteger(0x8CA6 /* DRAW_FRAMEBUFFER_BINDING */);
+        int read = GL11C.glGetInteger(0x8CAA /* READ_FRAMEBUFFER_BINDING */);
+        if (draw == framebuffer && read == framebuffer) return true;
+        if (!bindingMismatchLogged) {
+            bindingMismatchLogged = true;
+            PZOLogger.warn("[WorldUpscaler] Screen composite expected framebuffer " + framebuffer
+                + ", driver reports draw " + draw + " and read " + read);
+        }
+        return false;
     }
 
     private static void setInputMax(int loc, int x, int y) {

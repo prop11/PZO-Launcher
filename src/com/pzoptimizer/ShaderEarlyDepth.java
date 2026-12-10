@@ -60,7 +60,9 @@ public final class ShaderEarlyDepth {
         String code = (String) H.LOAD.invokeExact(unit, fileName, includes);
         if (active) code = rewrite(fileName, code);
         // Mods' shader patches (PZO Enhancements) share this hook
-        return HalfResolutionFog.shaderSource(fileName, ShaderPatchHost.apply(unit, fileName, code));
+        String patched = ShaderPatchHost.apply(unit, fileName, code);
+        if (code != null && code.equals(patched)) patched = ChunkCoverageMask.shaderSource(fileName, patched);
+        return HalfResolutionFog.shaderSource(fileName, patched);
     }
 
     static String rewrite(String fileName, String code) {

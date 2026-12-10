@@ -395,6 +395,7 @@ public final class LiveProfiler {
         ctxZombies = ctxAnimals = 0;
         ctxHeapPeak = 0;
         LuaCost.recordingStarted();
+        VehiclePhysicsProfile.reset();
         reportReady = false;
         lastExport = null;
         recording = true;
@@ -594,6 +595,7 @@ public final class LiveProfiler {
         // each mod's costliest handlers, so a mod row (and "@game" above all) can be opened up in the report
         LuaCost.reportRows(sb, recFrames, slowFrameTimeMs(), GAME_HANDLERS_KEPT, MOD_HANDLERS_KEPT);
         ProfilerSampler.reportRows(sb);
+        VehiclePhysicsProfile.reportRows(sb);
         return sb.toString();
     }
 

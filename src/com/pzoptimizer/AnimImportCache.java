@@ -101,6 +101,7 @@ public final class AnimImportCache {
             HashMap<String, AnimationClip> clips = null;
             try {
                 clips = decode(read(at));
+                shareKeyframes(clips);
             } catch (Throwable t) {
                 PZOLogger.warn("[AnimImportCache] Unreadable entry, imported normally: " + t);
             }
@@ -139,7 +140,14 @@ public final class AnimImportCache {
         misses.incrementAndGet();
         try {
             HashMap<String, AnimationClip> clips = clipsOf(scene);
-            if (clips != null) store(key, encode(clips));
+            if (clips != null) {
+                try {
+                    store(key, encode(clips));
+                } finally {
+                    // Store the original reference layout so disabling sharing also works on a cache hit.
+                    shareKeyframes(clips);
+                }
+            }
         } catch (Throwable t) {
             PZOLogger.warn("[AnimImportCache] Could not store an animation: " + t);
         }
@@ -289,6 +297,42 @@ public final class AnimImportCache {
             clips.put(mapKey, new AnimationClip(duration, frames, name, keepLast, ragdoll));
         }
         return clips;
+    }
+
+    private static final boolean SHARE_KEYFRAMES = LaunchOptimization.SHARE_ANIMATION_KEYFRAMES.enabled();
+
+    private record VectorKey(int x, int y, int z) {}
+    private record RotationKey(int x, int y, int z, int w) {}
+
+    private static void shareKeyframes(Map<String, AnimationClip> clips) {
+        if (!SHARE_KEYFRAMES) return;
+        for (AnimationClip clip : clips.values()) shareClip(clip);
+    }
+
+    static void shareClip(AnimationClip clip) {
+        if (clip.isRagdoll) return;
+
+        // AnimationTrack copies the imported samples into scratch. Ragdoll tracks write their samples in place.
+        Map<VectorKey, Vector3f> vectors = new HashMap<>();
+        Map<RotationKey, Quaternion> rotations = new HashMap<>();
+        for (Keyframe frame : clip.getKeyframes()) {
+            frame.position = shareVector(vectors, frame.position);
+            frame.scale = shareVector(vectors, frame.scale);
+            Quaternion q = frame.rotation;
+            if (q != null) {
+                RotationKey key = new RotationKey(Float.floatToRawIntBits(q.x), Float.floatToRawIntBits(q.y),
+                    Float.floatToRawIntBits(q.z), Float.floatToRawIntBits(q.w));
+                Quaternion existing = rotations.putIfAbsent(key, q);
+                if (existing != null) frame.rotation = existing;
+            }
+        }
+    }
+
+    private static Vector3f shareVector(Map<VectorKey, Vector3f> vectors, Vector3f v) {
+        if (v == null) return null;
+        VectorKey key = new VectorKey(Float.floatToRawIntBits(v.x), Float.floatToRawIntBits(v.y), Float.floatToRawIntBits(v.z));
+        Vector3f existing = vectors.putIfAbsent(key, v);
+        return existing == null ? v : existing;
     }
 
     private static void writeString(DataOutputStream d, HashMap<String, Integer> table, String s) throws IOException {

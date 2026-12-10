@@ -107,6 +107,18 @@ public final class ModApi {
             // The online mod compatibility list, for the PZO System tab
             case "compatList":
                 return RemoteCompatList.status();
+            case "workshopModUpdatesStart":
+                return ModUpdateHistory.workshop("start", a);
+            case "workshopModUpdatesStep":
+                return ModUpdateHistory.workshop("step", null);
+            case "workshopModUpdatesQueueRead":
+                return ModUpdateHistory.workshop("read", a);
+            case "workshopModUpdatesReadResult":
+                return ModUpdateHistory.workshop("readResult", null);
+            case "modErrorAlerts":
+                return LuaCost.errorAlertState();
+            case "worldSaveRepair":
+                return a instanceof String action ? WorldSaveRepair.menu(action, b) : Boolean.FALSE;
             case "viewpoint":
                 if (!ViewpointStanddownGovernor.isViewpointDetected()) return "detected=0;ownView=0";
                 return "detected=1;ownView=" + (ViewpointStanddownGovernor.isOwnViewActive() ? 1 : 0);

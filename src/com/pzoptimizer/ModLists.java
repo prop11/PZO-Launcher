@@ -97,7 +97,7 @@ final class ModLists {
     }
 
     // null when the file has no Mods= line
-    private static List<String> serverMods(File ini) {
+    static List<String> serverMods(File ini) {
         try {
             for (String line : Files.readAllLines(ini.toPath(), StandardCharsets.UTF_8)) {
                 String t = line.trim();

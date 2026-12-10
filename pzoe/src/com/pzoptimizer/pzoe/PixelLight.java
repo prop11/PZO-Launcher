@@ -5,6 +5,7 @@ import com.pzoptimizer.AsmSupport;
 import com.pzoptimizer.ShaderPatchHost;
 import com.pzoptimizer.PZOLogger;
 import com.pzoptimizer.FoliageLod;
+import com.pzoptimizer.FrameWorkers;
 import com.pzoptimizer.ZombieBuddyCompat;
 
 import com.pzoptimizer.shaded.asm.Opcodes;
@@ -12,6 +13,7 @@ import com.pzoptimizer.shaded.asm.tree.AbstractInsnNode;
 import com.pzoptimizer.shaded.asm.tree.ClassNode;
 import com.pzoptimizer.shaded.asm.tree.FieldInsnNode;
 import com.pzoptimizer.shaded.asm.tree.InsnList;
+import com.pzoptimizer.shaded.asm.tree.InsnNode;
 import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.MethodNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
@@ -119,11 +121,12 @@ public final class PixelLight {
     private static long lastNanos;
     private static int lastFrame = Integer.MIN_VALUE;
 
-    // FBORenderChunk -> deferred mode when its bake was recorded (main), depth texture -> baked unlit (render)
-    private static final ConcurrentHashMap<FBORenderChunk, Boolean> modeAtBake = new ConcurrentHashMap<>();
+    private static boolean mainBakingUnlit;
+    private static final Set<FBORenderChunk> recordedUnlit = new java.util.HashSet<>();
+    private static final TextureDraw.GenericDrawer BEGIN_UNLIT_BAKE = new TextureDraw.GenericDrawer() {
+        @Override public void render() { renderBakingUnlit = true; }
+    };
     private static final ConcurrentHashMap<Object, Boolean> unlitByDepth = new ConcurrentHashMap<>();
-    // depth texture -> {padded w, padded h, drawn w, top offset, origin x, origin y, min level, ready, ring size, player}
-    private static final ConcurrentHashMap<Object, float[]> chunkInfo = new ConcurrentHashMap<>();
 
     private static final class PlayerState {
         int grid, ring;
@@ -162,10 +165,7 @@ public final class PixelLight {
     /** Replaces DebugOptions.instance.fboRenderChunk.nolighting.getValue() in the bake code. */
     public static boolean noLighting(zombie.debug.BooleanDebugOption opt) {
         if (opt.getValue()) return true;
-        if (!deferred) return false;
-        Thread t = Thread.currentThread();
-        if (t == mainThread) return zombie.iso.fboRenderChunk.FBORenderChunkManager.instance.isCaching();
-        return renderBakingUnlit;
+        return Thread.currentThread() == mainThread ? mainBakingUnlit : renderBakingUnlit;
     }
 
     /** Replaces FBORenderLevels.invalidateLevel(z, flags) inside LightingJNI's per-square light update. */
@@ -329,6 +329,9 @@ public final class PixelLight {
         } else {
             snowing = false;
         }
+        boolean wantRoofFlags = snowShaderReady && snowing;
+        if (wantRoofFlags && !roofSnowFlags && (atmos || deferred || sway || draining)) markStale();
+        roofSnowFlags = wantRoofFlags;
         // Freezing rain's glaze reads the light map only while there's ice (PZOE weather)
         boolean wantAtmos = atmosShaderReady || ((snowShaderReady || GroundSnow.active()) && snowing)
             || (iceShaderReady && com.pzoptimizer.pzoe.weather.WeatherEvents.ice() > 0.01f) || ModelSnow.lightWanted || shelterWanted
@@ -596,7 +599,7 @@ public final class PixelLight {
     /** Main thread: this chunk's column is in the light map and up to date for player p (safe to bake it unlit). */
     static boolean columnCurrent(int p, IsoChunk c) {
         PlayerState ps = p >= 0 && p < 4 ? players[p] : null;
-        if (ps == null || ps.slotKey == null || ps.grid <= 0) return true;
+        if (ps == null || ps.slotKey == null || ps.grid <= 0 || c.lightingNeverDone[p]) return false;
         int slot = Math.floorMod(c.wy, ps.grid) * ps.grid + Math.floorMod(c.wx, ps.grid);
         return ps.slotChunk[slot] == c && ps.slotKey[slot] == key(c.wx, c.wy) && !ps.stale[slot];
     }
@@ -625,11 +628,7 @@ public final class PixelLight {
         return ((long) wx << 32) ^ (wy & 0xffffffffL);
     }
 
-    private static void update(int p) {
-        zombie.iso.IsoCell cell = zombie.iso.IsoWorld.instance == null ? null : zombie.iso.IsoWorld.instance.currentCell;
-        if (cell == null) return;
-        IsoChunkMap map = cell.getChunkMap(p);
-        if (map == null) return;
+    private static PlayerState prepareAtlas(int p) {
         PlayerState ps = players[p];
         if (ps == null) players[p] = ps = new PlayerState();
         int g = IsoChunkMap.chunkGridWidth;
@@ -649,6 +648,35 @@ public final class PixelLight {
             ps.squareLevelsBySlot = new int[g * g * 64];
             SpriteRenderer().drawGeneric(new CreateTexture(p, ps.ring));
         }
+        return ps;
+    }
+
+    private static final int PACK_BATCH_SIZE = 16;
+    private static final PackColumn[] packBatch = new PackColumn[PACK_BATCH_SIZE];
+    private static boolean collectingColumns;
+    private static int packedColumnCount;
+
+    private static void update(int p) {
+        if (!deferred) {
+            updateAtlas(p);
+            return;
+        }
+        collectingColumns = true;
+        try {
+            updateAtlas(p);
+        } finally {
+            collectingColumns = false;
+            flushPackBatch();
+        }
+    }
+
+    private static void updateAtlas(int p) {
+        zombie.iso.IsoCell cell = zombie.iso.IsoWorld.instance == null ? null : zombie.iso.IsoWorld.instance.currentCell;
+        if (cell == null) return;
+        IsoChunkMap map = cell.getChunkMap(p);
+        if (map == null) return;
+        PlayerState ps = prepareAtlas(p);
+        int g = ps.grid;
         java.util.Arrays.fill(ps.readyChunks, null);
         IsoChunk[] chunks = map.getChunks();
         for (int i = 0; i < g * g; i++) {
@@ -686,12 +714,7 @@ public final class PixelLight {
             if (ps.readyChunks[slot] != c) continue;
             long k = key(c.wx, c.wy);
             if (ps.slotChunk[slot] != c || ps.slotKey[slot] != k) {
-                upload(p, ps, c, true, 0);
-                ps.slotChunk[slot] = c;
-                ps.slotKey[slot] = k;
-                ps.stale[slot] = false;
-                ps.borderDirty[slot] = false;
-                ps.dirty.remove(c);
+                uploadNewColumn(p, ps, c, slot);
             } else if (ps.stale[slot] && catchUp > 0) {
                 upload(p, ps, c, true, 0);
                 ps.stale[slot] = false;
@@ -745,6 +768,40 @@ public final class PixelLight {
                 if (ps.readyChunks[slot] == c && ps.slotChunk[slot] == c) upload(p, ps, c, false, 0);
             }
         }
+    }
+
+    private static void uploadNewColumn(int p, PlayerState ps, IsoChunk c, int slot) {
+        upload(p, ps, c, true, 0);
+        ps.slotChunk[slot] = c;
+        ps.slotKey[slot] = key(c.wx, c.wy);
+        ps.stale[slot] = false;
+        ps.borderDirty[slot] = false;
+        ps.dirty.remove(c);
+    }
+
+    private static void prepareVisibleColumn(FBORenderChunk rc) {
+        IsoChunk c = rc.chunk;
+        if (c == null) return;
+        int p = rc.getRenderLevels().getPlayerIndex();
+        if (c.lightingNeverDone[p]) return;
+        PlayerState ps = prepareAtlas(p);
+        int slot = Math.floorMod(c.wy, ps.grid) * ps.grid + Math.floorMod(c.wx, ps.grid);
+        IsoChunk previous = ps.slotChunk[slot];
+        long previousKey = ps.slotKey[slot];
+        long key = key(c.wx, c.wy);
+        if (previous == c && previousKey == key) return;
+
+        // The native lighting job can finish after the atlas pass but before this chunk starts drawing.
+        ps.readyChunks[slot] = c;
+        if (previous != null) {
+            refreshBorders(ps, (int) (previousKey >> 32), (int) previousKey);
+            if (previous != c) {
+                ps.lightDirty.remove(previous);
+                ps.lightSince.remove(previous);
+            }
+        }
+        refreshBorders(ps, c.wx, c.wy);
+        uploadNewColumn(p, ps, c, slot);
     }
 
     // Nearest first starved the rest: a moving light (headlights, a flickering lamp, a fire) dirties the same chunks
@@ -895,8 +952,9 @@ public final class PixelLight {
     // Main thread scratch: per level, per square, 8 corner colours (0 = not set)
     private static final int[][] scratch = new int[LEVELS][64 * 8];
     private static final boolean[][] scratchSet = new boolean[LEVELS][64];
-    // Per square: FLAG_FOLIAGE (wind-swayed plant, for sway) | FLAG_OUTDOORS (for ground fog), stored in alpha
-    static final int FLAG_FOLIAGE = 128, FLAG_OUTDOORS = 64;
+    // Per-square material and lighting flags stored in the light atlas alpha.
+    static final int FLAG_FOLIAGE = 128, FLAG_OUTDOORS = 64, FLAG_ROOF = 1;
+    private static boolean roofSnowFlags;
     private static final int[][] scratchFlags = new int[LEVELS][64];
 
     private static final IsoGridSquare[][] lightSquares = new IsoGridSquare[LEVELS][64];
@@ -962,6 +1020,7 @@ public final class PixelLight {
                 if (source == li) {
                     IsoGridSquare square = lightSquares[li][i];
                     flags[i] = (sway && hasWindFoliage(square) ? FLAG_FOLIAGE : 0) | (square.isOutside() ? FLAG_OUTDOORS : 0);
+                    if (roofSnowFlags && li + BASE_LEVEL > 0 && hasRoofArt(square)) flags[i] |= FLAG_ROOF;
                 } else {
                     // Empty air inherits the ceiling below or, under the lowest square, the floor above.
                     int corner = source < li ? 4 : 0;
@@ -982,15 +1041,92 @@ public final class PixelLight {
         ByteBuffer buf = buffers.poll();
         if (buf == null) buf = ByteBuffer.allocateDirect(COLUMN_INTS * 4).order(ByteOrder.LITTLE_ENDIAN);
         buf.clear();
-        pack(scratch, scratchSet, scratchFlags, buf.asIntBuffer(), levels);
-        buf.limit(Integer.bitCount(levels) * 2 * SLICE_BYTES);
         int x0 = 2 * Math.floorMod(c.wx * 8, ps.ring), y0 = 2 * Math.floorMod(c.wy * 8, ps.ring);
-        SpriteRenderer().drawGeneric(new Upload(p, ps.ring, x0, y0, buf, hb, rb, tb, levels));
+        Upload upload = new Upload(p, ps.ring, x0, y0, buf, hb, rb, tb, levels);
+        if (collectingColumns) {
+            PackColumn column = packBatch[packedColumnCount];
+            if (column == null) packBatch[packedColumnCount] = column = new PackColumn();
+            column.capture(upload);
+            if (++packedColumnCount == PACK_BATCH_SIZE) flushPackBatch();
+        } else {
+            pack(scratch, scratchSet, scratchFlags, buf.asIntBuffer(), levels);
+            queuePackedUpload(upload);
+        }
+    }
+
+    private static void queuePackedUpload(Upload upload) {
+        upload.data.limit(Integer.bitCount(upload.levels) * 2 * SLICE_BYTES);
+        SpriteRenderer().drawGeneric(upload);
         columnsUploaded.incrementAndGet();
+    }
+
+    private static void flushPackBatch() {
+        int count = packedColumnCount;
+        if (count == 0) return;
+
+        try {
+            Throwable failure = null;
+            if (count >= 4) {
+                int tasks = (count + 1) / 2;
+                failure = FrameWorkers.run(tasks, task -> {
+                    int first = 2 * task;
+                    for (int i = first; i < Math.min(count, first + 2); i++) packBatch[i].pack();
+                });
+            }
+            // Submit draws in the original order, including multiple updates to the same atlas slot.
+            for (int i = 0; i < count; i++) {
+                PackColumn column = packBatch[i];
+                if (count < 4 || failure != null) column.pack();
+                queuePackedUpload(column.upload);
+                column.upload = null;
+            }
+        } finally {
+            for (int i = 0; i < count; i++) {
+                PackColumn column = packBatch[i];
+                if (column.upload != null) {
+                    column.upload.postRender();
+                    column.upload = null;
+                }
+            }
+            packedColumnCount = 0;
+        }
+    }
+
+    private static final class PackColumn {
+        final int[][] values = new int[LEVELS][64 * 8];
+        final int[][] flags = new int[LEVELS][64];
+        final boolean[][] occupied = new boolean[LEVELS][64];
+        Upload upload;
+
+        void capture(Upload next) {
+            for (int pending = next.levels; pending != 0; pending &= pending - 1) {
+                int level = Integer.numberOfTrailingZeros(pending);
+                System.arraycopy(scratch[level], 0, values[level], 0, values[level].length);
+                System.arraycopy(scratchFlags[level], 0, flags[level], 0, 64);
+                System.arraycopy(scratchSet[level], 0, occupied[level], 0, 64);
+            }
+            upload = next;
+        }
+
+        void pack() {
+            PixelLight.pack(values, occupied, flags, upload.data.asIntBuffer(), upload.levels);
+        }
     }
 
     private static int levelRange(int from, int to) {
         return ((1 << (to + 1)) - 1) & (-1 << from);
+    }
+
+    private static boolean hasRoofArt(IsoGridSquare square) {
+        if (square.HasSlopedRoof()) return true;
+        var objects = com.pzoptimizer.GameCompat.objects(square);
+        for (int i = 0, count = objects.size(); i < count; i++) {
+            var object = objects.get(i);
+            var sprite = object == null ? null : object.getSprite();
+            if (sprite != null && sprite.tilesetName != null && sprite.tilesetName.startsWith("roofs_")
+                    && !sprite.tilesetName.startsWith("roofs_accents_") && sprite.getRoofProperties() != null) return true;
+        }
+        return false;
     }
 
     static int lightSource(int occupied, int level) {
@@ -1559,7 +1695,24 @@ public final class PixelLight {
 
     /** Start of FBORenderChunk.beginMainThread(clear): the mode this bake's draws are recorded in. */
     public static void bakeRecorded(FBORenderChunk chunk, boolean clear) {
-        modeAtBake.put(chunk, deferred);
+        if (clear) {
+            recordedUnlit.remove(chunk);
+            if (deferred && chunk.chunk != null) {
+                prepareVisibleColumn(chunk);
+                int player = chunk.getRenderLevels().getPlayerIndex();
+                if (columnCurrent(player, chunk.chunk)) {
+                    recordedUnlit.add(chunk);
+                } else {
+                    RebakeQueue.add(chunk.chunk, DIRTY_LIGHTING | DIRTY_REDRAW);
+                }
+            }
+        }
+        mainBakingUnlit = recordedUnlit.contains(chunk);
+        if (mainBakingUnlit) SpriteRenderer().drawGeneric(BEGIN_UNLIT_BAKE);
+    }
+
+    public static void bakeRecordingEnded() {
+        mainBakingUnlit = false;
     }
 
     /** Start of FBORenderChunk.beginRenderThread(clear). */
@@ -1572,12 +1725,12 @@ public final class PixelLight {
                 if (drawError == null) drawError = "natural ground: " + t;
             }
         }
-        Boolean m = modeAtBake.get(chunk);
-        boolean unlit = m != null && m;
-        renderBakingUnlit = unlit;
         renderBakeClear = clear;
         // A partial redraw keeps what the texture already holds
-        if (clear) unlitByDepth.put(chunk.depth, unlit);
+        if (clear) {
+            if (renderBakingUnlit) unlitByDepth.put(chunk.depth, true);
+            else unlitByDepth.remove(chunk.depth);
+        }
     }
 
     /** Start of FBORenderChunk.endRenderThread(). */
@@ -1600,10 +1753,27 @@ public final class PixelLight {
     private static int locBakedNormals = -1, locBakedNormalsReady = -1;
     private static int locShoreCaustics = -1, locShoreCausticRegion = -1;
 
-    /** End of FBORenderChunk.renderInWorldMainThread(): what the composite needs to place this chunk's pixels. */
-    public static void composited(FBORenderChunk rc) {
+    private static final ConcurrentLinkedQueue<ChunkLightData> chunkLightPool = new ConcurrentLinkedQueue<>();
+
+    // TextureDraw.vars belongs to stock shaders and can outlive this command's use as a chunk draw.
+    private static final class ChunkLightData extends TextureDraw.GenericDrawer {
+        final float[] info = new float[10];
+
+        @Override public void render() {}
+
+        @Override public void postRender() {
+            chunkLightPool.offer(this);
+        }
+    }
+
+    public static void prepareComposite(FBORenderChunk chunk) {
+        if (deferred || draining) prepareVisibleColumn(chunk);
+    }
+
+    /** Capture the light map coordinates in the shader command that draws this chunk. */
+    public static void composited(TextureDraw draw, FBORenderChunk rc) {
         boolean useLightMap = deferred || sway || atmos || draining;
-        if ((!useLightMap && !CharShadows.active()) || rc.chunk == null || rc.depth == null) return;
+        if ((!useLightMap && !CharShadows.active()) || rc.chunk == null || rc.depth == null || draw.drawer != null) return;
         try {
             int p = rc.getRenderLevels().getPlayerIndex();
             PlayerState ps = players[p];
@@ -1616,8 +1786,9 @@ public final class PixelLight {
                 int slot = Math.floorMod(c.wy, ps.grid) * ps.grid + Math.floorMod(c.wx, ps.grid);
                 ready = ps.slotChunk[slot] == c && ps.slotKey[slot] == key(c.wx, c.wy);
             }
-            float[] info = chunkInfo.get(rc.depth);
-            if (info == null) chunkInfo.put(rc.depth, info = new float[10]);
+            ChunkLightData data = chunkLightPool.poll();
+            if (data == null) data = new ChunkLightData();
+            float[] info = data.info;
             // The texture's own UV extent, whatever size the GL texture really got (padded or exact)
             float xEnd = rc.tex != null && rc.tex.xEnd > 0f ? rc.tex.xEnd : 1f, yEnd = rc.tex != null && rc.tex.yEnd > 0f ? rc.tex.yEnd : 1f;
             info[0] = rc.w / xEnd / s;
@@ -1630,6 +1801,7 @@ public final class PixelLight {
             info[7] = ready ? 1f : 0f;
             info[8] = ps == null ? 0 : ps.ring;
             info[9] = p;
+            draw.drawer = data;
         } catch (Throwable ignored) {
         }
     }
@@ -1811,7 +1983,7 @@ public final class PixelLight {
                 if (locGoreInfo >= 0) GL20.glUniform4f(locGoreInfo, Math.max(1, gr), Math.max(1, GoreMap.texelsPerSquare()), GoreMap.BANDS,
                     gt != 0 && gr > 0 && com.pzoptimizer.pzoe.gore.GoreCore.mapDraws ? 1f : 0f);
             }
-            float[] info = texd.tex1 == null ? null : chunkInfo.get(texd.tex1);
+            float[] info = texd.tex1 != null && texd.drawer instanceof ChunkLightData data ? data.info : null;
             int p = info == null ? -1 : (int) info[9];
             int shadowSlots = locCharShInfo >= 0 && p >= 0
                 ? CharShadows.bind(p, (int) info[4], (int) info[5], (int) info[6], shadowOffset) : 0;
@@ -2216,10 +2388,11 @@ public final class PixelLight {
             case "zombie/iso/fboRenderChunk/FBORenderChunk" -> {
                 String fc = "Lzombie/iso/fboRenderChunk/FBORenderChunk;";
                 MethodNode beginMain = AsmSupport.findMethod(node, "beginMainThread", "(Z)V");
+                MethodNode endMain = AsmSupport.findMethod(node, "endMainThread", "()V");
                 MethodNode beginRender = AsmSupport.findMethod(node, "beginRenderThread", "(Z)V");
                 MethodNode endRender = AsmSupport.findMethod(node, "endRenderThread", "()V");
                 MethodNode composite = AsmSupport.findMethod(node, "renderInWorldMainThread", "()V");
-                if (beginMain == null || beginRender == null || endRender == null || composite == null) return false;
+                if (beginMain == null || endMain == null || beginRender == null || endRender == null || composite == null) return false;
                 for (Object[] h : new Object[][] {{beginMain, "bakeRecorded"}, {beginRender, "bakeBegin"}}) {
                     InsnList pre = new InsnList();
                     pre.add(new VarInsnNode(Opcodes.ALOAD, 0));
@@ -2227,17 +2400,25 @@ public final class PixelLight {
                     pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, self, (String) h[1], "(" + fc + "Z)V", false));
                     ((MethodNode) h[0]).instructions.insert(pre);
                 }
+                InsnList end = new InsnList();
+                end.add(new MethodInsnNode(Opcodes.INVOKESTATIC, self, "bakeRecordingEnded", "()V", false));
+                endMain.instructions.insert(end);
                 AsmSupport.prependCall(endRender, self, "bakeEnd", "(" + fc + ")V");
-                int returns = 0;
+                String draw = "Lzombie/core/textures/TextureDraw;";
+                int captures = 0;
                 for (AbstractInsnNode insn = composite.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-                    if (insn.getOpcode() != Opcodes.RETURN) continue;
+                    if (!(insn instanceof FieldInsnNode field) || field.getOpcode() != Opcodes.PUTFIELD
+                            || !field.owner.equals("zombie/core/textures/TextureDraw") || !field.name.equals("tex1")) continue;
                     InsnList call = new InsnList();
+                    call.add(new InsnNode(Opcodes.DUP2));
+                    call.add(new InsnNode(Opcodes.POP));
                     call.add(new VarInsnNode(Opcodes.ALOAD, 0));
-                    call.add(new MethodInsnNode(Opcodes.INVOKESTATIC, self, "composited", "(" + fc + ")V", false));
+                    call.add(new MethodInsnNode(Opcodes.INVOKESTATIC, self, "composited", "(" + draw + fc + ")V", false));
                     composite.instructions.insertBefore(insn, call);
-                    returns++;
+                    captures++;
                 }
-                if (returns == 0) return false;
+                if (captures != 1) return false;
+                AsmSupport.prependCall(composite, self, "prepareComposite", "(" + fc + ")V");
                 changes++;
             }
             case "zombie/viewCone/ChunkRenderShader" -> {

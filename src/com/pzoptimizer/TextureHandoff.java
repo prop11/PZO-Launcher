@@ -143,6 +143,7 @@ public final class TextureHandoff {
             statsLogged = true;
             AnimImportCache.logStats();
             DepthMapParallel.logStats();
+            TexturePackDiskCache.CACHE.logStats();
         }
         states.wait();
     }

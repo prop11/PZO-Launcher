@@ -5,7 +5,6 @@ import zombie.GameTime;
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
 import zombie.core.Core;
-import zombie.core.textures.NinePatchTexture;
 import zombie.core.textures.Texture;
 import zombie.iso.weather.ClimateManager;
 import zombie.network.GameClient;
@@ -19,18 +18,14 @@ import zombie.ui.UIFont;
 
 public final class GameHud {
     // Matches PZOE_UIKit.lua
-    private static final double INK_R = 0.90, INK_G = 0.92, INK_B = 0.94;
-    private static final double MUTED_R = 0.62, MUTED_G = 0.66, MUTED_B = 0.71;
+    private static final double INK_R = 0.96, INK_G = 0.94, INK_B = 0.88;
+    private static final double MUTED_R = 0.74, MUTED_G = 0.73, MUTED_B = 0.68;
     private static final float[][] ACCENTS = {
         { 0.36f, 0.60f, 1.00f }, { 0.30f, 0.78f, 0.56f }, { 0.96f, 0.66f, 0.26f },
         { 0.93f, 0.38f, 0.38f }, { 0.67f, 0.52f, 0.98f },
     };
-    private static final String CARD = "media/ui/PZOE/np_card.png";
-    private static final String FILL = "media/ui/PZOE/np_fill2.png";
-    private static final int CARD_PAD = 8, CARD_MIN = 14, FILL_MIN = 6;
     private static final String[] TWO_DIGITS = new String[60];
     private static double accentR = 0.36, accentG = 0.60, accentB = 1.00;
-    private static NinePatchTexture card, fill;
 
     public static volatile boolean enabled;
     private static String timeText, dateText, temperatureText;
@@ -134,15 +129,11 @@ public final class GameHud {
             double b = state.goodBadNeutral == 0 ? accentB : color.getB();
             int level = Math.max(0, Math.min(4, state.level));
             if (level > 0) {
-                // Level as four pips along the bottom, lit up to the moodle's level
                 double pad = Math.max(3, size / 9);
-                double gap = 2;
-                double pip = (size - pad * 2 - gap * 3) / 4;
+                double track = size - pad * 2;
                 double py = y + size - pad - 3;
-                for (int i = 0; i < 4; i++) {
-                    boolean lit = i < level;
-                    fill(ui, pad + i * (pip + gap), py, pip, 3, lit ? r : 0.25, lit ? g : 0.27, lit ? b : 0.31, lit ? 1 : 0.8);
-                }
+                fill(ui, pad, py, track, 2, 0.34, 0.34, 0.30, 1);
+                fill(ui, pad, py, Math.floor(track * level / 4), 2, r, g, b, 1);
             }
             Texture icon = textures.getTexture(entry.getKey());
             if (icon != null) {
@@ -164,34 +155,11 @@ public final class GameHud {
         return true;
     }
 
-    // Nine-patches load as async assets: null until ready, then cached
-    private static NinePatchTexture patch(String path, boolean isCard) {
-        NinePatchTexture t = isCard ? card : fill;
-        if (t != null) return t;
-        t = NinePatchTexture.getSharedTexture(path);
-        if (t == null || !t.isReady()) return null;
-        if (isCard) card = t; else fill = t;
-        return t;
-    }
-
     private static void panel(UIElement ui, double x, double y, double w, double h) {
-        NinePatchTexture t = w >= CARD_MIN && h >= CARD_MIN ? patch(CARD, true) : null;
-        if (t == null) {
-            ui.DrawTextureScaledCol(null, x, y, w, h, 0.078, 0.090, 0.110, 0.965);
-            return;
-        }
-        float ax = (float) Math.floor(ui.getAbsoluteX() + x) - CARD_PAD;
-        float ay = (float) Math.floor(ui.getAbsoluteY() + y) - CARD_PAD;
-        t.render(ax, ay, (float) Math.floor(w) + CARD_PAD * 2, (float) Math.floor(h) + CARD_PAD * 2, 1, 1, 1, 1);
+        fill(ui, x, y, w, h, 0.084, 0.085, 0.078, 0.98);
     }
 
     private static void fill(UIElement ui, double x, double y, double w, double h, double r, double g, double b, double a) {
-        NinePatchTexture t = w >= FILL_MIN && h >= FILL_MIN ? patch(FILL, false) : null;
-        if (t == null) {
-            ui.DrawTextureScaledCol(null, x, y, w, h, r, g, b, a);
-            return;
-        }
-        t.render((float) Math.floor(ui.getAbsoluteX() + x), (float) Math.floor(ui.getAbsoluteY() + y),
-            (float) Math.floor(w), (float) Math.floor(h), (float) r, (float) g, (float) b, (float) a);
+        ui.DrawTextureScaledCol(null, x, y, w, h, r, g, b, a);
     }
 }
