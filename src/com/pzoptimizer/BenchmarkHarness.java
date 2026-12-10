@@ -1014,6 +1014,7 @@ public final class BenchmarkHarness {
             w.println("  \"fast_java_calls\": \"" + esc(FastJavaCalls.report()) + "\",");
             w.println("  \"lua_method_cache\": \"" + esc(LuaLookupCache.report()) + "\",");
             w.println("  \"lua_inline_cache\": \"" + esc(LuaInlineCache.report()) + "\",");
+            w.println("  \"zombie_impostors\": \"" + esc(LaunchOptimization.ZOMBIE_IMPOSTORS.enabled() ? ZombieImpostor.report() : "off") + "\",");
             w.println("  \"translucent_draws_by_reason\": " + TranslucentStats.reasonsJson() + ",");
             w.println("  \"translucent_draws_by_sprite\": " + TranslucentStats.spritesJson() + ",");
             w.println("  \"script_lookup_fills\": " + ScriptLookupCache.fills.sum() + ",");

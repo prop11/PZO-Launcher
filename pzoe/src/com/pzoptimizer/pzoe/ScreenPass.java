@@ -475,6 +475,8 @@ public final class ScreenPass {
     /** End of WeatherShader.startRenderThread(texd), render thread, with the screen program bound. */
     public static void render(zombie.core.opengl.Shader shader, TextureDraw texd) {
         try {
+            // Before the patch check: turning HDR off must still put the world image back when no other patch is live
+            HdrBuffer.frame();
             if (!ShaderPatchHost.anyLive()) return;
             draws++;
             GpuTimer.screenPass();
@@ -945,7 +947,7 @@ public final class ScreenPass {
         return "hazeShader=" + (asked ? 1 : 0) + ";hazeSources=" + sourceCount + ";hazeDraws=" + draws
             + ";hazeDrawsWithPoints=" + drawsWithPoints + ";locHaze=" + locations[0] + ";locGrade=" + locations[3]
             + ";locEye=" + locations[9] + ";" + EyeAdapt.stateText() + ";" + SmokePlumes.stateText() + ";" + Breath.stateText() + ";" + TemporalPass.stateText()
-            + ";" + Fireflies.stateText() + ";" + CorpseFlies.stateText() + ";" + EyeShine.stateText() + ";" + CharShadows.stateText() + ";" + FireGlow.stateText() + ";" + SceneDepth.stateText();
+            + ";" + HdrBuffer.stateText() + ";" + Fireflies.stateText() + ";" + CorpseFlies.stateText() + ";" + EyeShine.stateText() + ";" + CharShadows.stateText() + ";" + FireGlow.stateText() + ";" + SceneDepth.stateText();
     }
 
     static boolean patchShader(ClassNode node) {

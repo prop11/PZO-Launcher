@@ -50,6 +50,7 @@ final class TemporalPass {
     private static SmokePlumes.Projection previousSmoke;
     private static final int[] hist = new int[2];
     private static int histW, histH, write, sizeTex = -1, texW, texH;
+    private static boolean histFloat;
     private static long sizeCheckedNs;
     private static boolean valid, failed;
     private static float lastX, lastY, lastZoom, lastRefX = Float.NaN, lastRefY;
@@ -95,7 +96,7 @@ final class TemporalPass {
             if (texW <= 0 || texH <= 0) return;
             int width = half ? Math.max(1, (texW + 1) / 2) : texW;
             int height = half ? Math.max(1, (texH + 1) / 2) : texH;
-            if (histW != width || histH != height) allocate(width, height);
+            if (histW != width || histH != height || histFloat != HdrBuffer.live()) allocate(width, height);
             // Same reference point and zoom as last frame: the history moves by the difference; otherwise start over
             float dx = 0f, dy = 0f;
             boolean keep = valid && !changedSource && (!half || consecutive)
@@ -225,8 +226,14 @@ final class TemporalPass {
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+            // Same range as the world image, or HDR highlights would clip where the history is blended back in
+            if (HdrBuffer.live()) {
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RGBA16F, w, h, 0, GL11.GL_RGBA, GL11.GL_FLOAT, (ByteBuffer) null);
+            } else {
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+            }
         }
+        histFloat = HdrBuffer.live();
         histW = w;
         histH = h;
         valid = false;

@@ -360,6 +360,14 @@ public final class WeatherGen {
 
     private static final double BLOCK_SLOT = 16 * 24.0;
 
+    // Storm cells and showers drift this far a game hour (squares), heading 70 degrees
+    private static final double CELL_DRIFT = 1500.0;
+    // Game hours for a storm cell, a shower and a rain band to grow and fade. Players said rain came and went too
+    // fast: about one spell a day now, a couple of hours long, building over 20 game minutes (same rain in total)
+    private static final double CELL_LIFE = 3.0, SHOWER_LIFE = 2.5, BAND_LIFE = 6.0;
+    private static final double CELL_DRIFT_X = Math.sin(Math.toRadians(70)) * CELL_DRIFT;
+    private static final double CELL_DRIFT_Y = Math.cos(Math.toRadians(70)) * CELL_DRIFT;
+
     private static Low lowFor(long k, double sp, Low out) {
         double t = (k + 0.5 + 0.38 * (2.0 * rnd(k, 1) - 1.0)) * sp;
         double w = winterness(doyAt(t));
@@ -611,9 +619,11 @@ public final class WeatherGen {
         if (block > 0f) instab *= 0.35f + 0.65f * (1f - block);
         float cape = clamp(Math.max(instab, frontCape * (0.6f + 0.4f * heating)), 0f, 1f);
 
-        // Local detail. A game hour is a couple of real minutes, so cells are drawn bigger and slower than real ones
-        // (a real 30 km/h cell would cross the screen in seconds): the drift runs at half the steering wind.
-        double nx = x - stx * 500.0 * h, ny = y + sty * 500.0 * h;
+        // Local detail. A game hour is a couple of real minutes, so cells are drawn bigger and slower than real ones.
+        // The drift is a fixed speed on the westerlies' heading: offset = velocity * world hours, so a velocity that
+        // follows the wind or the season moved the whole field by hundreds of km whenever the wind shifted, and
+        // rain switched on and off every game minute or two.
+        double nx = x - CELL_DRIFT_X * h, ny = y + CELL_DRIFT_Y * h;
         // The sandbox rain setting scales storm cells and showers too, not only how often lows come
         float rainMul = switch (rainSetting) {
             case 1 -> 0.45f;
@@ -625,14 +635,14 @@ public final class WeatherGen {
         float convCov = clamp(cape * 0.35f * rainMul, 0f, 0.45f);
         float core = 0f;
         if (convCov > 0.02f) {
-            double n = 0.7 * noise3(nx / 9000.0, ny / 9000.0, h / 1.4) + 0.3 * noise3(nx / 3500.0, ny / 3500.0, h / 0.9 + 7.1);
+            double n = 0.7 * noise3(nx / 9000.0, ny / 9000.0, h / CELL_LIFE) + 0.3 * noise3(nx / 3500.0, ny / 3500.0, h / (CELL_LIFE * 0.65) + 7.1);
             float th = 0.42f - 1.05f * convCov;
             core = smooth(th, th + 0.22f, (float) n);
             rate += core * (5f + 22f * cape);
         }
         float shower = 0f;
         if (showers > 0.02f) {
-            double n = noise3(nx / 5000.0, ny / 5000.0, h / 1.0 + 13.7);
+            double n = noise3(nx / 5000.0, ny / 5000.0, h / SHOWER_LIFE + 13.7);
             float th = 0.35f - 0.8f * clamp(showers * 0.7f * rainMul, 0f, 0.6f);
             shower = smooth(th, th + 0.2f, (float) n);
             rate += shower * (0.6f + 2.4f * showers);
@@ -640,7 +650,7 @@ public final class WeatherGen {
         }
         // Bands in the steady rain
         if (rate > 0.05f) {
-            double n = noise3(nx / 14000.0, ny / 5000.0, h / 3.0 + 31.0);
+            double n = noise3(nx / 14000.0, ny / 5000.0, h / BAND_LIFE + 31.0);
             rate *= (float) (0.7 + 0.6 * (0.5 + 0.5 * n));
         }
 

@@ -126,6 +126,22 @@ final class GoreSurfaces {
         return Math.max(0, Math.min(255, Math.round(n * 255f)));
     }
 
+    // Bits 41-44 pattern kind, 45-52 seed. Older builds ignore them and draw a plain mark.
+    static final int P_NONE = 0, P_SPLASH = 1, P_WALL = 2, P_TRICKLE = 3, P_POOL = 4, P_HAND = 5;
+    private static final long PATTERN_MASK = 0x1FFFL << 41;
+
+    static long pattern(long shape, int kind, int seed) {
+        return (shape & ~PATTERN_MASK) | ((kind & 15L) << 41) | ((seed & 255L) << 45);
+    }
+
+    static int kind(long shape) { return (int) (shape >>> 41) & 15; }
+    static int seed(long shape) { return (int) (shape >>> 45) & 255; }
+
+    // Drops landing in the same half square add up instead of the biggest one winning
+    private static boolean gathers(int kind) {
+        return kind == P_SPLASH || kind == P_WALL;
+    }
+
     static int angle(long shape) { return (int) shape & 255; }
     static float length(long shape) { return value(shape, 8); }
     static float width(long shape) { return value(shape, 16); }
@@ -153,11 +169,17 @@ final class GoreSurfaces {
                 i = count++;
                 bins[slot] = (short) (i + 1);
             } else {
-                if (time - born[i] < 0.04f && length(form) <= length(shape[i]) && thickness(form) <= thickness(shape[i])) return -1;
-                at = loc[i];
                 long previous = shape[i];
-                form = shape(angle(previous), Math.max(length(previous), length(form)), Math.max(width(previous), width(form)),
-                    Math.max(amount(previous), amount(form)), Math.max(thickness(previous), thickness(form)), porous(previous));
+                int kind = kind(previous) != P_NONE ? kind(previous) : kind(form);
+                boolean sum = gathers(kind) && kind(form) == kind;
+                if (!sum && time - born[i] < 0.04f && length(form) <= length(previous) && thickness(form) <= thickness(previous)) return -1;
+                at = loc[i];
+                float amount = sum ? Math.min(1f, amount(previous) + amount(form)) : Math.max(amount(previous), amount(form));
+                float thick = sum ? Math.min(1f, thickness(previous) + thickness(form)) : Math.max(thickness(previous), thickness(form));
+                long merged = shape(angle(previous), Math.max(length(previous), length(form)), Math.max(width(previous), width(form)),
+                    amount, thick, porous(previous));
+                form = kind == P_NONE ? merged
+                    : pattern(merged, kind, kind(previous) != P_NONE ? seed(previous) : seed(form));
             }
             loc[i] = at;
             shape[i] = form;

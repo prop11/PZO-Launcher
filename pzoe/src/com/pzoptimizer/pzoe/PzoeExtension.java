@@ -364,6 +364,12 @@ public final class PzoeExtension implements Extension {
                 BounceLight.reach = (b instanceof Number n2 ? (float) Math.max(0.25, Math.min(2.0, n2.doubleValue() / 100.0)) : 1f) * BounceLight.REACH_BASE;
                 return Boolean.TRUE;
             // Temporal Smoothing has no shader patch: on/off and blend in percent
+            // HDR Rendering: the world image in half float (HdrBuffer); "hdrFailed" says the driver refused it
+            case "hdr":
+                HdrBuffer.wanted = Boolean.TRUE.equals(a);
+                return Boolean.TRUE;
+            case "hdrFailed":
+                return HdrBuffer.failed();
             case "temporal":
                 TemporalPass.on = Boolean.TRUE.equals(a);
                 if (!TemporalPass.on) TemporalPass.reset();

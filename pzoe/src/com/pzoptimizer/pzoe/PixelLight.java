@@ -1991,7 +1991,8 @@ public final class PixelLight {
             u4(S_CHARSH, locCharShInfo, shadowSlots == 0 ? 0 : shadowOffset[0], shadowSlots == 0 ? 0 : shadowOffset[1],
                 shadowSlots, shadowSlots == 0 ? 0f : CharShadows.amount);
             boolean valid = info != null && info[7] > 0.5f && p >= 0 && texId[p] != 0 && texRing[p] == (int) info[8];
-            if (locShoreCaustics >= 0) com.pzoptimizer.pzoe.water.WaterTerrain.bindShore(locShoreCaustics, locShoreCausticRegion, valid ? p : -1);
+            if (locShoreCaustics >= 0) com.pzoptimizer.pzoe.water.WaterTerrain.bindShore(locShoreCaustics, locShoreCausticRegion,
+                valid && maxTextureUnits > com.pzoptimizer.pzoe.water.WaterTerrain.SHORE_UNIT ? p : -1);
             if (!valid) {
                 if (shadowSlots != 0) {
                     u4(S_A, locA, info[0], info[1], info[2], info[3]);

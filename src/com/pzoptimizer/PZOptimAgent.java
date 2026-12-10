@@ -859,6 +859,13 @@ public class PZOptimAgent {
                 if (rb != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.create: ring buffers registered for persistent mapping");
                 }
+                if (LaunchOptimization.SPRITE_QUAD_WRITER.enabled()) {
+                    byte[] quad = AsmSupport.transform(rb != null ? rb : classfileBuffer, loader, "SpriteRenderer quad writes", SpriteQuadWriterPatch::patch);
+                    if (quad != null) {
+                        PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.add: sprite vertices written with one position update");
+                        rb = quad;
+                    }
+                }
                 return rb;
             }
             if ("zombie/entity/GameEntity".equals(className) && classfileBuffer != null) {
@@ -1304,6 +1311,11 @@ public class PZOptimAgent {
                 if (ax != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoWorld.sceneCullZombies: listed mods' characters keep full animation at any distance");
                 }
+                byte[] dressed = AsmSupport.transform(ax != null ? ax : base, loader, "IsoWorld outfits ahead", ZombieOutfitsAhead::patch);
+                if (dressed != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched IsoWorld.sceneCullZombies: zombies about to come into view dressed ahead");
+                    ax = dressed;
+                }
                 byte[] world = ax != null ? ax : cm != null ? cm : iw;
                 if (LaunchOptimization.FIXED_SIMULATION.enabled()) {
                     byte[] fixed = AsmSupport.transform(world != null ? world : classfileBuffer, loader,
@@ -1509,6 +1521,14 @@ public class PZOptimAgent {
                 if (quiet != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.updateEmitter: silent zombies skip sound parameter and emitter upkeep");
                     gc = quiet;
+                }
+                if (LaunchOptimization.ZOMBIE_IMPOSTORS.enabled()) {
+                    byte[] flat = AsmSupport.transform(gc != null ? gc : classfileBuffer, loader, "IsoGameCharacter far zombie pictures",
+                        ZombieImpostorPatch::patchCharacter);
+                    if (flat != null) {
+                        PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.render: far walking and idle zombies drawn as atlas pictures");
+                        gc = flat;
+                    }
                 }
                 return gc;
             }

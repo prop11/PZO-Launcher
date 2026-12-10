@@ -45,6 +45,8 @@ public final class NaturalGround {
         Texture tex;
         boolean natural;
         float u0, v0, du, dv, texel;
+        // The trimmed art's rectangle in floor-diamond units (0..1 across the diamond's frame)
+        float rx0, ry0, rx1, ry1;
     }
 
     private static final IdentityHashMap<IsoSprite, Info> infos = new IdentityHashMap<>();
@@ -275,7 +277,7 @@ public final class NaturalGround {
     // Uniform locations of one program, looked up again after any shader rebuild
     private static final class ShaderProgramRef {
         Object program;
-        int ground = -1, uv = -1, mean = -1, env = -1;
+        int ground = -1, uv = -1, mean = -1, env = -1, rect = -1;
     }
 
     private static final ShaderProgramRef depthRef = new ShaderProgramRef(), seamRef = new ShaderProgramRef();
@@ -290,6 +292,7 @@ public final class NaturalGround {
             r.uv = loc(p, "PZOGroundUV");
             r.mean = loc(p, "PZOGroundMean");
             r.env = loc(p, "PZOGroundEnv");
+            r.rect = loc(p, "PZOGroundRect");
         }
         return r.ground < 0 ? null : r;
     }
@@ -337,7 +340,7 @@ public final class NaturalGround {
             float[] st = stats.get(info.tex);
             if (st == null) queue(info.tex);
             // An overlay is a piece that doesn't cover its whole diamond (the soft-edged blends between materials)
-            float kind = st != null && st[4] < 0.97f ? 2f : 1f;
+            float kind = st != null && st[4] < 0.95f ? 2f : 1f;
             float rank = st == null ? 0.5f : st[5];
             float wx = (float) Math.floorMod((int) Math.floor(x), 8192), wy = (float) Math.floorMod((int) Math.floor(y), 8192);
             head = ShaderUniformSetter.uniform4f(r.ground, kind, wx, wy, rank);
@@ -347,6 +350,7 @@ public final class NaturalGround {
                     : tail.setNext(ShaderUniformSetter.uniform4f(r.mean, 0f, 0f, 0f, -1f));
             }
             if (r.env >= 0) tail = tail.setNext(ShaderUniformSetter.uniform4f(r.env, dryness, info.texel, 0f, 0f));
+            if (r.rect >= 0) tail = tail.setNext(ShaderUniformSetter.uniform4f(r.rect, info.rx0, info.ry0, info.rx1, info.ry1));
             if (uniforms != null) tail.setNext(uniforms);
             return head;
         }
@@ -373,6 +377,13 @@ public final class NaturalGround {
         info.du = wo * su;
         info.dv = wo * 0.5f * sv;
         info.texel = 1.5f / wo;
+        // The atlas keeps only the painted part of a sprite, so the diamond's frame runs into neighbouring sprites.
+        // One texel in, so filtering doesn't reach past it either
+        float hd = wo * 0.5f;
+        info.rx0 = (tex.getOffsetX() + 1f) / wo;
+        info.rx1 = (tex.getOffsetX() + w - 1f) / wo;
+        info.ry0 = (tex.getOffsetY() - diamondTop + 1f) / hd;
+        info.ry1 = (tex.getOffsetY() + h - diamondTop - 1f) / hd;
         info.natural = true;
         return info;
     }
@@ -447,7 +458,7 @@ public final class NaturalGround {
         }
         int wo = tex.getWidthOrig(), ho = tex.getHeightOrig();
         float ox = tex.getOffsetX(), oy = tex.getOffsetY(), top = ho - wo * 0.5f;
-        double r = 0, g = 0, b = 0, aSum = 0;
+        double r = 0, g = 0, b = 0, aSum = 0, covered = 0;
         for (int j = 0; j < h; j++) {
             int row = flipped ? h - 1 - j : j;
             float v = (oy + row + 0.5f - top) / (wo * 0.5f);
@@ -460,14 +471,17 @@ public final class NaturalGround {
                 r += (readBuf.get(k) & 0xff) / 255.0;
                 g += (readBuf.get(k + 1) & 0xff) / 255.0;
                 b += (readBuf.get(k + 2) & 0xff) / 255.0;
-                aSum += (readBuf.get(k + 3) & 0xff) / 255.0;
+                float a = (readBuf.get(k + 3) & 0xff) / 255f;
+                aSum += a;
+                // Count texels, not alpha: a full tile's soft diamond outline alone cost it ~4% and made it an overlay
+                if (a >= 0.5f) covered++;
             }
         }
         double area = wo * (double) wo / 4.0;
         if (aSum < 1.0) return new float[] {0.5f, 0.5f, 0.5f, -1f, 0f, 0.5f};
         float mr = (float) (r / aSum), mg = (float) (g / aSum), mb = (float) (b / aSum);
         float lum = 0.3f * mr + 0.59f * mg + 0.11f * mb;
-        return new float[] {mr, mg, mb, lum, (float) Math.min(1.0, aSum / area), rank(mr, mg, mb, lum)};
+        return new float[] {mr, mg, mb, lum, (float) Math.min(1.0, covered / area), rank(mr, mg, mb, lum)};
     }
 
     // Which material wins at an edge: grass over dirt over clay over gravel over sand (1 .. 0)

@@ -54,7 +54,7 @@ Open `ProjectZomboid64.json` in your host's File Manager:
     "-Dzomboid.znetlog=1",
     "-Djava.library.path=linux64/",
     "-Djava.security.egd=file:/dev/urandom",
-    "-XX:+UseZGC",
+    "-XX:+UseG1GC",
     "-XX:-OmitStackTraceInFastThrow",
     "-XX:+UseStringDeduplication",
     "-XX:+PerfDisableSharedMem",

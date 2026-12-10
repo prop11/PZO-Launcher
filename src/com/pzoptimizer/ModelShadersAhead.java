@@ -84,6 +84,7 @@ public final class ModelShadersAhead {
         AnimSetsAhead.worldLoaded();
         SoundFilesAhead.worldLoaded();
         ShaderWarmup.worldLoaded();
+        ZombieOutfitsAhead.worldLoaded();
         if (!active || zombie.core.skinnedmodel.ModelManager.noOpenGL || busy()) return;
         // Model tends to load while another class is being patched, which leaves it stock
         if (!modelHooked && !retransformTried) {

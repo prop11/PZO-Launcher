@@ -37,6 +37,8 @@ enum LaunchOptimization {
     NO_LOAD_FADE("NoLoadFade", "noLoadFade", false),
     NO_INTRO_WAIT("NoIntroWait", "noIntroWait", false),
     OFFSCREEN_ZOMBIE_TIER("OffscreenZombieTier", "offscreenZombieTier", false),
+    ZOMBIE_IMPOSTORS("ZombieImpostors", "zombieImpostors", false),
+    SPRITE_QUAD_WRITER("SpriteQuadWriter", "spriteQuadWriter", false),
     // Written into ProjectZomboid64.json for the next launch, only on Java 25 or newer (JvmRuntime)
     COMPACT_HEADERS("CompactHeaders", "compactHeaders", false),
     MOD_LUA_PERFORMANCE("ModLuaPerformance", "modLuaPerformance", true, true),

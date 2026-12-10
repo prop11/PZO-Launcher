@@ -46,6 +46,8 @@ public final class GoreFx implements GoreListener {
     // Cards
     static volatile boolean sprayOn, gibsOn, poolsOn, tracksOn, weaponOn, vehicleOn, decayOn, fliesOn, playerWoundsOn, ragdollBreaks,
         hitStopOn, squashOn, killCamOn, lensOn, detailedGibsOn;
+    // Phase 8: far spatter, spatter shapes, runs on walls, trickles from pools, pool and smear variety
+    static volatile boolean flingOn, patternsOn, wallRunsOn, rivuletsOn, varietyOn;
     private static volatile boolean active;
     static volatile float amount = 1f;
     static volatile int quality = 2, palette;
@@ -138,6 +140,11 @@ public final class GoreFx implements GoreListener {
                     GoreCore.giblets = on;
                 }
                 case "pools" -> poolsOn = on;
+                case "fling" -> flingOn = on;
+                case "patterns" -> patternsOn = on;
+                case "wallRuns" -> wallRunsOn = on;
+                case "rivulets" -> rivuletsOn = on;
+                case "variety" -> varietyOn = on;
                 case "tracks" -> tracksOn = on;
                 case "weapon" -> weaponOn = on;
                 case "vehicle" -> vehicleOn = on;
@@ -168,14 +175,15 @@ public final class GoreFx implements GoreListener {
         }
         boolean single = (hitStopOn || squashOn || killCamOn) && singlePlayer();
         GoreCore.hitLook = GoreCore.woundsLook || GoreCore.dismemberLook || sprayOn || gibsOn || weaponOn || (single && killCamOn)
-            || (single && (hitStopOn || squashOn)) || GoreCore.flinchLook;
-        GoreCore.deathLook = GoreCore.dismemberLook || poolsOn || lensOn || (single && killCamOn);
+            || (single && (hitStopOn || squashOn)) || GoreCore.flinchLook || patternsOn;
+        GoreCore.deathLook = GoreCore.dismemberLook || poolsOn || lensOn || (single && killCamOn) || flingOn;
         GoreCore.vehicleLook = sprayOn || vehicleOn || GoreCore.dismemberLook;
         if (oldAtlasLook != GoreAtlas.look()) {
             for (IsoDeadBody body : GoreAtlas.seen.keySet()) GoreAtlas.refreshTexture(body);
         }
         if (!sprayOn) spurts.clear();
         if (!poolsOn) pools.clear();
+        if (!poolsOn || !rivuletsOn) rivulets.clear();
         if (!vehicleOn) glass.clear();
         if (!tracksOn) {
             walkers.clear();
@@ -195,7 +203,7 @@ public final class GoreFx implements GoreListener {
             if (!on) remove(i);
         }
         active = GoreCore.hitLook || GoreCore.deathLook || GoreCore.vehicleLook || tracksOn || decayOn
-            || fliesOn || playerWoundsOn || ragdollBreaks;
+            || fliesOn || playerWoundsOn || ragdollBreaks || varietyOn;
         if (!active) lastNs = 0L;
     }
 
@@ -277,6 +285,16 @@ public final class GoreFx implements GoreListener {
             if (add(DROP, x + (rnd() - 0.5f) * 0.1f, y + (rnd() - 0.5f) * 0.1f, z,
                 (float) Math.cos(a) * sp, (float) Math.sin(a) * sp, 0.07f + 0.30f * rnd(), 3f, 0.4f + 0.6f * rnd()) < 0) break;
         }
+        // Far Spatter: a few drops leave fast and low, so walls a square or two away get hit; most blood still lands close
+        if (flingOn && strength >= 0.8f) {
+            int fast = Math.max(1, Math.round(n * 0.18f));
+            for (int i = 0; i < fast; i++) {
+                double a = direction + (rnd() - 0.5) * spread * 0.6;
+                float sp = (1.5f + 1.5f * rnd()) * Math.min(strength, 1.6f) / 1.2f;
+                if (add(DROP, x, y, z, (float) Math.cos(a) * sp, (float) Math.sin(a) * sp, 0.05f + 0.15f * rnd(), 3f,
+                    0.6f + 0.4f * rnd()) < 0) break;
+            }
+        }
     }
 
     static void jet(float x, float y, float z, float dx, float dy, int n, float slow, float fast, float spread, float lift) {
@@ -286,12 +304,98 @@ public final class GoreFx implements GoreListener {
         float len = (float) Math.sqrt(dx * dx + dy * dy);
         if (n <= 0 || len < 1e-4f) return;
         double direction = Math.atan2(dy, dx);
+        if (flingOn) fast *= 1.5f;
         for (int i = 0; i < n; i++) {
             float t = n == 1 ? 0.5f : i / (float) (n - 1);
             double a = direction + (rnd() - 0.5) * spread;
             float sp = slow + (fast - slow) * (0.75f * t + 0.25f * rnd());
             if (add(DROP, x, y, z, (float) Math.cos(a) * sp, (float) Math.sin(a) * sp, lift * (0.6f + 0.4f * rnd()), 3f,
                 0.5f + 0.5f * rnd()) < 0) break;
+        }
+    }
+
+    // Cast-off: the weapon flings a line of drops off its arc as it swings through and away from the victim
+    private static void castOff(IsoGameCharacter att, float dx, float dy, int n) {
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len < 1e-3f) return;
+        float ux = dx / len, uy = dy / len, side = rnd() < 0.5f ? -1f : 1f;
+        float sx = -uy * side, sy = ux * side;
+        n += (int) (rnd() * 3f);
+        for (int j = 0; j < n; j++) {
+            float t = j / (float) Math.max(1, n - 1);
+            double th = t * 1.6;
+            float c = (float) Math.cos(th), sn = (float) Math.sin(th);
+            float rx = ux * c + sx * sn, ry = uy * c + sy * sn;
+            float tx = -ux * sn + sx * c, ty = -uy * sn + sy * c;
+            float sp = 1.6f + 0.8f * rnd();
+            if (add(DROP, att.getX() + rx * 0.7f, att.getY() + ry * 0.7f, att.getZ() + 0.7f - 0.25f * t,
+                tx * sp + rx * 0.3f, ty * sp + ry * 0.3f, 0.08f + 0.1f * rnd(), 3f, 0.4f + 0.3f * rnd()) < 0) break;
+        }
+    }
+
+    // Blunt impact: a burst of small fast drops
+    private static void fineSpatter(float x, float y, float z, float dx, float dy) {
+        double base = dx == 0f && dy == 0f ? Math.random() * Math.PI * 2 : Math.atan2(dy, dx);
+        for (int j = 0; j < 6; j++) {
+            double a = base + (rnd() - 0.5) * 2.4;
+            float sp = 0.8f + 0.7f * rnd();
+            if (add(DROP, x, y, z, (float) Math.cos(a) * sp, (float) Math.sin(a) * sp, 0.1f + 0.2f * rnd(), 3f,
+                0.2f + 0.2f * rnd()) < 0) break;
+        }
+    }
+
+    // Far Spatter on a kill: walls close by in the blow's direction get a spatter straight away, sized by the kill
+    private static void killSpatter(float x, float y, float z, float dx, float dy, boolean big) {
+        IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
+        if (cell == null) return;
+        if (dx == 0f && dy == 0f) {
+            double a = Math.random() * Math.PI * 2;
+            dx = (float) Math.cos(a);
+            dy = (float) Math.sin(a);
+        }
+        int lvl = (int) Math.floor(z + 0.02f), hits = 0;
+        double base = Math.atan2(dy, dx);
+        double[] tries = {0.0, 0.45 * (rnd() < 0.5f ? -1 : 1), -0.6};
+        for (double off : tries) {
+            if (hits >= 2) break;
+            float ux = (float) Math.cos(base + off), uy = (float) Math.sin(base + off);
+            float px = x, py = y;
+            for (float d = 0.1f; d <= 1.8f; d += 0.1f) {
+                float nx = x + ux * d, ny = y + uy * d;
+                int sx0 = (int) Math.floor(px), sy0 = (int) Math.floor(py), sx1 = (int) Math.floor(nx), sy1 = (int) Math.floor(ny);
+                int face = -1, row = 0;
+                float along = 0f;
+                if (sy1 != sy0) {
+                    row = Math.max(sy0, sy1);
+                    IsoGridSquare sq = cell.getGridSquare(sx0, row, lvl);
+                    if (sq != null && sq.getWall(true) != null) {
+                        face = 0;
+                        along = px + (nx - px) * ((row - py) / (ny - py));
+                    }
+                }
+                if (face < 0 && sx1 != sx0) {
+                    row = Math.max(sx0, sx1);
+                    IsoGridSquare sq = cell.getGridSquare(row, sy0, lvl);
+                    if (sq != null && sq.getWall(false) != null) {
+                        face = 1;
+                        along = py + (ny - py) * ((row - px) / (nx - px));
+                    }
+                }
+                if (face >= 0) {
+                    float h = (big ? 0.55f : 0.45f) + (rnd() - 0.5f) * 0.2f - d * 0.08f;
+                    float spread = 0.12f + 0.12f * d + (big ? 0.1f : 0f);
+                    float amount = Math.min(1f, (big ? 0.75f : 0.5f) - d * 0.12f) * (off == 0.0 ? 1f : 0.6f);
+                    float wet = (big ? 0.8f : 0.5f) * (wallRunsOn ? 1f : 0.45f);
+                    GoreMap.wallSpatter(along, row, h, lvl, face, face == 0 ? ux : uy, -0.3f, 0.05f, spread, amount, wet,
+                        (int) (rnd() * 256f));
+                    hits++;
+                    break;
+                }
+                IsoGridSquare next = cell.getGridSquare(sx1, sy1, lvl);
+                if (next == null) break;
+                px = nx;
+                py = ny;
+            }
         }
     }
 
@@ -448,8 +552,8 @@ public final class GoreFx implements GoreListener {
     // Pools spreading under bodies
     private static final class Pool {
         float x, y, start, max, last;
-        int lvl;
-        boolean done;
+        int lvl, seed;
+        boolean done, trickled;
     }
 
     private static final ArrayList<Pool> pools = new ArrayList<>();
@@ -462,7 +566,159 @@ public final class GoreFx implements GoreListener {
         p.lvl = (int) Math.floor(z + 0.02f);
         p.start = clock;
         p.max = max * Math.min(1.5f, 0.6f + 0.4f * GoreCore.bloodScale());
+        p.seed = (int) (rnd() * 256f);
         pools.add(p);
+    }
+
+    // Trickles: a big pool sends blood off along the floor in short bending lengths. Each length is planned from its
+    // end point, grows while it flows, and is saved once it gets there. Walls stop it; an open edge makes it drip down.
+    private static final class Rivulet {
+        float x, y, angle, base, left, width, endX, endY, segLen, progress, speed;
+        int lvl, seed, segAngle, branches;
+        boolean last, drip;
+        float dripUntil, dripNext;
+    }
+
+    private static final ArrayList<Rivulet> rivulets = new ArrayList<>();
+    private static float rivuletTimer;
+
+    private static int mix(int h) {
+        h ^= h >>> 16;
+        h *= 0x7feb352d;
+        h ^= h >>> 15;
+        h *= 0x846ca68b;
+        return h ^ (h >>> 16);
+    }
+
+    private static void trickles(Pool p) {
+        p.trickled = true;
+        int sx = (int) Math.floor(p.x), sy = (int) Math.floor(p.y);
+        // The floor's lean: the same for a square every time, so blood there always runs the same way
+        int h = mix(sx * 73856093 ^ sy * 19349663 ^ p.lvl * 83492791);
+        float lean = (h & 1023) / 1024f * 6.2832f;
+        int n = p.max >= 0.45f ? 3 : p.max >= 0.3f ? 2 : rnd() < 0.6f ? 1 : 0;
+        for (int i = 0; i < n && rivulets.size() < 24; i++) {
+            float a = lean + (i == 0 ? 0f : (i == 1 ? 0.7f : -0.8f)) + (rnd() - 0.5f) * 0.4f;
+            Rivulet r = new Rivulet();
+            r.base = r.angle = a;
+            r.x = p.x + (float) Math.cos(a) * p.max * 0.75f;
+            r.y = p.y + (float) Math.sin(a) * p.max * 0.75f;
+            r.lvl = p.lvl;
+            r.left = Math.min(3f, (1f + 2f * rnd()) * Math.min(1f, p.max / 0.45f)) * (i == 0 ? 1f : 0.7f);
+            r.width = 0.045f + 0.02f * rnd();
+            r.speed = 0.12f + 0.08f * rnd();
+            if (plan(r)) rivulets.add(r);
+        }
+    }
+
+    // Next length: its end, cut short at a wall or the edge of the floor
+    private static boolean plan(Rivulet r) {
+        IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
+        if (cell == null || r.left < 0.15f) return false;
+        r.angle += (rnd() - 0.5f) * 0.6f + (r.base - r.angle) * 0.35f;
+        r.segAngle = (int) Math.round(r.angle * 128.0 / Math.PI) & 255;
+        double ang = r.segAngle * Math.PI / 128.0;
+        float ux = (float) Math.cos(ang), uy = (float) Math.sin(ang);
+        float want = Math.min(0.75f, r.left), got = want;
+        float px = r.x, py = r.y;
+        r.last = want >= r.left;
+        for (float d = 0.05f; d <= want + 1e-4f; d += 0.05f) {
+            float nx = r.x + ux * d, ny = r.y + uy * d;
+            int sx0 = (int) Math.floor(px), sy0 = (int) Math.floor(py), sx1 = (int) Math.floor(nx), sy1 = (int) Math.floor(ny);
+            boolean blocked = false;
+            if (sy1 != sy0) {
+                IsoGridSquare sq = cell.getGridSquare(sx0, Math.max(sy0, sy1), r.lvl);
+                blocked = sq != null && sq.getWall(true) != null;
+            }
+            if (!blocked && sx1 != sx0) {
+                IsoGridSquare sq = cell.getGridSquare(Math.max(sx0, sx1), sy0, r.lvl);
+                blocked = sq != null && sq.getWall(false) != null;
+            }
+            if (blocked) {
+                got = d - 0.05f;
+                r.last = true;
+                break;
+            }
+            if (sx1 != sx0 || sy1 != sy0) {
+                IsoGridSquare sq = cell.getGridSquare(sx1, sy1, r.lvl);
+                if (sq == null || !sq.isSolidFloor()) {
+                    got = d - 0.05f;
+                    r.last = true;
+                    r.drip = r.lvl > 0;
+                    break;
+                }
+            }
+            px = nx;
+            py = ny;
+        }
+        if (got < 0.1f) {
+            r.segLen = 0f;
+            r.dripUntil = clock + 3f;
+            return r.drip;
+        }
+        r.segLen = got;
+        r.endX = r.x + ux * got;
+        r.endY = r.y + uy * got;
+        r.progress = 0f;
+        r.seed = (int) (rnd() * 256f);
+        return true;
+    }
+
+    // 4 Hz
+    private static void tickRivulets(float dt) {
+        for (int i = rivulets.size() - 1; i >= 0; i--) {
+            Rivulet r = rivulets.get(i);
+            if (r.segLen <= 0f) {
+                if (!dripping(r, dt)) rivulets.remove(i);
+                continue;
+            }
+            r.progress = Math.min(1f, r.progress + dt * r.speed / r.segLen);
+            GoreMap.trickleGrowing(r.endX, r.endY, r.lvl, r.segAngle, r.segLen, r.width, r.seed, r.progress);
+            if (r.progress < 1f) continue;
+            GoreMap.trickle(r.endX, r.endY, r.lvl, (float) Math.cos(r.segAngle * Math.PI / 128.0),
+                (float) Math.sin(r.segAngle * Math.PI / 128.0), r.segLen, r.width, r.seed);
+            r.left -= r.segLen;
+            r.x = r.endX;
+            r.y = r.endY;
+            r.width = Math.max(0.03f, r.width * 0.92f);
+            if (r.last) {
+                r.segLen = 0f;
+                if (!r.drip) {
+                    GoreMap.blob(r.x, r.y, r.lvl, r.width * 1.6f, 1f, 0.55f);
+                    rivulets.remove(i);
+                } else {
+                    r.dripUntil = clock + 3f;
+                }
+                continue;
+            }
+            if (r.branches == 0 && r.left > 0.6f && rnd() < 0.15f && rivulets.size() < 24) {
+                Rivulet b = new Rivulet();
+                b.x = r.x;
+                b.y = r.y;
+                b.lvl = r.lvl;
+                b.base = b.angle = r.angle + (rnd() < 0.5f ? 0.6f : -0.6f);
+                b.left = r.left * 0.6f;
+                b.width = r.width * 0.8f;
+                b.speed = r.speed;
+                b.branches = 1;
+                if (plan(b)) rivulets.add(b);
+                r.branches = 1;
+            }
+            if (!plan(r)) rivulets.remove(i);
+        }
+    }
+
+    // Over an open edge: drops fall one by one to the level below for a few seconds
+    private static boolean dripping(Rivulet r, float dt) {
+        if (!r.drip || clock > r.dripUntil) return false;
+        if (clock >= r.dripNext) {
+            r.dripNext = clock + 0.35f + 0.3f * rnd();
+            double ang = r.segAngle * Math.PI / 128.0;
+            int i = add(DROP, r.x + (float) Math.cos(ang) * 0.06f, r.y + (float) Math.sin(ang) * 0.06f, r.lvl, 0f, 0f, 0f, 3f,
+                0.5f + 0.3f * rnd());
+            if (i >= 0) ground[i] = r.lvl - 1;
+        }
+        return true;
     }
 
     // GoreListener
@@ -488,6 +744,10 @@ public final class GoreFx implements GoreListener {
             default -> 0.4f;
         };
         spray(x, y, z, dx, dy, openingHit ? strength * 0.5f : strength, k == GoreState.BLUNT ? 2.0f : 0.95f);
+        if (patternsOn && sprayOn && att != null && !openingHit && near(x, y, 12f)) {
+            if (k == GoreState.CUT || (k == GoreState.BLUNT && rnd() < 0.5f)) castOff(att, dx, dy, k == GoreState.CUT ? 6 : 3);
+            if (k == GoreState.BLUNT) fineSpatter(x, y, z, dx, dy);
+        }
         if (k == GoreState.BULLET && (part == GoreCore.P_HEAD || weapon == GoreCore.W_SHOTGUN)) {
             float distance = (float) Math.sqrt(dx * dx + dy * dy);
             float offset = 0.08f / Math.max(0.08f, distance);
@@ -586,6 +846,9 @@ public final class GoreFx implements GoreListener {
             gibs(x, y, z + 0.4f, 5, 1.2f);
         }
         if (gory) pool(x, y, z, 0.22f + 0.05f * Math.min(4, g.count) + (taken != 0 || g.slice != 0 || g.crush ? 0.15f : 0f));
+        if (flingOn && GoreMap.live() && (gory || burst != 0 || taken != 0)) {
+            killSpatter(x, y, z, dx, dy, burst != 0 || taken != 0 || g.slice != 0);
+        }
         if (killCamOn && gory && killer instanceof IsoPlayer p && p.isLocalPlayer() && singlePlayer()
             && (burst != 0 || taken != 0 || g.slice != 0 || (weapon == GoreCore.W_GUN && part == GoreCore.P_HEAD && g.lastPart == part))) {
             GoreKillCam.start(v, p, g, part);
@@ -840,6 +1103,23 @@ public final class GoreFx implements GoreListener {
         }
     }
 
+    private static boolean wallPatterns() {
+        return flingOn || patternsOn || wallRunsOn;
+    }
+
+    // A drop meeting a wall face: oblique hits spread into a longer scatter along their flight
+    private static void wallHit(int i, float along, int row, float h, int lvl, int face) {
+        if (!wallPatterns()) {
+            wallMark(along, row, h, lvl, face, 0.035f + 0.036f * size[i], size[i]);
+            return;
+        }
+        float va = face == 0 ? vx[i] : vy[i], vn = face == 0 ? vy[i] : vx[i], vu = vz[i];
+        float speed = (float) Math.sqrt(va * va + vn * vn + vu * vu);
+        float square = Math.abs(vn) / Math.max(speed, 1e-3f);
+        GoreMap.wallSpatter(along, row, h, lvl, face, va, vu, 0.03f + 0.025f * size[i], 0.05f + 0.12f * (1f - square),
+            0.12f, (wallRunsOn ? 0.09f : 0.03f) * size[i], (int) (rnd() * 256f));
+    }
+
     private static boolean hitWall(IsoCell cell, int i, int sx0, int sy0, int sx1, int sy1, float ox, float oy, int lvl) {
         float h = pz[i] - lvl;
         if (h > 0.98f) return false;
@@ -848,7 +1128,7 @@ public final class GoreFx implements GoreListener {
             int row = Math.max(sy0, sy1);
             IsoGridSquare sq = cell.getGridSquare(sx0, row, lvl);
             if (sq != null && sq.getWall(true) != null) {
-                if (isDrop(kind[i])) wallMark(ox, row, h, lvl, 0, 0.035f + 0.036f * size[i], size[i]);
+                if (isDrop(kind[i])) wallHit(i, ox, row, h, lvl, 0);
                 return isDrop(kind[i]) || partSlot[i] != 0;
             }
         }
@@ -856,7 +1136,7 @@ public final class GoreFx implements GoreListener {
             int col = Math.max(sx0, sx1);
             IsoGridSquare sq = cell.getGridSquare(col, sy0, lvl);
             if (sq != null && sq.getWall(false) != null) {
-                if (isDrop(kind[i])) wallMark(oy, col, h, lvl, 1, 0.035f + 0.036f * size[i], size[i]);
+                if (isDrop(kind[i])) wallHit(i, oy, col, h, lvl, 1);
                 return isDrop(kind[i]) || partSlot[i] != 0;
             }
         }
@@ -870,6 +1150,7 @@ public final class GoreFx implements GoreListener {
                 float speed = (float) Math.sqrt(vx[i] * vx[i] + vy[i] * vy[i]);
                 float r = 0.035f + 0.03f * size[i];
                 float length = speed > 0.9f ? r * (1f + speed * 0.25f) : r;
+                if (patternsOn && kind[i] == DROP && GoreMap.splash(px[i], py[i], lvl, vx[i], vy[i], r, (int) (rnd() * 256f))) return;
                 if (!GoreMap.deposit(px[i], py[i], lvl, vx[i], vy[i], length, r, 0.2f)) {
                     GoreMap.blob(px[i], py[i], lvl, r, fresh, 0.2f);
                 }
@@ -1035,7 +1316,9 @@ public final class GoreFx implements GoreListener {
             p.last = clock;
             float t = Math.min(1f, (clock - p.start) / 90f);
             float r = p.max * (float) Math.sqrt(Math.max(0.05f, t));
-            boolean stored = r >= 0.09f && GoreMap.deposit(p.x, p.y, p.lvl, 0f, 0f, r, r, 0.9f);
+            boolean stored = r >= 0.09f && (varietyOn ? GoreMap.lobedPool(p.x, p.y, p.lvl, r, p.seed)
+                : GoreMap.deposit(p.x, p.y, p.lvl, 0f, 0f, r, r, 0.9f));
+            if (rivuletsOn && !p.trickled && t > 0.3f && p.max >= 0.25f && GoreMap.live()) trickles(p);
             if (t >= 1f) {
                 if (!stored) {
                     IsoGridSquare sq = IsoWorld.instance.currentCell.getGridSquare((int) Math.floor(p.x), (int) Math.floor(p.y), p.lvl);
@@ -1045,6 +1328,13 @@ public final class GoreFx implements GoreListener {
             } else if (!stored) {
                 GoreMap.blob(p.x, p.y, p.lvl, r, 1f, 0.9f);
             }
+        }
+        rivuletTimer += dt;
+        if (rivuletTimer >= 0.25f) {
+            float rdt = rivuletTimer;
+            rivuletTimer = 0f;
+            if (!rivulets.isEmpty()) tickRivulets(rdt);
+            if (varietyOn && GoreMap.live()) handprints();
         }
         trackTimer += dt;
         if (trackTimer >= 0.1f) {
@@ -1071,6 +1361,35 @@ public final class GoreFx implements GoreListener {
         }
     }
 
+    // Wounded zombies beating on a wall, door or window leave bloody hands on it, sometimes dragged down
+    private static final Map<IsoZombie, Float> lastPrint = new IdentityHashMap<>();
+
+    private static void handprints() {
+        if (lastPrint.size() > 128) lastPrint.clear();
+        for (Map.Entry<Object, GoreState> e : GoreState.all()) {
+            if (!(e.getKey() instanceof IsoZombie z) || z.isDead() || !near(z.getX(), z.getY(), 20f)) continue;
+            if (!(z.getThumpTarget() instanceof zombie.iso.IsoObject obj) || obj instanceof BaseVehicle) continue;
+            Float last = lastPrint.get(z);
+            if ((last != null && clock - last < 3f) || rnd() > 0.06f) continue;
+            IsoGridSquare sq = obj.getSquare();
+            if (sq == null) continue;
+            boolean north;
+            if (obj instanceof zombie.iso.objects.IsoDoor d) north = d.isNorth();
+            else if (obj instanceof zombie.iso.objects.IsoWindow w) north = w.isNorth();
+            else if (obj instanceof zombie.iso.objects.IsoThumpable t) north = t.isNorth();
+            else if (obj instanceof zombie.iso.objects.IsoWindowFrame f) north = f.isNorth();
+            else if (obj.getSprite() != null && (obj.getSprite().cutN || obj.getSprite().cutW)) north = obj.getSprite().cutN;
+            else continue;
+            if (sq.getWall(north) == null) continue;
+            lastPrint.put(z, clock);
+            float along = north ? Math.max(sq.getX() + 0.15f, Math.min(sq.getX() + 0.85f, z.getX() + (rnd() - 0.5f) * 0.3f))
+                : Math.max(sq.getY() + 0.15f, Math.min(sq.getY() + 0.85f, z.getY() + (rnd() - 0.5f) * 0.3f));
+            float drag = rnd() < 0.4f ? 0.1f + 0.25f * rnd() : 0f;
+            GoreMap.handprint(along, north ? sq.getY() : sq.getX(), 0.45f + 0.3f * rnd(), sq.getZ(), north ? 0 : 1, drag,
+                (int) (rnd() * 256f));
+        }
+    }
+
     // Bloody footprints, crawl and drag smears
     private static final Map<IsoGameCharacter, float[]> walkers = new IdentityHashMap<>();
     private static final Map<BaseVehicle, float[]> tyres = new IdentityHashMap<>();
@@ -1084,7 +1403,7 @@ public final class GoreFx implements GoreListener {
             float x = c.getX(), y = c.getY();
             float[] s = walkers.get(c);
             if (s == null) {
-                walkers.put(c, s = new float[] {x, y, 0f, 0f, 1f});
+                walkers.put(c, s = new float[] {x, y, 0f, 0f, 1f, -10f});
                 continue;
             }
             float fr = GoreMap.freshAt((int) Math.floor(x), (int) Math.floor(y), lvl);
@@ -1104,6 +1423,13 @@ public final class GoreFx implements GoreListener {
                     s[2] = 0f;
                     GoreMap.streak(x - dx * 0.5f, y - dy * 0.5f, lvl, dx, dy, 0.22f, dragged ? 0.16f : 0.12f, 0.65f, 0.8f);
                 }
+                continue;
+            }
+            // Running into fresh blood: the foot slides and leaves a long smear instead of a print
+            if (varietyOn && fr > 0.5f && d / Math.max(dt, 0.01f) > 2.2f && clock - s[5] > 1.5f && rnd() < 0.35f) {
+                s[5] = clock;
+                GoreMap.deposit(x - dx * 0.5f, y - dy * 0.5f, lvl, dx, dy, 0.3f, 0.07f, 0.3f);
+                s[3] = Math.max(0f, s[3] - 2f);
                 continue;
             }
             if (s[3] <= 0f) continue;

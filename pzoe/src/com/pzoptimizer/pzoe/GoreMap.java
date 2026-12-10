@@ -43,9 +43,11 @@ public final class GoreMap {
     private static final int DISCOVER_PER_FRAME = 16, MAX_REBUILDS = 2, MAX_NEW_SPLATS = 128;
     private static final int DENSE_SPLATS = 128;
     private static final int BORDER = 2, BORDER_SIZE = 8 + BORDER * 2;
+    // Most stamps one patterned mark draws
+    private static final int PATTERN_STAMPS = 16;
     // Dense chunks rebuild one vanilla mark per square and level. Each stored wall mark can also have a run.
     private static final int MAX_REBUILD_STAMPS = DENSE_SPLATS * 4 + (BORDER_SIZE * BORDER_SIZE - 64) * LEVELS
-        + GoreSurfaces.MAX_MARKS * 10;
+        + GoreSurfaces.MAX_MARKS * PATTERN_STAMPS;
     // Fresh blood is dark and matte after this many game hours; the stain itself stays
     static final double DRY_HOURS = 8.0;
     private static final int MAX_TRANSIENT_STAMPS = 768;
@@ -635,6 +637,82 @@ public final class GoreMap {
             GoreSurfaces.shape(0, Math.max(0.10f, radius), Math.max(0.09f, radius * 0.8f), 1f, 0.38f, false));
     }
 
+    // Patterned marks (Phase 8): one saved mark per half square, drawn as several stamps from its seed, so the same
+    // splash looks the same after a reload. Sizes stay at least about a texel; the chunk shader adds the fine drops.
+
+    /** Drops that landed together on the floor: a scatter thrown along (dx, dy). */
+    static boolean splash(float x, float y, int z, float dx, float dy, float r, int seed) {
+        if (!drawing || z < 0 || z >= LEVELS) return false;
+        int sx = (int) Math.floor(x), sy = (int) Math.floor(y);
+        IsoChunk ch = loadedChunk(sx >> 3, sy >> 3);
+        if (ch == null) return false;
+        IsoGridSquare square = ch.getGridSquare(sx & 7, sy & 7, z);
+        if (square == null || !square.isSolidFloor()) return false;
+        long shape = GoreSurfaces.shape(angleOf(dx, dy), r, 0.05f, 0.14f, 0.22f, porous(square));
+        return record(ch, GoreSurfaces.loc(x - ch.wx * 8, y - ch.wy * 8, z, GoreSurfaces.FLOOR),
+            GoreSurfaces.pattern(shape, GoreSurfaces.P_SPLASH, seed));
+    }
+
+    /**
+     * Blood that hit a wall: a cluster thrown along (dirAlong, dirUp) in the wall's plane. amount sets how many drops,
+     * spread how wide, wet how much runs down (the chunk shader draws the runs from B).
+     */
+    static boolean wallSpatter(float along, int row, float h, int z, int face, float dirAlong, float dirUp, float r, float spread,
+                               float amount, float wet, int seed) {
+        if (!drawing || z < 0 || z >= LEVELS) return false;
+        float high = Math.max(0.10f, Math.min(0.90f, h));
+        boolean north = face == 0;
+        float x = north ? along : row + high, y = north ? row + high : along;
+        IsoChunk ch = loadedChunk((int) Math.floor(x) >> 3, (int) Math.floor(y) >> 3);
+        if (ch == null) return false;
+        long shape = GoreSurfaces.shape(angleOf(dirAlong, dirUp) | 1, r, spread, amount, wet, false);
+        return record(ch, GoreSurfaces.loc(x - ch.wx * 8, y - ch.wy * 8, z, north ? GoreSurfaces.NORTH : GoreSurfaces.WEST),
+            GoreSurfaces.pattern(shape, GoreSurfaces.P_WALL, seed));
+    }
+
+    /** A length of trickle ending at (x, y), having flowed along (dx, dy). */
+    static boolean trickle(float x, float y, int z, float dx, float dy, float len, float width, int seed) {
+        if (!drawing || z < 0 || z >= LEVELS) return false;
+        int sx = (int) Math.floor(x), sy = (int) Math.floor(y);
+        IsoChunk ch = loadedChunk(sx >> 3, sy >> 3);
+        if (ch == null) return false;
+        IsoGridSquare square = ch.getGridSquare(sx & 7, sy & 7, z);
+        if (square == null || !square.isSolidFloor()) return false;
+        long shape = GoreSurfaces.shape(angleOf(dx, dy), Math.min(0.95f, len), width, 0.9f, 0.45f, porous(square));
+        return record(ch, GoreSurfaces.loc(x - ch.wx * 8, y - ch.wy * 8, z, GoreSurfaces.FLOOR),
+            GoreSurfaces.pattern(shape, GoreSurfaces.P_TRICKLE, seed));
+    }
+
+    /** A pool with lobes and drips round its rim instead of a round blob. */
+    static boolean lobedPool(float x, float y, int z, float r, int seed) {
+        if (!drawing || z < 0 || z >= LEVELS) return false;
+        int sx = (int) Math.floor(x), sy = (int) Math.floor(y);
+        IsoChunk ch = loadedChunk(sx >> 3, sy >> 3);
+        if (ch == null) return false;
+        IsoGridSquare square = ch.getGridSquare(sx & 7, sy & 7, z);
+        if (square == null || !square.isSolidFloor()) return false;
+        long shape = GoreSurfaces.shape(seed & 255, Math.min(0.95f, r), Math.min(0.95f, r), 1f, 0.9f, porous(square));
+        return record(ch, GoreSurfaces.loc(x - ch.wx * 8, y - ch.wy * 8, z, GoreSurfaces.FLOOR),
+            GoreSurfaces.pattern(shape, GoreSurfaces.P_POOL, seed));
+    }
+
+    /** A bloody hand on a wall face, dragged down by drag (squares). */
+    static boolean handprint(float along, int row, float h, int z, int face, float drag, int seed) {
+        if (!drawing || z < 0 || z >= LEVELS) return false;
+        float high = Math.max(0.25f, Math.min(0.85f, h));
+        boolean north = face == 0;
+        float x = north ? along : row + high, y = north ? row + high : along;
+        IsoChunk ch = loadedChunk((int) Math.floor(x) >> 3, (int) Math.floor(y) >> 3);
+        if (ch == null) return false;
+        long shape = GoreSurfaces.shape(1, Math.max(0f, Math.min(0.6f, drag)), 0.08f, 0.9f, 0.3f, false);
+        return record(ch, GoreSurfaces.loc(x - ch.wx * 8, y - ch.wy * 8, z, north ? GoreSurfaces.NORTH : GoreSurfaces.WEST),
+            GoreSurfaces.pattern(shape, GoreSurfaces.P_HAND, seed));
+    }
+
+    private static int angleOf(float dx, float dy) {
+        return dx == 0f && dy == 0f ? 0 : (int) Math.round(Math.atan2(dy, dx) * 128.0 / Math.PI) & 255;
+    }
+
     public static boolean takeVanillaWall(IsoGridSquare square, boolean north, int textureSeed, float alpha) {
         int seed = hash(textureSeed ^ (square.getX() * 31 + square.getY()));
         float along = (north ? square.getX() : square.getY()) + 0.24f + 0.52f * unit(seed);
@@ -653,7 +731,7 @@ public final class GoreMap {
         int i = page.add(loc, shape, (float) now);
         if (i == GoreSurfaces.Page.FULL && page.reclaimWashed(ch)) i = page.add(loc, shape, (float) now);
         if (i >= 0) {
-            if (restamp[slot] || stampCount + 2 > MAX_TRANSIENT_STAMPS) {
+            if (restamp[slot] || stampCount + PATTERN_STAMPS > MAX_TRANSIENT_STAMPS) {
                 restamp[slot] = true;
                 queue(slot);
                 if (GoreSurfaces.type(loc) == GoreSurfaces.FLOOR) {
@@ -679,6 +757,12 @@ public final class GoreMap {
         float fresh = freshness(now, page.born[i], absorb);
         float len = GoreSurfaces.length(shape), width = GoreSurfaces.width(shape), amount = GoreSurfaces.amount(shape);
         float thick = GoreSurfaces.thickness(shape);
+        int kind = GoreSurfaces.kind(shape);
+        if (kind != GoreSurfaces.P_NONE) {
+            if (type != GoreSurfaces.FLOOR && square.getWall(type == GoreSurfaces.NORTH) == null) return;
+            paintPattern(kind, hash(GoreSurfaces.seed(shape) * 7919 + loc), type, x, y, z, shape, fresh, rain, absorb);
+            return;
+        }
         if (type == GoreSurfaces.FLOOR) {
             int angle = GoreSurfaces.angle(shape);
             if (fresh > 0.4f && len > 0.12f && (!square.isOutside() || rain > 0.35f)) markFresh(x, y, z, page.born[i]);
@@ -702,6 +786,145 @@ public final class GoreMap {
             put(along, row + mid, band, 0f, 1f, (top - bottom) * 0.40f, Math.max(0.055f, width * 0.52f),
                 amount * 0.78f, fresh, thick * 0.50f, rain);
         }
+    }
+
+    private static void paintPattern(int kind, int seed, int type, float x, float y, int z, long shape, float fresh, float rain,
+                                     boolean absorb) {
+        float len = GoreSurfaces.length(shape), width = GoreSurfaces.width(shape), amount = GoreSurfaces.amount(shape);
+        float thick = GoreSurfaces.thickness(shape);
+        int a = GoreSurfaces.angle(shape);
+        float stretch = absorb ? 1.18f : 1f, soak = absorb ? 0.42f : 1f;
+        switch (kind) {
+            case GoreSurfaces.P_SPLASH -> {
+                // Thrown forward: the drops spread ahead of where the first one hit, more of them as more land
+                int n = 1 + Math.min(7, (int) (amount * 7f));
+                float spread = 0.06f + amount * 0.24f;
+                for (int j = 0; j < n; j++) {
+                    int h = hash(seed + j * 131);
+                    float px = x, py = y, r = Math.max(0.035f, len * 1.35f);
+                    if (j > 0) {
+                        int da = (a + (int) ((unit(h) - 0.5f) * 72f)) & 255;
+                        float dist = spread * (0.3f + 0.7f * unit(hash(h + 1)));
+                        px += COS[da] * dist;
+                        py += SIN[da] * dist;
+                        r = Math.max(0.03f, len * (0.5f + 0.7f * unit(hash(h + 2))));
+                    }
+                    int ea = (a + (int) ((unit(hash(h + 4)) - 0.5f) * 20f)) & 255;
+                    float elong = 1f + 1.4f * unit(hash(h + 3));
+                    put(px, py, z, COS[ea], SIN[ea], r * elong * stretch, r * stretch, 1f, fresh, thick * soak, rain);
+                }
+            }
+            case GoreSurfaces.P_TRICKLE -> trickleStamps(x, y, z, a, len, width, seed, 1f, fresh, thick * soak, rain, stretch);
+            case GoreSurfaces.P_POOL -> {
+                float r = len;
+                put(x, y, z, COS[a], SIN[a], r * 1.12f * stretch, r * 0.9f * stretch, 1f, fresh, 0.9f * soak, rain);
+                int lobes = 2 + (seed & 1);
+                for (int l = 0; l < lobes; l++) {
+                    int h = hash(seed + 17 + l);
+                    int la = (a + l * 85 + (int) ((unit(h) - 0.5f) * 40f)) & 255;
+                    float dist = r * (0.45f + 0.3f * unit(hash(h + 1)));
+                    float lr = r * (0.35f + 0.25f * unit(hash(h + 2)));
+                    put(x + COS[la] * dist, y + SIN[la] * dist, z, COS[la], SIN[la], lr * 1.25f * stretch, lr * stretch, 1f, fresh,
+                        0.8f * soak, rain);
+                }
+                if (r > 0.14f) {
+                    int drips = 3 + ((seed >>> 1) & 1) * 2;
+                    for (int d = 0; d < drips; d++) {
+                        int h = hash(seed + 41 + d);
+                        int da = h & 255;
+                        float dist = r * (1.15f + 0.5f * unit(hash(h + 1)));
+                        float dr = 0.03f + 0.03f * unit(hash(h + 2));
+                        put(x + COS[da] * dist, y + SIN[da] * dist, z, COS[da], SIN[da], dr * 1.3f * stretch, dr * stretch, 0.9f,
+                            fresh, 0.15f * soak, rain);
+                    }
+                }
+            }
+            case GoreSurfaces.P_WALL, GoreSurfaces.P_HAND -> {
+                boolean north = type == GoreSurfaces.NORTH;
+                float along = north ? x : y, height = north ? y : x;
+                float row = (float) Math.floor(height), top = height - row, tile = (float) Math.floor(along);
+                int band = LEVELS + z * 2 + (north ? 0 : 1);
+                if (kind == GoreSurfaces.P_HAND) {
+                    wallPut(tile, row, along, top, band, 0f, 1f, 0.05f, 0.045f, 0.95f, fresh, thick, rain);
+                    for (int f = 0; f < 4; f++) {
+                        double fa = Math.PI * 0.5 + (f - 1.5) * 0.28 + (unit(hash(seed + f)) - 0.5) * 0.1;
+                        float fx = (float) Math.cos(fa), fy = (float) Math.sin(fa);
+                        wallPut(tile, row, along + fx * 0.08f, top + fy * 0.08f, band, fx, fy, 0.035f, 0.03f, 0.85f, fresh, thick, rain);
+                    }
+                    if (len > 0.02f) {
+                        for (int s = -1; s <= 1; s++) {
+                            wallPut(tile, row, along + s * 0.035f, top - len * 0.5f, band, 0f, 1f, len * 0.5f + 0.02f, 0.025f, 0.7f, fresh,
+                                0.2f, rain);
+                        }
+                    }
+                    break;
+                }
+                // Drops spread ahead along their flight; the big ones carry the wetness the shader runs down the wall
+                int n = 1 + Math.min(8, (int) (amount * 8f));
+                float spread = Math.max(0.05f, width);
+                for (int j = 0; j < n; j++) {
+                    int h = hash(seed + j * 131);
+                    float pa = along, pt = top, r = Math.max(0.035f, len * 1.3f);
+                    if (j > 0) {
+                        int da = (a + (int) ((unit(h) - 0.5f) * 110f)) & 255;
+                        float dist = spread * (0.25f + 0.75f * unit(hash(h + 1)));
+                        pa += COS[da] * dist;
+                        pt += SIN[da] * dist;
+                        r = Math.max(0.03f, len * (0.45f + 0.7f * unit(hash(h + 2))));
+                    }
+                    int ea = (a + (int) ((unit(hash(h + 4)) - 0.5f) * 16f)) & 255;
+                    float elong = 1.1f + 1.6f * unit(hash(h + 3));
+                    wallPut(tile, row, pa, pt, band, COS[ea], SIN[ea], r * elong, r, 1f, fresh, j < 2 ? thick : thick * 0.55f, rain);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    // A trickle ends at (x, y); it bends side to side with both ends fixed, so lengths join up. upTo < 1 draws the part
+    // that has flowed so far.
+    private static void trickleStamps(float x, float y, int z, int a, float len, float width, int seed, float upTo, float fresh,
+                                      float thick, float rain, float stretch) {
+        float dx = COS[a], dy = SIN[a], nx = -dy, ny = dx;
+        float sx = x - dx * len, sy = y - dy * len;
+        int steps = Math.max(2, Math.min(7, Math.round(len / 0.1f)));
+        float freq = 1f + 2f * unit(seed), phase = unit(hash(seed + 1)) * 6.283f, bend = len * (0.06f + 0.08f * unit(hash(seed + 2)));
+        float lx = sx, ly = sy;
+        for (int k = 1; k <= steps; k++) {
+            float t = k / (float) steps;
+            if (t > upTo + 1e-4f) break;
+            float off = (float) Math.sin(t * Math.PI * freq + phase) * bend * 4f * t * (1f - t);
+            float qx = sx + dx * len * t + nx * off, qy = sy + dy * len * t + ny * off;
+            float ddx = qx - lx, ddy = qy - ly;
+            float seg = (float) Math.sqrt(ddx * ddx + ddy * ddy);
+            put((lx + qx) * 0.5f, (ly + qy) * 0.5f, z, ddx, ddy, Math.max(0.04f, seg * 0.65f) * stretch,
+                width * (1f - 0.25f * t) * stretch, 0.95f, fresh, thick, rain);
+            lx = qx;
+            ly = qy;
+        }
+        // The head: a bead where it got to
+        put(lx, ly, z, dx, dy, width * 1.5f * stretch, width * 1.3f * stretch, 1f, fresh, Math.max(thick, 0.5f), rain);
+    }
+
+    /** The part of a planned trickle that has flowed so far, before it is saved (transient). */
+    static void trickleGrowing(float x, float y, int z, int angle, float len, float width, int seed, float progress) {
+        if (!drawing || stampCount + 8 > MAX_TRANSIENT_STAMPS || z < 0 || z >= LEVELS) return;
+        IsoChunk ch = loadedChunk((int) Math.floor(x) >> 3, (int) Math.floor(y) >> 3);
+        if (ch == null) return;
+        // Same quantising as the saved mark, so the growing part lies exactly under it
+        int loc = GoreSurfaces.loc(x - ch.wx * 8, y - ch.wy * 8, z, GoreSurfaces.FLOOR);
+        float qx = ch.wx * 8 + GoreSurfaces.x(loc), qy = ch.wy * 8 + GoreSurfaces.y(loc);
+        float qlen = Math.round(Math.min(0.95f, len) * 255f) / 255f, qwidth = Math.round(width * 255f) / 255f;
+        trickleStamps(qx, qy, z, angle & 255, qlen, qwidth, hash(seed * 7919 + loc), progress, 1f, 0.45f, 1f, 1f);
+    }
+
+    // A stamp kept on its own wall tile and below the top of the wall, so it can't spill onto the next face
+    private static void wallPut(float tile, float row, float along, float top, int band, float dx, float dy, float halfLen,
+                                float halfWid, float r, float g, float b, float a) {
+        along = Math.max(tile + 0.06f, Math.min(tile + 0.94f, along));
+        top = Math.max(0.04f, Math.min(0.95f, top));
+        put(along, row + top, band, dx, dy, halfLen, halfWid, r, g, b, a);
     }
 
     public static boolean visibleVanilla(IsoFloorBloodSplat splat, boolean outside) {

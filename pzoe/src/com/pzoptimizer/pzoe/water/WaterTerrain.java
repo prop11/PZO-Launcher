@@ -236,8 +236,11 @@ public final class WaterTerrain {
         bind(sampler, region, player, TEXTURE_UNIT, GL13.GL_TEXTURE2);
     }
 
+    // Unit 16 is Leaf Shadows' and 17-18 are taken too; sharing 16 drew caustics wherever tree shadow fell
+    public static final int SHORE_UNIT = 19;
+
     public static void bindShore(int sampler, int region, int player) {
-        bind(sampler, region, player, 16, GL13.GL_TEXTURE0);
+        bind(sampler, region, player, SHORE_UNIT, GL13.GL_TEXTURE0);
     }
 
     private static void bind(int sampler, int region, int player, int unit, int restore) {

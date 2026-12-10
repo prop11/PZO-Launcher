@@ -55,7 +55,8 @@ try {
     [IO.File]::WriteAllText($target.BatchArgs, '"-Dtest=spaces here"', $script:Utf8)
     Push-Location $gameFolder
     try {
-        $output = cmd.exe /d /c 'ProjectZomboid64.bat -version 2>&1'
+        # .\ because cmd skips the current folder for bare names when NoDefaultCurrentDirectoryInExePath is set
+        $output = cmd.exe /d /c '.\ProjectZomboid64.bat -version 2>&1'
         Assert ($LASTEXITCODE -eq 0 -and ($output -join ' ') -match 'version "') 'Patched batch failed to run Java or forward arguments.'
     } finally {
         Pop-Location

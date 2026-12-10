@@ -260,7 +260,17 @@ public final class ZomboidConfigMigrator {
         List<String> args = vmArgs.stream().flatMap(arg -> splitJoinedArgs(arg).stream()).toList();
         List<String> gc = selectConfiguredGc(args);
         if (!gc.isEmpty()) return gc;
+        gc = platformGc(root);
+        // ZGC runs Zomboid badly. A ZGC from the game's own per-version block is the game's pick, not the player's, so
+        // it isn't kept; one the player put in the top-level args is theirs and stays (above)
+        if (!gc.isEmpty() && gc.get(0).equals("-XX:+UseZGC")) {
+            PZOLogger.info("[ZomboidConfigMigrator] The game's own ZGC pick isn't kept; using G1 instead");
+            return List.of("-XX:+UseG1GC");
+        }
+        return gc;
+    }
 
+    private static List<String> platformGc(Map<String, Object> root) {
         // An older stock config may select its collector only in a platform block.
         List<String> platformArgs = new ArrayList<>();
         for (Object os : osBlocks(root).values()) {
