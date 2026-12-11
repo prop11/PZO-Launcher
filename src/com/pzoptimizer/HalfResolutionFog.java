@@ -39,7 +39,7 @@ public final class HalfResolutionFog {
 
     public static boolean draw(ImprovedFogDrawer drawer) {
         if (inside || Core.debug || !GameCompat.chunkRendererEnabled()
-                || WorldRenderScale.getRenderThreadScale() < 1f || ViewpointStanddownGovernor.isOwnViewActive()) return false;
+                || WorldRenderScale.getRenderThreadScale() < 1f || ViewpointStanddownGovernor.ownViewNow()) return false;
         GLCapabilities caps = GL.getCapabilities();
         if (!caps.OpenGL30) return false;
         if (context != caps) {

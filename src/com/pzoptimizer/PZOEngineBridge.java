@@ -266,6 +266,8 @@ public class PZOEngineBridge {
                 LuaEventPatches.zombieLod = value;
             } else if ("Mod_SpreadMapLoadScripts".equals(key)) {
                 MapLoadScriptPacer.active = value;
+            } else if ("Mod_SpreadTimedEvents".equals(key)) {
+                LuaEventPatches.timedSpread = value;
             } else if ("JVM_VRRDisplayGovernor".equals(key)) {
                 VRRDisplayGovernor.setActive(value);
             } else if ("JVM_WorldUpscaler".equals(key)) {
@@ -411,6 +413,14 @@ public class PZOEngineBridge {
                 CrowdEdgeMemo.active = value;
             } else if ("JVM_ZombieArrivalPacing".equals(key)) {
                 ZombieArrivalQueue.active = value;
+            } else if ("JVM_KnownMissingTextures".equals(key)) {
+                KnownMissingTextures.active = value;
+            } else if ("JVM_FastRelativePaths".equals(key)) {
+                RelativePathFast.active = value;
+            } else if ("JVM_IdleZombieTier".equals(key)) {
+                UnseenZombieSimGovernor.idleTier = value;
+            } else if ("JVM_HiddenZombiePoses".equals(key)) {
+                HiddenZombiePoses.active = value;
             } else if ("JVM_ZombieOutfitsAhead".equals(key)) {
                 ZombieOutfitsAhead.active = value;
             } else if ("JVM_ZombieTravelStats".equals(key)) {
@@ -1675,7 +1685,7 @@ public class PZOEngineBridge {
                                 "    local modalH = math.min(540, scrH - 60)\n" +
                                 "    local modalX = (scrW - modalW) / 2\n" +
                                 "    local modalY = (scrH - modalH) / 2\n" +
-                                "    local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or \"4.5\"\n" +
+                                "    local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or \"4.6\"\n" +
                                 "    local fsrActive = (PZOEngine and PZOEngine.isWorldUpscalerActive and PZOEngine.isWorldUpscalerActive()) or false\n" +
                                 "    if MPOptim and MPOptim.MainMenu and MPOptim.MainMenu.ShowEngineNotice then\n" +
                                 "        MPOptim.MainMenu.ShowEngineNotice(ver, fsrActive, function()\n" +
@@ -1944,7 +1954,7 @@ public class PZOEngineBridge {
                                 "            local btnH = hS + 10\n" +
                                 "            local x0 = 24\n" +
                                 "            local maxW = math.max(320, self:getWidth() - x0 - 32)\n" +
-                                "            local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or '4.5'\n" +
+                                "            local ver = (PZOEngine and PZOEngine.getVersion and PZOEngine.getVersion()) or '4.6'\n" +
                                 "            local standdownActive, viewpointDetected, standdownMode = false, false, 'AUTO'\n" +
                                 "            local fsrActive, fsrScale, fsrSharp = false, 0.75, 0.8\n" +
                                 "            if PZOEngine then\n" +

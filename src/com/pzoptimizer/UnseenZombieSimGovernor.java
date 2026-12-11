@@ -24,6 +24,13 @@ import zombie.iso.IsoMovingObject;
  * frame, never below its state's minimum level. Stock keeps those at full rate above 55 FPS because they still count as
  * rendered. Whether a zombie is on screen is worked out from its own position, not from the scene cull, so a mod that
  * replaces the cull can't make every zombie look off screen.
+ *
+ * JVM_IdleZombieTier: a zombie with no target, far from every player, updates less often: at most every 2nd frame past
+ * 24 tiles, and off screen every 4th past 24 and every 8th past 48. Stock does the same to every zombie once the frame
+ * rate drops; idle ones that far away only shamble or stand. Never below the state's minimum level.
+ *
+ * Both tiers sit out while the 3D camera mod draws its own view: "on screen" there isn't the isometric screen, and it
+ * lowers far zombies itself.
  */
 public final class UnseenZombieSimGovernor {
 
@@ -34,6 +41,9 @@ public final class UnseenZombieSimGovernor {
     // Wider than the stock cull's 100 px, so a zombie about to walk into view is already back at its full rate
     private static final int OFFSCREEN_MARGIN = 300;
     public static final AtomicLong zombiesOffscreen = new AtomicLong();
+    public static volatile boolean idleTier = true;
+    private static final float IDLE_FAR = 24f, IDLE_FARTHER = 48f;
+    public static final AtomicLong zombiesIdle = new AtomicLong();
 
     public static final AtomicLong zombiesCapped = new AtomicLong();
     public static final AtomicLong frames = new AtomicLong();
@@ -80,7 +90,8 @@ public final class UnseenZombieSimGovernor {
                     zombiesCapped.incrementAndGet();
                 }
             }
-            if (OFFSCREEN_TIER && sim.ordinal() > UpdateSchedulerSimulationLevel.QUARTER.ordinal() && !GameClient.client
+            boolean ownView = ViewpointStanddownGovernor.ownViewNow();
+            if (OFFSCREEN_TIER && !ownView && sim.ordinal() > UpdateSchedulerSimulationLevel.QUARTER.ordinal() && !GameClient.client
                     && obj.getDoRender() && !obj.isSceneCulled() && !RealLimbsCompat.isBody(obj)
                     && !ModApi.isFullRate((IsoZombie) obj) && offscreenAndFar((IsoZombie) obj)) {
                 UpdateSchedulerSimulationLevel quarter = UpdateSchedulerSimulationLevel.QUARTER.max(obj.getMinimumSimulationLevel());
@@ -89,9 +100,42 @@ public final class UnseenZombieSimGovernor {
                     zombiesOffscreen.incrementAndGet();
                 }
             }
+            if (idleTier && !ownView && sim.ordinal() > UpdateSchedulerSimulationLevel.EIGHTH.ordinal() && !GameClient.client) {
+                IsoZombie zombie = (IsoZombie) obj;
+                if (zombie.getTarget() == null && !RealLimbsCompat.isBody(obj) && !ModApi.isFullRate(zombie)) {
+                    UpdateSchedulerSimulationLevel idle = idleLevel(zombie);
+                    if (idle != null) {
+                        idle = idle.max(obj.getMinimumSimulationLevel());
+                        if (idle.ordinal() < sim.ordinal()) {
+                            sim = idle;
+                            zombiesIdle.incrementAndGet();
+                        }
+                    }
+                }
+            }
             zombiesPerLevel[sim.ordinal()].incrementAndGet();
         }
         return sim;
+    }
+
+    // Null when a player is within IDLE_FAR
+    private static UpdateSchedulerSimulationLevel idleLevel(IsoZombie zombie) {
+        float nearest = Float.MAX_VALUE;
+        boolean onScreen = false;
+        for (int i = 0; i < IsoPlayer.numPlayers; i++) {
+            IsoPlayer player = IsoPlayer.players[i];
+            if (player == null) continue;
+            float d = zombie.DistTo(player);
+            if (d <= IDLE_FAR) return null;
+            nearest = Math.min(nearest, d);
+            int x = zombie.getScreenProperX(i), y = zombie.getScreenProperY(i);
+            if (x >= -OFFSCREEN_MARGIN && y >= -OFFSCREEN_MARGIN
+                    && x <= Core.getInstance().getOffscreenWidth(i) + OFFSCREEN_MARGIN
+                    && y <= Core.getInstance().getOffscreenHeight(i) + OFFSCREEN_MARGIN) onScreen = true;
+        }
+        if (nearest == Float.MAX_VALUE) return null;
+        if (onScreen) return UpdateSchedulerSimulationLevel.HALF;
+        return nearest > IDLE_FARTHER ? UpdateSchedulerSimulationLevel.EIGHTH : UpdateSchedulerSimulationLevel.QUARTER;
     }
 
     private static boolean offscreenAndFar(IsoZombie zombie) {

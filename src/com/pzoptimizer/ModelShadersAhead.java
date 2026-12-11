@@ -81,10 +81,12 @@ public final class ModelShadersAhead {
 
     /** GameLoadingState.SendDone (single player, host) or Done (client): the scripts are loaded, list what to make. */
     public static void worldLoaded() {
+        MissedClasses.worldLoaded();
         AnimSetsAhead.worldLoaded();
         SoundFilesAhead.worldLoaded();
         ShaderWarmup.worldLoaded();
         ZombieOutfitsAhead.worldLoaded();
+        KnownMissingTextures.worldLoaded();
         if (!active || zombie.core.skinnedmodel.ModelManager.noOpenGL || busy()) return;
         // Model tends to load while another class is being patched, which leaves it stock
         if (!modelHooked && !retransformTried) {

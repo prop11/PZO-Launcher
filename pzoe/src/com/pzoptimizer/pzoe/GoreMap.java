@@ -17,10 +17,12 @@ import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import zombie.core.textures.TextureDraw;
+import zombie.iso.IsoCell;
 import zombie.iso.IsoChunk;
 import zombie.iso.IsoChunkMap;
 import zombie.iso.IsoFloorBloodSplat;
 import zombie.iso.IsoGridSquare;
+import zombie.iso.IsoWorld;
 import zombie.core.properties.IsoPropertyType;
 
 /**
@@ -81,7 +83,6 @@ public final class GoreMap {
     private static int bloodOption = -1;
     private static double lastHours = -1, dryAcc, washAcc, dryUntil = -1;
     private static boolean painted;
-    private static long stampedTotal, reportedStamps, chunkStamps, reportedChunks;
     private static boolean warned;
     // Squares with fresh blood on them (key -> world hours it fell), for bloody footprints and tyres
     private static final Map<Long, Float> fresh = new HashMap<>();
@@ -304,13 +305,6 @@ public final class GoreMap {
         clearCount = 0;
     }
 
-    static String counters() {
-        String s = (stampedTotal - reportedStamps) + " stamps, " + (chunkStamps - reportedChunks) + " chunks re-stamped, " + tps + " texels a square";
-        reportedStamps = stampedTotal;
-        reportedChunks = chunkStamps;
-        return s;
-    }
-
     private static void flushDirty(double hours, int opt, boolean rebuild) {
         int rebuilds = 0;
         for (int left = dirty.size(); left > 0; left--) {
@@ -384,7 +378,12 @@ public final class GoreMap {
     }
 
     private static IsoChunk loadedChunk(int wx, int wy) {
-        IsoChunk ch = chunkMap.getChunk(wx - mapX, wy - mapY);
+        // While a save loads, splats (building stories) arrive before frame() has swapped to the new cell, and the
+        // last session's map is disposed (its chunk arrays are null). The game keeps those splats itself then.
+        IsoChunkMap map = chunkMap;
+        IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
+        if (map == null || cell == null || cell.getChunkMap(0) != map) return null;
+        IsoChunk ch = map.getChunk(wx - mapX, wy - mapY);
         return ch != null && ch.wx == wx && ch.wy == wy ? ch : null;
     }
 
@@ -466,7 +465,6 @@ public final class GoreMap {
             stampNeighbours(ch, hours, opt);
             slotTail[slot] = tail(ch);
             restamp[slot] = false;
-            chunkStamps++;
         } finally {
             clipSlot = -1;
         }
@@ -560,7 +558,7 @@ public final class GoreMap {
         if (unwashed <= 0f && sq != null && sq.isOutside()) return false;
         boolean absorb = porous(sq);
         float fr = freshness(hours, b.worldAge, absorb);
-        if (fr > 0.4f && (sq == null || !sq.isOutside() || unwashed > 0.35f)) markFresh(x, y, lvl, b.worldAge);
+        if (freshness(hours, b.worldAge, false) > 0.4f && (sq == null || !sq.isOutside() || unwashed > 0.35f)) markFresh(x, y, lvl, b.worldAge);
         int h = hash(Float.floatToIntBits(x) * 31 + Float.floatToIntBits(y) * 17 + b.type);
         float size, thick;
         int drops;
@@ -609,9 +607,16 @@ public final class GoreMap {
     }
 
     /** A streak along (dx, dy): footprints, drag smears, tyre lines, spray landing at speed. */
-    static void streak(float x, float y, int lvl, float dx, float dy, float halfLen, float halfWid, float amount, float freshness) {
+    /** A landing drop's short streak: under a texel it fades and the shader's fine spatter stands in for it. */
+    static void dropStreak(float x, float y, int lvl, float dx, float dy, float halfLen, float halfWid, float amount, float freshness) {
         if (!drawing || stampCount >= MAX_TRANSIENT_STAMPS || lvl < 0 || lvl >= LEVELS) return;
         put(x, y, lvl, dx, dy, halfLen, halfWid, amount, freshness, 0.15f, 1f);
+    }
+
+    static void streak(float x, float y, int lvl, float dx, float dy, float halfLen, float halfWid, float amount, float freshness) {
+        if (!drawing || stampCount >= MAX_TRANSIENT_STAMPS || lvl < 0 || lvl >= LEVELS) return;
+        // Negative width: keep it visible at a texel wide (see drawBand); a print is far under a texel
+        put(x, y, lvl, dx, dy, halfLen, -halfWid, amount, freshness, 0.15f, 1f);
     }
 
     static boolean deposit(float x, float y, int z, float dx, float dy, float length, float width, float thickness) {
@@ -758,6 +763,21 @@ public final class GoreMap {
         float len = GoreSurfaces.length(shape), width = GoreSurfaces.width(shape), amount = GoreSurfaces.amount(shape);
         float thick = GoreSurfaces.thickness(shape);
         int kind = GoreSurfaces.kind(shape);
+        if (type == GoreSurfaces.FLOOR && freshness(now, page.born[i], false) > 0.4f && (!square.isOutside() || rain > 0.35f)) {
+            boolean enough = kind == GoreSurfaces.P_NONE ? len > 0.12f
+                : kind == GoreSurfaces.P_SPLASH ? amount >= 0.3f : kind == GoreSurfaces.P_POOL || kind == GoreSurfaces.P_TRICKLE;
+            if (enough) {
+                markFresh(x, y, z, page.born[i]);
+                // A big pool spreads over the squares round it: walking through its edge counts too
+                float reach = kind == GoreSurfaces.P_POOL || (kind == GoreSurfaces.P_NONE && len > 0.3f) ? len * 0.8f : 0f;
+                if (reach > 0.2f) {
+                    markFresh(x + reach, y, z, page.born[i]);
+                    markFresh(x - reach, y, z, page.born[i]);
+                    markFresh(x, y + reach, z, page.born[i]);
+                    markFresh(x, y - reach, z, page.born[i]);
+                }
+            }
+        }
         if (kind != GoreSurfaces.P_NONE) {
             if (type != GoreSurfaces.FLOOR && square.getWall(type == GoreSurfaces.NORTH) == null) return;
             paintPattern(kind, hash(GoreSurfaces.seed(shape) * 7919 + loc), type, x, y, z, shape, fresh, rain, absorb);
@@ -765,7 +785,6 @@ public final class GoreMap {
         }
         if (type == GoreSurfaces.FLOOR) {
             int angle = GoreSurfaces.angle(shape);
-            if (fresh > 0.4f && len > 0.12f && (!square.isOutside() || rain > 0.35f)) markFresh(x, y, z, page.born[i]);
             float stretch = absorb ? 1.18f : 1f;
             put(x, y, z, COS[angle], SIN[angle], len * stretch, width * stretch, amount, thick <= 0.14f ? fresh * 0.8f : fresh,
                 absorb ? thick * 0.42f : thick, rain);
@@ -990,7 +1009,6 @@ public final class GoreMap {
         stamps[o + 10] = a;
         stamps[o + 11] = clipSlot;
         stampCount++;
-        stampedTotal++;
     }
 
     private static final class Batch extends TextureDraw.GenericDrawer {
@@ -1172,13 +1190,16 @@ public final class GoreMap {
             float cy = (float) (Math.floorMod((long) Math.floor(fy), (long) rt) + (fy - Math.floor(fy)));
             float dx = b.stamps[o + 3], dy = b.stamps[o + 4];
             float hl = b.stamps[o + 5] * t, hw = b.stamps[o + 6] * t;
+            // Prints, tyre lines and anything on a wall: the shader adds no fine detail for those, so they must not fade
+            boolean keep = hw < 0f || band >= LEVELS;
+            hw = Math.abs(hw);
             float value = b.stamps[o + 7];
             int clip = (int) b.stamps[o + 11];
             int clipX = clip < 0 ? -1 : westBand(band) ? clip / g : clip % g;
             int clipY = clip < 0 ? -1 : (westBand(band) ? clip % g : clip / g) + band * g;
             // Under a texel a droplet can't show: keep it a texel wide but fainter, the shader's cut then drops it
             if (hw < 0.75f) {
-                value *= hw / 0.75f;
+                value = keep ? 0.45f + 0.55f * value : value * hw / 0.75f;
                 hl = Math.max(hl, 0.75f);
                 hw = 0.75f;
             }

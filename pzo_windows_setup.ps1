@@ -360,9 +360,13 @@ function Complete-SetupJob {
             }
         }
     } catch {
-        $errorText = if ($job.Worker.Streams.Error.Count) { $job.Worker.Streams.Error[0].Exception.Message }
-            else { $_.Exception.Message }
-        if ($job.Task -eq 'releases') { $script:Ui.ReleaseStatus.Text = 'Could not load versions. Check your connection and try again.' }
+        $failure = if ($job.Worker.Streams.Error.Count) { $job.Worker.Streams.Error[0].Exception }
+            else { $_.Exception }
+        if ($failure -is [System.Management.Automation.MethodInvocationException] -and $failure.InnerException) {
+            $failure = $failure.InnerException
+        }
+        $errorText = $failure.Message
+        if ($job.Task -eq 'releases') { $script:Ui.ReleaseStatus.Text = $errorText }
         else { Show-Failure $errorText }
     } finally {
         $job.Worker.Dispose()

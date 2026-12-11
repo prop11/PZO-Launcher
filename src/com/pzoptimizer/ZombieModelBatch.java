@@ -81,7 +81,7 @@ public final class ZombieModelBatch {
             queued.clear();
         }
         inPass = !failed && flushHooked && !Core.debug && GL.getCapabilities().OpenGL44 && SlotFields.OUTLINE != null
-            && !ViewpointStanddownGovernor.isOwnViewActive() && !ShaderPatchHost.hasLiveModelPatch() && queueAvailable();
+            && !ViewpointStanddownGovernor.ownViewNow() && !ShaderPatchHost.hasLiveModelPatch() && queueAvailable();
         started = inPass;
     }
 

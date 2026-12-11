@@ -20,10 +20,10 @@ public class PZOptimAgent {
         "se.krka.kahlua.integration.expose.MultiLuaJavaInvoker");
 
     private static final java.util.Set<String> EARLY_TARGETS = java.util.Set.of(
-        "se.krka.kahlua.j2se.KahluaTableImpl", "se.krka.kahlua.vm.KahluaThread", "zombie.FileGuidTable", "zombie.ai.StateMachine",
+        "se.krka.kahlua.j2se.KahluaTableImpl", "se.krka.kahlua.vm.KahluaThread", "zombie.FileGuidTable", "zombie.ZomboidFileSystem", "zombie.ai.StateMachine",
         "zombie.core.skinnedmodel.advancedanimation.AnimState",
         "zombie.characters.Stats", "zombie.characters.WornItems.WornItems", "zombie.core.opengl.ShaderProgram",
-        "zombie.core.skinnedmodel.model.Model", "zombie.core.skinnedmodel.population.OutfitManager",
+        "zombie.core.skinnedmodel.model.Model", "zombie.core.skinnedmodel.population.OutfitManager", "zombie.network.CoopMaster",
         "zombie.gameStates.GameLoadingState", "zombie.iso.FishSchoolManager", "zombie.iso.IsoWorld$CompScoreToPlayer", "zombie.FliesSound$ChunkLevelData",
         "zombie.GameProfiler", "zombie.GameWindow", "zombie.Lua.Event", "zombie.Lua.LuaManager",
         "zombie.MovingObjectUpdateScheduler", "zombie.MovingObjectUpdateSchedulerUpdateBucket", "zombie.ai.ZombieGroupManager",
@@ -210,7 +210,7 @@ public class PZOptimAgent {
         if (inst.isRetransformClassesSupported()) {
             List<Class<?>> loaded = new ArrayList<>();
             for (Class<?> c : inst.getAllLoadedClasses()) {
-                if (c.getName().startsWith("zombie.") && inst.isModifiableClass(c)) {
+                if (c.getName().startsWith("zombie.") && inst.isModifiableClass(c) && EngineTransformer.usesRenderScaleCalls(c)) {
                     loaded.add(c);
                 }
             }
@@ -224,6 +224,7 @@ public class PZOptimAgent {
             }
         }
         PZOLogger.success("[PZO Agent] -pzo_fsr: world render-scale hooks installed (" + retransformed + " already-loaded game classes rechecked)");
+        MissedClasses.sweep("after the FSR recheck");
     }
 
     private static volatile boolean bytecodeBloodCap = true;
@@ -243,12 +244,15 @@ public class PZOptimAgent {
 
         EngineTransformer(Object token) {
             live = IncompatibleModGuard.cleared(token);
+            MissedClasses.armed = live;
         }
 
         @Override
         public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
                                  ProtectionDomain protectionDomain, byte[] classfileBuffer) {
             if (!live) return null;
+            MissedClasses.seen(className);
+            if (classBeingRedefined == null) HotPathTrims.noteClass(className, classfileBuffer);
             if (className != null && className.startsWith("reallimbs/")) {
                 RealLimbsCompat.noteLoader(loader);
                 return null;
@@ -316,6 +320,27 @@ public class PZOptimAgent {
             {"org/lwjgl/opengl/GL43", "glUseProgram", "(I)V", "glUseProgram"},
             {"org/lwjgl/opengl/GL20", "glLinkProgram", "(I)V", "glLinkProgram"},
         };
+
+        /**
+         * Only classes with a call the FSR hooks redirect get retransformed: every retransform is verified, and the
+         * classes verification loads skip the transformer and run stock. Unreadable class files count as a match.
+         */
+        static boolean usesRenderScaleCalls(Class<?> c) {
+            byte[] b;
+            ClassLoader l = c.getClassLoader();
+            String res = c.getName().replace('.', '/') + ".class";
+            try (InputStream in = l != null ? l.getResourceAsStream(res) : ClassLoader.getSystemResourceAsStream(res)) {
+                if (in == null) return true;
+                b = in.readAllBytes();
+            } catch (Throwable t) {
+                return true;
+            }
+            if (containsAscii(b, "RenderOffScreenBuffer")) return true;
+            for (String[] r : RENDER_SCALE_REDIRECTS) {
+                if (containsAscii(b, r[1]) && containsAscii(b, r[0])) return true;
+            }
+            return false;
+        }
 
         private static boolean containsAscii(byte[] haystack, String needle) {
             byte[] n = needle.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
@@ -392,6 +417,10 @@ public class PZOptimAgent {
             if (MultiplayerClothingFix.WORN_ITEMS.equals(className) && classfileBuffer != null) {
                 return AsmSupport.transform(classfileBuffer, loader, "character creation clothing item types",
                     MultiplayerClothingFix::patchWornItems);
+            }
+            if (CoopServerLaunch.COOP_MASTER.equals(className) && classfileBuffer != null) {
+                return AsmSupport.transform(classfileBuffer, loader, "hosted server loads PZO",
+                    CoopServerLaunch::patch);
             }
             if (MultiplayerClothingFix.OUTFIT_MANAGER.equals(className) && classfileBuffer != null) {
                 return AsmSupport.transform(classfileBuffer, loader, "server zombie outfit preload",
@@ -615,13 +644,6 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched FBORenderCell low-quality puddle redraw: only chunk levels with puddles, paced");
                     fc = pr;
                 }
-                if (LaunchOptimization.LIGHT_INFO_CHUNK_GATE.enabled()) {
-                    byte[] gate = AsmSupport.transform(fc != null ? fc : classfileBuffer, loader, "FBORenderCell light info chunk gate", LightInfoGatePatch::patch);
-                    if (gate != null) {
-                        PZOLogger.success("[PZO Agent] ASM-patched FBORenderCell.prepareChunkForUpdating: square light refreshed only in changed chunk levels");
-                        fc = gate;
-                    }
-                }
                 byte[] kt = AsmSupport.transform(fc != null ? fc : classfileBuffer, loader, "FBORenderCell chunk texture keep", ChunkTextureKeep::patchRenderCell);
                 if (kt != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched FBORenderCell.checkNewlyOnScreenChunks: chunk textures kept off screen and reused when the chunk comes back");
@@ -725,19 +747,19 @@ public class PZOptimAgent {
                 return thread;
             }
             if ("se/krka/kahlua/j2se/KahluaTableImpl".equals(className) && classfileBuffer != null) {
-                boolean[] done = new boolean[2];
-                byte[] lua = AsmSupport.transform(classfileBuffer, loader, "KahluaTableImpl.rawget and watched writes", n -> {
-                    done[0] = GameThreadPatches.patchKahluaTable(n);
-                    done[1] = LuaLookupPatch.patchTable(n);
-                    return done[0] || done[1];
-                });
-                if (lua != null && done[0]) {
+                // Two transforms: the write watch adds a field, so it can stand down next to a mod that patches the
+                // class while the rawget patch (no new members) stays
+                byte[] get = AsmSupport.transform(classfileBuffer, loader, "KahluaTableImpl.rawget", GameThreadPatches::patchKahluaTable);
+                if (get != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched KahluaTableImpl.rawget: one hash lookup per Lua table read");
                 }
-                if (lua != null && done[1]) {
+                byte[] watch = AsmSupport.transform(get != null ? get : classfileBuffer, loader, "KahluaTableImpl watched writes",
+                    LuaLookupPatch::patchTable);
+                if (watch != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched KahluaTableImpl writes: method lookup cache sees every change");
+                    return watch;
                 }
-                return lua;
+                return get;
             }
             if ("zombie/AmbientStreamManager".equals(className) && classfileBuffer != null
                 && LaunchOptimization.AMBIENT_ZONE_SCAN.enabled()) {
@@ -1030,19 +1052,23 @@ public class PZOptimAgent {
                 return tex;
             }
             if ("zombie/core/SpriteRenderer".equals(className) && classfileBuffer != null) {
-                boolean[] done = new boolean[2];
-                byte[] sr = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer texture hand-off and frame capture", n -> {
-                    done[0] = TextureHandoff.patchSpriteRenderer(n);
-                    done[1] = FrameCapturePatch.patchRenderer(n);
-                    return done[0] || done[1];
-                });
-                if (sr != null && done[0]) {
+                byte[] sr = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer texture hand-off", TextureHandoff::patchSpriteRenderer);
+                if (sr != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer.waitForReadyState: queued uploads flushed every 2 ms while loading");
                 }
-                if (sr != null && done[1]) {
+                byte[] cap = AsmSupport.transform(sr != null ? sr : classfileBuffer, loader, "SpriteRenderer frame capture", FrameCapturePatch::patchRenderer);
+                if (cap != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer.pushFrameDown: frame capture on request (Lua/pzo_framecapture.txt)");
+                    return cap;
                 }
                 return sr;
+            }
+            if ("zombie/ZomboidFileSystem".equals(className) && classfileBuffer != null) {
+                byte[] fs = AsmSupport.transform(classfileBuffer, loader, "ZomboidFileSystem relative file names", RelativePathFastPatch::patch);
+                if (fs != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched ZomboidFileSystem.getRelativeFile: plain file names resolved without the disk");
+                }
+                return fs;
             }
             if ("zombie/asset/FileTask_LoadPackImage".equals(className) && classfileBuffer != null
                 && TexturePackDiskCache.ENABLED) {
@@ -1141,7 +1167,13 @@ public class PZOptimAgent {
                 if (LaunchOptimization.PLAYER_SIGHT_BATCH.enabled()) {
                     byte[] sight = AsmSupport.transform(cur != null ? cur : classfileBuffer, loader,
                         "parallel cached player visibility reads", PlayerSightBatch::patch);
-                    if (sight != null) return sight;
+                    if (sight != null) cur = sight;
+                }
+                byte[] sleep = AsmSupport.transform(cur != null ? cur : classfileBuffer, loader,
+                    "IsoPlayer.allPlayersAsleep awake check first", HotPathTrims::patchPlayer);
+                if (sleep != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched IsoPlayer.allPlayersAsleep: no health checks while nobody sleeps");
+                    cur = sleep;
                 }
                 return cur;
             }
@@ -1522,6 +1554,12 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.updateEmitter: silent zombies skip sound parameter and emitter upkeep");
                     gc = quiet;
                 }
+                byte[] hidden = AsmSupport.transform(gc != null ? gc : classfileBuffer, loader, "IsoGameCharacter hidden zombie poses",
+                    HiddenZombiePosesPatch::patchCharacter);
+                if (hidden != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.updateModelSlot: zombies nobody can see posed every 4th update");
+                    gc = hidden;
+                }
                 if (LaunchOptimization.ZOMBIE_IMPOSTORS.enabled()) {
                     byte[] flat = AsmSupport.transform(gc != null ? gc : classfileBuffer, loader, "IsoGameCharacter far zombie pictures",
                         ZombieImpostorPatch::patchCharacter);
@@ -1529,6 +1567,12 @@ public class PZOptimAgent {
                         PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.render: far walking and idle zombies drawn as atlas pictures");
                         gc = flat;
                     }
+                }
+                byte[] items = AsmSupport.transform(gc != null ? gc : classfileBuffer, loader, "IsoGameCharacter inventory draw loops",
+                    HotPathTrims::patchCharacterUpdaters);
+                if (items != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.render/renderlast: empty inventory item draw loops skipped");
+                    gc = items;
                 }
                 return gc;
             }

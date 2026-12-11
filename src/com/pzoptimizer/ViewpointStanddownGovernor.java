@@ -186,6 +186,14 @@ public final class ViewpointStanddownGovernor {
      * I can't tell (class not seen yet, or a version without the view flag) this says
      * true, so callers keep the full stand-down.
      */
+    /**
+     * True only while a detected 3D camera mod draws its own view. isOwnViewActive alone also says true without the
+     * mod (it's meant to narrow isStanddownActive), which kept features gated on it off for everyone else.
+     */
+    public static boolean ownViewNow() {
+        return isStanddownActive() && isOwnViewActive();
+    }
+
     public static boolean isOwnViewActive() {
         if (viewLookupFailed) return true;
         Field f = viewEnabled;

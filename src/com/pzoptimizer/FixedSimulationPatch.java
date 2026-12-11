@@ -18,7 +18,7 @@ final class FixedSimulationPatch {
         var logic = AsmSupport.findMethod(node, "logic", "()V");
         var render = AsmSupport.findMethod(node, "renderInternal", "()V");
         if (frame == null || logic == null || render == null) return false;
-        int start = 0, wrap = 0, state = 0, lighting = 0, inlineLighting = 0, input = 0;
+        int start = 0, wrap = 0, state = 0, lighting = 0, inlineLighting = 0, input = 0, ui = 0;
         for (var n : frame.instructions.toArray()) {
             if (!(n instanceof MethodInsnNode call)) continue;
             if (call.owner.equals(node.name) && call.name.equals("logic") && call.desc.equals("()V")) {
@@ -64,13 +64,21 @@ final class FixedSimulationPatch {
                     && call.desc.equals("()V")) {
                 skip(logic, call, 1);
                 input++;
+            } else if (call.owner.equals("zombie/ui/UIManager") && call.name.equals("update") && call.desc.equals("()V")) {
+                // UI reads the mouse and keyboard state polled above; on a frame that skipped the poll it would
+                // handle the last wheel notch or click again
+                skip(logic, call, 0);
+                ui++;
+            } else if (call.owner.equals("zombie/input/JoypadManager") && call.name.equals("isAPressed") && call.desc.equals("(I)Z")
+                    && call.getOpcode() == Opcodes.INVOKEVIRTUAL) {
+                skipFalse(logic, call);
             } else if (call.owner.equals("zombie/MapCollisionData") && call.name.equals("updateGameState") && call.desc.equals("()V")) {
                 skip(logic, call, 1);
             } else if (call.owner.equals("zombie/CombatManager") && call.name.equals("update") && call.desc.equals("(Z)V")) {
                 skip(logic, call, 2);
             }
         }
-        return start == 1 && wrap == 1 && state == 1 && lighting == 1 && inlineLighting == 1 && input == 5;
+        return start == 1 && wrap == 1 && state == 1 && lighting == 1 && inlineLighting == 1 && input == 5 && ui == 1;
     }
 
     static boolean patchWorld(ClassNode node) {
@@ -95,6 +103,22 @@ final class FixedSimulationPatch {
         branch.add(helper("shouldStep", "()Z"));
         branch.add(new JumpInsnNode(Opcodes.IFNE, invoke));
         if (words > 0) branch.add(new InsnNode(words == 2 ? Opcodes.POP2 : Opcodes.POP));
+        branch.add(new JumpInsnNode(Opcodes.GOTO, end));
+        branch.add(invoke);
+        method.instructions.insertBefore(call, branch);
+        method.instructions.insert(call, end);
+    }
+
+    // a boolean instance call that answers false on frames that skip the input poll (receiver and int argument dropped)
+    private static void skipFalse(MethodNode method, MethodInsnNode call) {
+        var invoke = new LabelNode();
+        var end = new LabelNode();
+        var branch = new InsnList();
+        branch.add(helper("shouldStep", "()Z"));
+        branch.add(new JumpInsnNode(Opcodes.IFNE, invoke));
+        branch.add(new InsnNode(Opcodes.POP));
+        branch.add(new InsnNode(Opcodes.POP));
+        branch.add(new InsnNode(Opcodes.ICONST_0));
         branch.add(new JumpInsnNode(Opcodes.GOTO, end));
         branch.add(invoke);
         method.instructions.insertBefore(call, branch);

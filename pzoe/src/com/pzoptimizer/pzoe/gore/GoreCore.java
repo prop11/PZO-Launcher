@@ -65,7 +65,7 @@ public final class GoreCore {
 
     private static final ConcurrentLinkedQueue<int[]> cleaned = new ConcurrentLinkedQueue<>();
     private static final AtomicLong skippedBakes = new AtomicLong(), cleanings = new AtomicLong();
-    private static long reportedSkips, lastReportNs, wounds, severed, kills;
+    private static long wounds, severed, kills;
     private static final long START = System.nanoTime();
     // Server: limb losses to send to clients, "id:mask,id:mask"
     private static final StringBuilder outbox = new StringBuilder();
@@ -758,8 +758,9 @@ public final class GoreCore {
     }
 
     public static void combatWallBlood(IsoGameCharacter target, int distance, float alpha) {
+        // The map takes these wall splats (no re-bake), so walls a square away still get blood
         if (mapDraws && !zombie.network.GameClient.client && !zombie.network.GameServer.server) {
-            distance = Math.min(1, distance);
+            distance = Math.min(2, distance);
         }
         target.splatBlood(distance, alpha);
     }
@@ -908,18 +909,6 @@ public final class GoreCore {
     /** Start of FBORenderCell.renderOneLevel_Blood(chunk, level, minX, minY, maxX, maxY): true skips the sprites. */
     public static boolean skipFloorBlood(int level) {
         return ours(level);
-    }
-
-    /** "[PZOE gore]" line every 30 s while anything of Gore runs; extra is the render side's numbers. */
-    public static void report(long now, String extra) {
-        if (now - lastReportNs < 30_000_000_000L) return;
-        lastReportNs = now;
-        long s = skippedBakes.get();
-        if (mapDraws || wounds > 0 || kills > 0) {
-            PZOLogger.info("[PZOE gore] last 30 s: " + (s - reportedSkips) + " splat re-bakes skipped; total " + wounds + " wounds, "
-                + kills + " kills, " + severed + " limbs off, " + GoreState.size() + " records; " + extra);
-        }
-        reportedSkips = s;
     }
 
     public static String stateText() {

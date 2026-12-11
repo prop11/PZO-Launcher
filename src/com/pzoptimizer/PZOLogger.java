@@ -14,6 +14,7 @@ public class PZOLogger {
     private static PrintWriter logWriter = null;
     private static final Object LOCK = new Object();
     public static final String PREVIOUS_LOG_NAME = "pzo_engine.prev.log";
+    public static final String COOP_LOG_NAME = "pzo_coop_server.log";
 
     static {
         try {
@@ -21,11 +22,14 @@ public class PZOLogger {
             if (!luaDir.exists()) {
                 luaDir.mkdirs();
             }
-            logFile = new File(luaDir, "pzo_engine.log");
+            // A hosted game's server is a second process; on pzo_engine.log it would rotate away and wipe the client's log
+            boolean coopServer = Boolean.getBoolean("pzo.coopServer");
+            logFile = new File(luaDir, coopServer ? COOP_LOG_NAME : "pzo_engine.log");
+            String previous = coopServer ? "pzo_coop_server.prev.log" : PREVIOUS_LOG_NAME;
             // Keep the last session's log: after a crash it is the one that matters, and this launch overwrites it
             try {
                 if (logFile.isFile() && logFile.length() > 0) {
-                    java.nio.file.Files.move(logFile.toPath(), new File(luaDir, PREVIOUS_LOG_NAME).toPath(),
+                    java.nio.file.Files.move(logFile.toPath(), new File(luaDir, previous).toPath(),
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
             } catch (Throwable ignored) {}

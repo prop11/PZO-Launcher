@@ -91,7 +91,7 @@ public final class OnePassFog {
 
     public static boolean draw(ImprovedFogDrawer drawer) {
         if (Core.debug || !GameCompat.chunkRendererEnabled() || WorldRenderScale.getRenderThreadScale() < 1f
-                || ViewpointStanddownGovernor.isOwnViewActive() || Fields.F == null) return false;
+                || ViewpointStanddownGovernor.ownViewNow() || Fields.F == null) return false;
         GLCapabilities caps = GL.getCapabilities();
         if (!caps.OpenGL33) return false;
         if (context != caps) {

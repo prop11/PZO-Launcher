@@ -77,7 +77,7 @@ public final class ZombieImpostor {
     }
 
     private static boolean drawFlat(IsoZombie zombie, float x, float y, float z) {
-        if (GameServer.server || ViewpointStanddownGovernor.isOwnViewActive()) return false;
+        if (GameServer.server || ViewpointStanddownGovernor.ownViewNow()) return false;
         int p = IsoCamera.frameState.playerIndex;
         float zoom = IsoCamera.frameState.zoom;
         float reach = Math.max(MIN_REACH, REACH / Math.max(zoom, 0.01f));

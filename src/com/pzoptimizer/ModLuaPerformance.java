@@ -126,22 +126,169 @@ final class ModLuaPerformance {
                         return value
                     end
                     local result = {}
-                """.indent(4)));
+                """.indent(4))),
 
-        private final String label, modId, path, hash;
+        // The handler is added to LoadGridsquare twice, so it ran twice per square, building a string key and asking a
+        // Java ArrayList each time. The second run never spawned anything (the first left its marker object).
+        // String coordinates still go through the mod's own key check.
+        AUTHENTIC_Z_GROUND_SPAWNER("Authentic Z ground item spawner", "Authentic Z - Current|AuthenticZLite",
+            "client/authenticz_grounditemspawner.lua",
+            "c07ed02d115970307c68e6cc3fda471f5916267781241af4eb8286c5454cbba1",
+            new Edit("local allCoords   = ArrayList.new()\n",
+                "local allCoords   = ArrayList.new()\nlocal fastCoords, fastOk = {}, true\n"),
+            new Edit("        if not allCoords:contains(key) then\n            allCoords:add(key)\n        end\n",
+                """
+                if not allCoords:contains(key) then
+                    allCoords:add(key)
+                end
+                local fx, fy, fz = tonumber(data.x), tonumber(data.y), tonumber(data.z)
+                if fx == nil or fy == nil or fz == nil then
+                    fastOk = false
+                else
+                    fastCoords[fx] = fastCoords[fx] or {}
+                    fastCoords[fx][fy] = fastCoords[fx][fy] or {}
+                    fastCoords[fx][fy][fz] = true
+                end
+                """.indent(8)),
+            new Edit("    local x = square:getX()\n    local y = square:getY()\n    local z = square:getZ()\n"
+                    + "    local key = x .. \"|\" .. y .. \"|\" .. z\n\n"
+                    + "    -- Ignore every square that isn't registered with the spawner.\n"
+                    + "    if not allCoords:contains(key) then\n        return\n    end\n",
+                """
+                local x = square:getX()
+                local fast
+                if fastOk then
+                    fast = fastCoords[x]
+                    if fast == nil then return end
+                end
+                local y = square:getY()
+                local z = square:getZ()
+                if fastOk then
+                    fast = fast[y]
+                    if fast == nil or fast[z] == nil then return end
+                else
+                    local key = x .. "|" .. y .. "|" .. z
+                    if not allCoords:contains(key) then
+                        return
+                    end
+                end
+                """.indent(4)),
+            new Edit("end\nEvents.LoadGridsquare.Add(onLoadGridSquare)\n--", "end\n--")),
+
+        // Three Java calls per object from Lua on every loaded square, and on a 33x33 box around the player every 150
+        // ticks. Squares without a pump now leave after one Java call; pump squares run the mod's own loop.
+        GAS_PUMP_INDICATOR("Gas Pump Indicator square scan", "GasPumpIndicator", "client/gaspumpindicator.lua",
+            "d1479adf644b288f08bc4c372b37c97521fda560cd958bee92415773a77f7bf4", true,
+            new Edit("local function registerSquare(square)\n    if not square then return end\n",
+                """
+                local function registerSquare(square)
+                    if not square then return end
+                    local find = PZOSquareSprite
+                    if find and find(square, PUMP_POS) == nil then return end
+                """)),
+
+        // Every square of a building built the building's key from two Java calls and a concat. The key is now kept
+        // per building; the handled checks stay as they were, since console commands can clear them.
+        PROPANE_CABINET_SPAWN("Propane Exchange Cabinet building key", "PropaneExchangeCabinet",
+            "server/propanecabinetspawn.lua",
+            "328394a47dcfac9b01ec3ccf2a08ef2bb74818da9c58da8e9f4fcf51d78c3080",
+            new Edit("local function onLoadGridsquare(square)\n    if not modActive() then return end\n",
+                "local pzoKeyOf = {}\nlocal function onLoadGridsquare(square)\n    if not modActive() then return end\n"),
+            new Edit("    local bDef = building:getDef()\n    if not bDef then return end\n\n    local key = buildingKey(bDef)\n",
+                """
+                local bDef = building:getDef()
+                if not bDef then return end
+
+                local key = pzoKeyOf[bDef]
+                if key == nil then
+                    key = buildingKey(bDef)
+                    pzoKeyOf[bDef] = key
+                end
+                """.indent(4))),
+
+        // Two tostring calls and a concat on every loaded square to look up forced vehicle spawns. A number index of
+        // the spawn table now answers no for nearly every square; it's rebuilt when the table is swapped or addInternal
+        // adds a spawn, and a key that isn't a plain "x_y" falls back to the mod's own lookup.
+        DAMN_SPAWNS("damnlib forced spawn lookup", "damnlib", "server/damn_spawns.lua",
+            "b77ae1f8adeaac04cd951b37171417778807875d5ae98c5b1cd79caa3a2c958a",
+            new Edit("            local xy = tostring(x) .. \"_\" .. tostring(y);\n",
+                "            local xy = tostring(x) .. \"_\" .. tostring(y);\n"
+                    + "            DAMN.Spawns.pzoVersion = (DAMN.Spawns.pzoVersion or 0) + 1;\n"),
+            new Edit("function DAMN.Spawns:checkSquare(square)\n    local squareConfig = ",
+                """
+                local pzoIndex = nil
+
+                local function pzoSpawnIndex(byLocation)
+                    local index = { of = byLocation, version = DAMN.Spawns.pzoVersion, usable = true, xs = {} }
+                    for key in pairs(byLocation) do
+                        local x, y = nil, nil
+                        if type(key) == "string" then
+                            local a, b = string.match(key, "^(.+)_(.+)$")
+                            if a ~= nil then
+                                x, y = tonumber(a), tonumber(b)
+                                if x == nil or y == nil or tostring(x) ~= a or tostring(y) ~= b then x = nil end
+                            end
+                        end
+                        if x == nil or y == nil then
+                            index.usable = false
+                            return index
+                        end
+                        local ys = index.xs[x]
+                        if ys == nil then
+                            ys = {}
+                            index.xs[x] = ys
+                        end
+                        ys[y] = true
+                    end
+                    return index
+                end
+
+                function DAMN.Spawns:checkSquare(square)
+                    local byLocation = DAMN.Spawns["byLocation"]
+                    local index = pzoIndex
+                    if index == nil or index.of ~= byLocation or index.version ~= DAMN.Spawns.pzoVersion then
+                        index = pzoSpawnIndex(byLocation)
+                        pzoIndex = index
+                    end
+                    if index.usable then
+                        local ys = index.xs[square:getX()]
+                        if ys == nil or ys[square:getY()] == nil then return true end
+                    end
+                """ + "    local squareConfig = "));
+
+        private final String label, path, hash;
+        private final String[] modIds;
+        private final boolean squareHelper;
         private final Edit[] edits;
 
-        Patch(String label, String modId, String file, String hash, Edit... edits) {
+        Patch(String label, String modIds, String file, String hash, Edit... edits) {
+            this(label, modIds, file, hash, false, edits);
+        }
+
+        Patch(String label, String modIds, String file, String hash, boolean squareHelper, Edit... edits) {
             this.label = label;
-            this.modId = modId;
+            this.modIds = modIds.split("\\|");
             this.path = "media/lua/" + file;
             this.hash = hash;
+            this.squareHelper = squareHelper;
             this.edits = edits;
         }
 
         private boolean matches(String file, String sourceMod) {
-            if (sourceMod != null && !sourceMod.isEmpty() && !modId.equalsIgnoreCase(sourceMod)) return false;
+            if (sourceMod != null && !sourceMod.isEmpty() && !ownedBy(sourceMod)) return false;
             return file.equals(path) || file.endsWith("/" + path);
+        }
+
+        private boolean ownedBy(String sourceMod) {
+            for (String id : modIds) {
+                if (id.equalsIgnoreCase(sourceMod)) return true;
+            }
+            return false;
+        }
+
+        /** Puts the Java helpers the patched script calls into the Lua environment. */
+        void prepare(se.krka.kahlua.vm.KahluaTable env) {
+            if (squareHelper) LuaSquareScan.install(env);
         }
 
         String rewrite(String original) {

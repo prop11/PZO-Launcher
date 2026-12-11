@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileReader;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -78,6 +79,16 @@ public final class LuaEventPatches {
 
     // Frame ticker for the zombie script LOD
     private static long zombieLODTick = 0;
+
+    // Mods' EveryOneMinute / EveryTenMinutes / EveryHours / EveryDays handlers, queued and run over the next frames.
+    // With many mods these all land in the one frame the game clock rolls over. Game thread only.
+    public static volatile boolean timedSpread = false;
+    private static final long TIMED_BUDGET_NS = 1_000_000L, TIMED_MAX_WAIT_NS = 500_000_000L;
+    private record Deferred(String event, se.krka.kahlua.integration.LuaCaller caller, se.krka.kahlua.vm.KahluaThread thread,
+                            Object closure, Object[] params, long at) {}
+    private static final ArrayDeque<Deferred> timedQueue = new ArrayDeque<>();
+    public static long timedDeferred, timedRun, timedFlushes, timedDropped;
+    public static int timedMaxQueue;
 
     static {
         loadStartupOverrides();
@@ -146,6 +157,13 @@ public final class LuaEventPatches {
     }
 
     public static void enter(String name) {
+        // The next clock event, a save or leaving the game runs everything still queued first, so every handler sees
+        // every tick in order and nothing a mod would write is missing from the save
+        if (!timedQueue.isEmpty() && (isTimed(name) || "OnSave".equals(name) || "OnDisconnect".equals(name)
+                || "OnMainMenuEnter".equals(name))) {
+            timedFlushes++;
+            drainTimed(Long.MAX_VALUE);
+        }
         if ("OnTick".equals(name)) {
             zombieLODTick++;
         }
@@ -169,6 +187,38 @@ public final class LuaEventPatches {
      */
     static void frameEnd() {
         depth = 0;
+        if (!timedQueue.isEmpty()) drainTimed(TIMED_BUDGET_NS);
+    }
+
+    private static boolean isTimed(String event) {
+        return "EveryOneMinute".equals(event) || "EveryTenMinutes".equals(event) || "EveryHours".equals(event)
+            || "EveryDays".equals(event);
+    }
+
+    // Oldest first. At least one handler per call, then while the budget lasts; anything waiting too long runs anyway.
+    private static void drainTimed(long budgetNs) {
+        long start = System.nanoTime();
+        boolean first = true;
+        Deferred d;
+        while ((d = timedQueue.peekFirst()) != null) {
+            long now = System.nanoTime();
+            if (!first && now - start >= budgetNs && now - d.at() < TIMED_MAX_WAIT_NS) break;
+            timedQueue.pollFirst();
+            first = false;
+            // Queued in a Lua state the game has since replaced (back to the main menu, a reload)
+            if (d.thread() != zombie.Lua.LuaManager.thread) {
+                timedDropped++;
+                continue;
+            }
+            timedRun++;
+            if (depth < eventStack.length) eventStack[depth] = d.event();
+            depth++;
+            try {
+                invoke(d.event(), d.caller(), d.thread(), d.closure(), d.params());
+            } finally {
+                if (depth > 0) depth--;
+            }
+        }
     }
 
     public static boolean isModClosure(Object closure) {
@@ -307,6 +357,14 @@ public final class LuaEventPatches {
         // Mod LoadGridsquare handlers: queued and run after the chunk update under a time budget
         if (MapLoadScriptPacer.defer(caller, thread, closure, event, params)) return;
 
+        // Mod clock handlers: queued and run over the next frames. Not on a dedicated server.
+        if (timedSpread && isTimed(event) && !zombie.network.GameServer.server && isModClosure(closure)) {
+            timedQueue.addLast(new Deferred(event, caller, thread, closure, params, System.nanoTime()));
+            timedDeferred++;
+            if (timedQueue.size() > timedMaxQueue) timedMaxQueue = timedQueue.size();
+            return;
+        }
+
         // Mod OnTick / OnPlayerUpdate at 60 Hz, spread over frames
         if (modPaced && isModClosure(closure)) {
             if ("OnTick".equals(event)) {
@@ -344,6 +402,11 @@ public final class LuaEventPatches {
             }
         }
 
+        invoke(event, caller, thread, closure, params);
+    }
+
+    private static void invoke(String event, se.krka.kahlua.integration.LuaCaller caller, se.krka.kahlua.vm.KahluaThread thread,
+                               Object closure, Object[] params) {
         if (LuaCost.on) {
             // KahluaThread's pcall times it (LuaCostPatch); this only names it
             label(event, params);

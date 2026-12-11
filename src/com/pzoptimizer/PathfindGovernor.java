@@ -47,7 +47,6 @@ public final class PathfindGovernor {
     private static final int MAX_REQUESTS_PER_UPDATE = 512;
     private static final float VEHICLE_MOVE_TILES = 0.25F;
     private static final long VEHICLE_MAX_STALE_NS = 250_000_000L;
-    private static final long STATS_WINDOW_NS = 30_000_000_000L;
 
     private static volatile boolean threadReflectionFailed = false;
     private static boolean threadReflected = false;
@@ -63,7 +62,6 @@ public final class PathfindGovernor {
     private static MethodHandle vanillaCheck;
     private static final IdentityHashMap<Object, long[]> vehicleLastSent = new IdentityHashMap<>();
 
-    private static boolean dirtySinceSearch = false;
     private static final ArrayList<Object> squareScratch = new ArrayList<>();
     private static long[] squareKeys = new long[1024];
     private static boolean[] squareKeep = new boolean[1024];
@@ -74,12 +72,6 @@ public final class PathfindGovernor {
     private static long nativeAStarRetryAt = 0L;
 
     // Plain longs, telemetry only, and each one is written by a single thread
-    private static long statPaths, statFindNanos, statMaxFindNanos, statRebuilds;
-    private static long statSquares, statSquaresMerged, statBacklogMax;
-    private static long statVehicleSent, statVehicleSkipped;
-    private static long statWindowStart = System.nanoTime();
-    private static final long[] nativeStats = new long[3];
-    private static final long[] nativeStatsWindowStart = new long[3];
 
     private PathfindGovernor() {}
 
@@ -112,7 +104,6 @@ public final class PathfindGovernor {
         for (Object task = chunks.poll(); task != null; task = chunks.poll()) {
             taskExecute.invoke(task);
             returnQ.add(task);
-            dirtySinceSearch = true;
             if (chunkUpdateTaskClass.isInstance(task) && --update <= 0) break;
         }
 
@@ -123,8 +114,6 @@ public final class PathfindGovernor {
             for (Object task = squares.poll(); task != null; task = squares.poll()) {
                 taskExecute.invoke(task);
                 returnQ.add(task);
-                statSquares++;
-                dirtySinceSearch = true;
             }
         }
 
@@ -132,7 +121,6 @@ public final class PathfindGovernor {
         for (Object task = vehicles.poll(); task != null; task = vehicles.poll()) {
             taskExecute.invoke(task);
             returnQ.add(task);
-            dirtySinceSearch = true;
         }
 
         ConcurrentLinkedQueue<Object> requestTasks = queue(requestTaskQueue, thread);
@@ -147,8 +135,6 @@ public final class PathfindGovernor {
         ArrayDeque<?> pq = (ArrayDeque<?>) playerQ.get(requests);
         ArrayDeque<?> aq = (ArrayDeque<?>) aggroZombieQ.get(requests);
         ArrayDeque<?> oq = (ArrayDeque<?>) otherQ.get(requests);
-        long backlog = (long) pq.size() + aq.size() + oq.size();
-        if (backlog > statBacklogMax) statBacklogMax = backlog;
 
         ConcurrentLinkedQueue<Object> toMain = queue(requestToMain, thread);
         boolean budgeted = budgetActive;
@@ -162,11 +148,6 @@ public final class PathfindGovernor {
                 toMain.add(request);
                 continue;
             }
-            if (dirtySinceSearch) {
-                statRebuilds++;
-                dirtySinceSearch = false;
-            }
-            long t0 = System.nanoTime();
             try {
                 findPath.invoke(thread, request);
                 if (!request.targetXyz.isEmpty()) {
@@ -177,10 +158,6 @@ public final class PathfindGovernor {
                 pathClear.invoke(requestPath.get(request));
             }
             long t1 = System.nanoTime();
-            long took = t1 - t0;
-            statFindNanos += took;
-            if (took > statMaxFindNanos) statMaxFindNanos = took;
-            statPaths++;
             toMain.add(request);
             served++;
             if (!budgeted) {
@@ -189,8 +166,6 @@ public final class PathfindGovernor {
                 break;
             }
         }
-
-        maybeLogStats();
     }
 
     /**
@@ -212,7 +187,6 @@ public final class PathfindGovernor {
         long[] keys = squareKeys;
         Arrays.fill(keys, 0, cap, Long.MIN_VALUE);
         int mask = cap - 1;
-        int kept = 0;
         for (int i = n - 1; i >= 0; i--) {
             Object task = tasks.get(i);
             long key = (((long) ((int) squareX.get(task)) & 0xFFFFFFL) << 40)
@@ -226,7 +200,6 @@ public final class PathfindGovernor {
             }
             if (!seen) {
                 keys[h] = key;
-                kept++;
             }
             squareKeep[i] = !seen;
         }
@@ -236,9 +209,6 @@ public final class PathfindGovernor {
         // Released only after every execute, so the main thread can't recycle a task I'm still reading
         for (int i = 0; i < n; i++) returnQ.add(tasks.get(i));
         tasks.clear();
-        statSquares += n;
-        statSquaresMerged += n - kept;
-        dirtySinceSearch = true;
     }
 
     /** Redirect target for VehicleState.check() inside PathfindNative.updateMain (main thread). */
@@ -248,9 +218,7 @@ public final class PathfindGovernor {
             // No handle to the vanilla check, so report a change. Extra updates only cost rebuilds
             if (vanillaCheck == null) return true;
             try {
-                boolean changed = (boolean) vanillaCheck.invoke(state);
-                if (changed) statVehicleSent++;
-                return changed;
+                return (boolean) vanillaCheck.invoke(state);
             } catch (Throwable t) {
                 throw sneaky(t);
             }
@@ -275,10 +243,8 @@ public final class PathfindGovernor {
         if (moved >= VEHICLE_MOVE_TILES || Math.abs(sent.z - now.z) > 0.01F || t - last[0] >= VEHICLE_MAX_STALE_NS) {
             sent.init(now);
             last[0] = t;
-            statVehicleSent++;
             return true;
         }
-        statVehicleSkipped++;
         return false;
     }
 
@@ -310,37 +276,6 @@ public final class PathfindGovernor {
                 : result == -4 ? "only the Windows build is supported" : "the code page could not be written";
             PZOLogger.warn("[PathfindGovernor] Native A* not installed: " + why);
         }
-    }
-
-    private static void maybeLogStats() {
-        long now = System.nanoTime();
-        if (now - statWindowStart < STATS_WINDOW_NS) return;
-        double secs = (now - statWindowStart) / 1e9;
-        if (statPaths > 0 || statSquares > 0) {
-            StringBuilder sb = new StringBuilder(256);
-            sb.append(String.format("[PathfindGovernor] last %.0fs: %d paths (%.1f/s, avg %.2f ms, max %.1f ms), ",
-                secs, statPaths, statPaths / secs,
-                statPaths > 0 ? statFindNanos / 1e6 / statPaths : 0.0, statMaxFindNanos / 1e6));
-            sb.append(String.format("%d graph rebuilds (%.1f paths each), backlog max %d, ",
-                statRebuilds, statRebuilds > 0 ? (double) statPaths / statRebuilds : (double) statPaths, statBacklogMax));
-            sb.append(String.format("squares %d (%d merged), vehicle updates %d sent / %d skipped",
-                statSquares, statSquaresMerged, statVehicleSent, statVehicleSkipped));
-            if (nativeAStarInstalled) {
-                try {
-                    PZONative.getPathfindAStarStats(nativeStats);
-                    long searches = nativeStats[0] - nativeStatsWindowStart[0];
-                    long expanded = nativeStats[1] - nativeStatsWindowStart[1];
-                    long decreases = nativeStats[2] - nativeStatsWindowStart[2];
-                    System.arraycopy(nativeStats, 0, nativeStatsWindowStart, 0, 3);
-                    sb.append(String.format(", native A*: %d searches, %d nodes expanded, %d indexed decrease-keys",
-                        searches, expanded, decreases));
-                } catch (Throwable ignored) {}
-            }
-            PZOLogger.info(sb.toString());
-        }
-        statWindowStart = now;
-        statPaths = statFindNanos = statMaxFindNanos = statRebuilds = 0;
-        statSquares = statSquaresMerged = statBacklogMax = statVehicleSent = statVehicleSkipped = 0;
     }
 
     private static boolean reflectThread(Object thread) {

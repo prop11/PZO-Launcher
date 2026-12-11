@@ -38,9 +38,9 @@ import java.util.zip.ZipFile;
  *
  * That mod wraps game methods with ZombieBuddy advice that calls small static bridge methods of its own. Where it
  * replaces a method body with its own version of the same speed-up (Lua table reads, ECS class lookups, stat reads,
- * wall checks during separation, light switch power, the cull sort, fish noise), each of those bridges gets a guard
- * at its top: while the switch is on and PZO's patch on that game method went in, the bridge answers "run the game's
- * body" / "keep the game's result", so the body with PZO's patch runs. Its usage counter still ticks first. Off, the
+ * wall checks during separation, light switch power, the cull sort, fish noise, loot rolls, relative file names),
+ * each of those bridges gets a guard at its top: while the switch is on and PZO's patch on that game method went in,
+ * the bridge answers "run the game's body" / "keep the game's result", so the body with PZO's patch runs. Its usage counter still ticks first. Off, the
  * bridge runs as written and the mod's version takes over again, live.
  *
  * The cull sort guard only acts outside its own view: there its sort also picks which zombies get models for its 3D
@@ -63,10 +63,10 @@ public final class SharedPatchTakeover {
     private static final String HIT_OWNER = PKG + "/Compat";
 
     static final int TABLE = 0, ECS = 1, STATS = 2, BONE = 3, MIN_LEVEL = 4, FISH = 5, WALLS = 6, POWER = 7, LOS = 8,
-        CULL = 9, FRAME = 10, FEATURES = 11;
+        CULL = 9, FRAME = 10, LOOT = 11, PATHS = 12, FEATURES = 13;
     private static final String[] FEATURE_NAMES = {"Lua table reads", "ECS class lookups", "stat reads",
         "bone reparent checks", "minimum sim level", "fish noise", "separation wall checks", "light switch power",
-        "line of sight lists", "zombie cull sort", "frame hook"};
+        "line of sight lists", "zombie cull sort", "frame hook", "loot rolls", "relative file names"};
 
     private enum Kind { SKIP, PASS, VOID, CALL }
 
@@ -93,6 +93,9 @@ public final class SharedPatchTakeover {
         new Bridge(FIX, "skipCullCompare", "()Z", CULL, Kind.SKIP, -1),
         new Bridge(FIX, "cullCompared", "(Ljava/util/Comparator;Lzombie/characters/IsoZombie;Lzombie/characters/IsoZombie;I)I", CULL, Kind.PASS, 3),
         new Bridge(FIX, "objectsUpdating", "()V", FRAME, Kind.CALL, -1),
+        new Bridge(HOOKS, "deferLootRoll", "(Lzombie/iso/IsoGridSquare;)Z", LOOT, Kind.SKIP, -1),
+        new Bridge(HOOKS, "skipRelativeFile", "(Lzombie/ZomboidFileSystem;Ljava/lang/String;)Z", PATHS, Kind.SKIP, -1),
+        new Bridge(HOOKS, "relativeFile", "(Lzombie/ZomboidFileSystem;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", PATHS, Kind.PASS, 2),
     };
 
     // The game method PZO's own version patches, per feature: the guard only acts once that patch went in
@@ -108,6 +111,8 @@ public final class SharedPatchTakeover {
         "zombie/characters/IsoPlayer.updateLOS",
         "zombie/iso/IsoWorld$CompScoreToPlayer.compare",
         null,
+        "zombie/LoadGridsquarePerformanceWorkaround.LoadGridsquare",
+        "zombie/ZomboidFileSystem.getRelativeFile",
     };
 
     // Game methods where the mod's advice watches only or only lowers the result: PZO's patches stay next to it
@@ -140,7 +145,14 @@ public final class SharedPatchTakeover {
         "zombie/gameStates/GameLoadingState.SendDone",
         "zombie/gameStates/GameLoadingState.render",
         "zombie/gameStates/GameLoadingState.update",
-        "zombie/core/skinnedmodel/model/Model.CreateShader");
+        "zombie/core/skinnedmodel/model/Model.CreateShader",
+        // Watch only: its game-loaded hook, and UI timing for its overlay
+        "zombie/gameStates/GameLoadingState.enter",
+        "zombie/ui/UIElement.render",
+        // Skips only under its debug light-check throttle (off), or while it draws UI between its game steps; my
+        // patches there (lamp-post check, frame capture) just don't run for those calls
+        "zombie/iso/LightingJNI.checkLights",
+        "zombie/core/SpriteRenderer.pushFrameDown");
 
     // Live switch for the guards; the KEEP/feature decisions follow the setting as it was at launch
     public static volatile boolean active = PZOConfig.isModPatchTakeoverEnabled();
@@ -266,6 +278,8 @@ public final class SharedPatchTakeover {
             case POWER: return GameThreadPatches.lightSwitchCache;
             case LOS: return SpottedListGovernor.isActive();
             case CULL: return CullScoreMemo.active && !ownView;
+            case LOOT: return LootRollPacer.active;
+            case PATHS: return RelativePathFast.active;
             default: return false;
         }
     }

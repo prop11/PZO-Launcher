@@ -62,7 +62,7 @@ public final class BloodTextureAppend {
     private static boolean available() {
         return GameMethods.DRAW != null && !Core.debug && !GameClient.client && !GameServer.server
             && IsoPlayer.numPlayers == 1 && !"loaded".equals(Extensions.pzoeStatus())
-            && !ShaderPatchHost.anyLive() && !ViewpointStanddownGovernor.isOwnViewActive()
+            && !ShaderPatchHost.anyLive() && !ViewpointStanddownGovernor.ownViewNow()
             && (!FBORenderLevels.clearCachedSquares || preservesLists && !ChunkBakeBudget.clearOnInvalidate(BLOOD))
             && DebugOptions.instance.terrain.renderTiles.bloodDecals.getValue()
             && Core.getInstance().getOptionBloodDecals() == IsoChunk.renderByIndex.length;

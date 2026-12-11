@@ -45,6 +45,8 @@ final class BlackBox {
         byte[] callDepth;
         LuaCost.Handler[] callH;
         int worst;
+        // What the game and render threads were stuck on in the worst frame (StallWatch), busiest first; null if none
+        StallWatch.Verdict[] stalls;
 
         Capture(int id, boolean manual) {
             this.id = id;
@@ -73,6 +75,7 @@ final class BlackBox {
             cHead = fHead = 0;
         }
         on = v;
+        StallWatch.setOn(v);
         if (!v) {
             cStart = null;
             cLen = null;
@@ -110,8 +113,34 @@ final class BlackBox {
         double ms = frameNanos / 1e6;
         if (ms >= autoMs && !loading && fHead > 2 && now - lastAutoNs > 2_000_000_000L) {
             lastAutoNs = now;
-            keep(copy(1, false));
+            Capture c = copy(1, false);
+            if (c != null) {
+                c.stalls = StallWatch.take(StallWatch.currentStart());
+                if (c.stalls != null) logStall(c, parts);
+            }
+            keep(c);
         }
+        StallWatch.frameStarted(now);
+    }
+
+    // thread, state, share %, owner, where; empty fields when nothing was grabbed
+    private static String stallFields(StallWatch.Verdict v) {
+        if (v == null) return "\t\t\t\t";
+        return v.thread + "\t" + v.state + "\t" + v.share + "\t" + LiveProfiler.clean(v.owner) + "\t" + LiveProfiler.clean(v.where);
+    }
+
+    // Testers send pzo_engine.log, so a stall with stacks goes in there too
+    private static void logStall(Capture c, double[] parts) {
+        StringBuilder sb = new StringBuilder("[Stall] ").append(LiveProfiler.fmt(c.ms(c.worst))).append(" ms frame (update ")
+            .append(LiveProfiler.fmt(parts[0])).append(", chunks ").append(LiveProfiler.fmt(parts[1])).append(", Lua ")
+            .append(LiveProfiler.fmt(parts[2])).append(", drawing ").append(LiveProfiler.fmt(parts[3])).append(", GC ")
+            .append(LiveProfiler.fmt(parts[5])).append(")");
+        for (StallWatch.Verdict v : c.stalls) {
+            if (v == null) continue;
+            sb.append("\n    ").append(StallWatch.line(v)).append(", ").append(v.samples).append(" samples:");
+            for (String f : v.stack) sb.append("\n        at ").append(f);
+        }
+        PZOLogger.info(sb.toString());
     }
 
     /** Shift+F9 or the window: everything the ring still holds. */
@@ -190,7 +219,8 @@ final class BlackBox {
 
     /**
      * Stutters tab. BB on, auto ms, seconds the ring holds now, captures. K per capture: id, manual, seconds ago, frames,
-     * worst frame ms, top mod, top script, top ms, GC ms, chunks ms.
+     * worst frame ms, top mod, top script, top ms, GC ms, chunks ms,
+     * biggest part (1-6), its ms, then the busiest thread's stall: thread, state, share %, owner, where.
      */
     static synchronized void rows(StringBuilder sb) {
         double held = 0;
@@ -211,7 +241,12 @@ final class BlackBox {
                 .append(top == null ? "" : LiveProfiler.clean(((LuaCost.Handler) top[0]).mod)).append('\t')
                 .append(top == null ? "" : LiveProfiler.clean(((LuaCost.Handler) top[0]).label + " " + LiveProfiler.scriptOf(((LuaCost.Handler) top[0]).where)))
                 .append('\t').append(top == null ? "0" : LiveProfiler.fmt((Long) top[1] / 1e6)).append('\t')
-                .append(LiveProfiler.fmt(c.parts[f * 8 + 5])).append('\t').append(LiveProfiler.fmt(c.parts[f * 8 + 1])).append('\n');
+                .append(LiveProfiler.fmt(c.parts[f * 8 + 5])).append('\t').append(LiveProfiler.fmt(c.parts[f * 8 + 1]));
+            // Biggest part of the frame (1-based: update, chunks, Lua, drawing, other, GC) and what the threads were stuck on
+            int bp = 0;
+            for (int k = 1; k < 6; k++) if (c.parts[f * 8 + k] > c.parts[f * 8 + bp]) bp = k;
+            sb.append('\t').append(bp + 1).append('\t').append(LiveProfiler.fmt(c.parts[f * 8 + bp])).append('\t')
+                .append(stallFields(c.stalls == null ? null : c.stalls[0])).append('\n');
         }
     }
 
@@ -274,6 +309,15 @@ final class BlackBox {
         for (int k = 0; k < 6; k++) sb.append('\t').append(LiveProfiler.fmt(c.parts[f * 8 + k]));
         sb.append('\t').append(c.callTo[f] - c.callFrom[f]).append('\t').append(LiveProfiler.fmt(luaNs / 1e6)).append('\t').append(c.id)
             .append('\t').append(c.manual ? 1 : 0).append('\n');
+        // ST per thread: thread, state, share %, samples, owner, where; SF its stack, innermost first
+        if (c.stalls != null && f == c.worst) {
+            for (StallWatch.Verdict v : c.stalls) {
+                if (v == null) continue;
+                sb.append("ST\t").append(v.thread).append('\t').append(v.state).append('\t').append(v.share).append('\t').append(v.samples)
+                    .append('\t').append(LiveProfiler.clean(v.owner)).append('\t').append(LiveProfiler.clean(v.where)).append('\n');
+                for (String fr : v.stack) sb.append("SF\t").append(v.thread).append('\t').append(LiveProfiler.clean(fr)).append('\n');
+            }
+        }
         HashMap<LuaCost.Handler, long[]> own = ownTimes(c, f);
         List<Map.Entry<LuaCost.Handler, long[]>> list = new ArrayList<>(own.entrySet());
         list.sort((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));

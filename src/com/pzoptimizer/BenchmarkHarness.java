@@ -1032,6 +1032,10 @@ public final class BenchmarkHarness {
             w.println("  \"travel_stats_folded\": " + ZombieTravelTally.folded.get() + ",");
             w.println("  \"far_thump_probes_skipped\": " + FarThumpCadence.skipped.get() + ",");
             w.println("  \"noise_sweeps_skipped\": " + NoiseListSweep.framesSkipped.get() + ",");
+            w.println("  \"timed_handlers_deferred\": " + LuaEventPatches.timedDeferred + ",");
+            w.println("  \"timed_handlers_run\": " + LuaEventPatches.timedRun + ",");
+            w.println("  \"timed_queue_max\": " + LuaEventPatches.timedMaxQueue + ",");
+            w.println("  \"timed_queue_flushes\": " + LuaEventPatches.timedFlushes + ",");
             w.println("  \"room_id_checks_skipped\": " + RoomIdCheckSkip.skipped.get() + ",");
             w.println("  \"bone_name_throws_avoided\": " + ModelLoadFixes.boneThrowsAvoided.get() + ",");
             w.println("  \"texture_path_failures_repeated\": " + ModelLoadFixes.textureFailuresRepeated.get() + ",");

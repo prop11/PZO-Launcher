@@ -81,7 +81,9 @@ final class Glare {
                 if (t.id >= 4096) {
                     if (!vehicleBulb(t.id)) continue;
                 } else {
-                    bulb.set(t.x, t.y, t.z + 0.3f);
+                    // Held at chest height (a level is 2.45 m, so 0.5 is about 1.2 m) and a little in front of the body
+                    float fx = al < 1e-4f ? 0f : ax / al * 0.25f, fy = al < 1e-4f ? 0f : ay / al * 0.25f;
+                    bulb.set(t.x + fx, t.y + fy, t.z + 0.5f);
                 }
                 allCount = offer(all, allCount, MAX, px, py, bulb.x, bulb.y, bulb.z, t.r, t.g, t.b, k, 0f, 0f);
             }
@@ -163,10 +165,19 @@ final class Glare {
         }
     }
 
+    // Only lights player 0 can see: nothing through walls, from unseen areas, or from the surface while in a basement
+    private static boolean seen(float x, float y, float z) {
+        IsoPlayer p0 = IsoPlayer.players[0];
+        zombie.iso.IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
+        if (p0 == null || cell == null || (p0.getZ() < 0f) != (z < 0f)) return false;
+        zombie.iso.IsoGridSquare sq = cell.getGridSquare((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+        return sq != null && sq.isCouldSee(0);
+    }
+
     // The max nearest; a full list drops its farthest for a nearer one
     private static int offer(float[] a, int count, int max, float px, float py, float x, float y, float z, float r, float g, float b, float k, float ox, float oy) {
         float dx = x - px, dy = y - py, d = dx * dx + dy * dy;
-        if (d > RANGE_SQ || k <= 0.01f) return count;
+        if (d > RANGE_SQ || k <= 0.01f || !seen(x, y, z)) return count;
         int at = count;
         if (count >= max) {
             at = -1;

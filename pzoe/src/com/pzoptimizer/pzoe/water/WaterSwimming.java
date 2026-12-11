@@ -135,7 +135,8 @@ public final class WaterSwimming {
         if (player.isSprinting()) swim *= 0.8f;
         Swimmer state = swimmers.get(player);
         if (state != null) swim = mix(swim * state.push, 1f, state.carry);
-        return vanilla * swim * WaterAnimation.surge(player);
+        // The breaststroke's surge and glide are in the clip's root motion (WaterAnimation).
+        return vanilla * swim;
     }
 
     private static float load(IsoPlayer player) {

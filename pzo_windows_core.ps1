@@ -546,6 +546,15 @@ function Read-ReleaseMetadata([string]$Suffix) {
     try {
         Invoke-RestMethod -Uri ($script:ReleaseApi + $Suffix) -UseBasicParsing -TimeoutSec 15 -UserAgent 'PZO-Installer'
     } catch {
+        $response = $_.Exception.Response
+        if ($response.StatusCode -eq 429 -or
+            ($response.StatusCode -eq 403 -and
+                ($response.Headers['X-RateLimit-Remaining'] -eq '0' -or $response.Headers['Retry-After']))) {
+            throw 'GitHub is temporarily limiting requests for PZO versions. Wait and try again later.'
+        }
+        if ($response.StatusCode -eq 403) {
+            throw 'Access to GitHub was denied. Your firewall or antivirus may be blocking PZO Setup. If it shows a block, allow the installer script (pzo_windows_setup.ps1) to connect to GitHub, then try again.'
+        }
         throw "Could not read PZO releases from GitHub. Check your connection and try again. $($_.Exception.Message)"
     }
 }

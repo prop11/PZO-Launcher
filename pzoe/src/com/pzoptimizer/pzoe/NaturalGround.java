@@ -72,8 +72,6 @@ public final class NaturalGround {
     private static int lastDay = Integer.MIN_VALUE;
     private static long lastMeasureRebake;
 
-    static volatile long draws, naturalDraws;
-    private static long lastLog, loggedDraws, loggedNatural;
     // After a commit: re-bake again once the floor program has been rebuilt with (or without) the uniforms
     private static boolean awaitRebuild;
     private static int awaitFrames;
@@ -113,15 +111,6 @@ public final class NaturalGround {
             }
         }
         if (!live) return;
-        long now = System.currentTimeMillis();
-        if (now - lastLog > 30000) {
-            lastLog = now;
-            long d = draws - loggedDraws, nd = naturalDraws - loggedNatural;
-            loggedDraws = draws;
-            loggedNatural = naturalDraws;
-            if (d > 0) PZOLogger.info("[NaturalGround] last 30 s: " + nd + " natural floor pieces of " + d + " floor draws, "
-                + stats.size() + " textures measured, dryness " + dryness);
-        }
         zombie.GameTime gt = zombie.GameTime.getInstance();
         zombie.iso.weather.ClimateManager cm = zombie.iso.weather.ClimateManager.getInstance();
         if (gt != null && cm != null) {
@@ -150,6 +139,7 @@ public final class NaturalGround {
         }
         // New measurements: re-bake once, at most every few seconds while textures keep coming in
         if (measuredNew) {
+            long now = System.currentTimeMillis();
             if (now - lastMeasureRebake > 3000) {
                 measuredNew = false;
                 lastMeasureRebake = now;
@@ -330,13 +320,11 @@ public final class NaturalGround {
     private static ShaderUniformSetter withGround(int id, ShaderUniformSetter uniforms, IsoSprite sprite, float x, float y) {
         ShaderProgramRef r = program(id);
         if (r == null) return uniforms;
-        draws++;
         Info info = sprite == null ? null : info(sprite);
         ShaderUniformSetter head;
         if (info == null || !info.natural) {
             head = ShaderUniformSetter.uniform4f(r.ground, 0f, 0f, 0f, 0f);
         } else {
-            naturalDraws++;
             float[] st = stats.get(info.tex);
             if (st == null) queue(info.tex);
             // An overlay is a piece that doesn't cover its whole diamond (the soft-edged blends between materials)
@@ -496,7 +484,7 @@ public final class NaturalGround {
     }
 
     static String stateText() {
-        return "naturalGround=" + (live ? 1 : 0) + ";ngDraws=" + naturalDraws + "/" + draws + ";ngTextures=" + stats.size()
+        return "naturalGround=" + (live ? 1 : 0) + ";ngTextures=" + stats.size()
             + ";ngDry=" + Math.round(dryness * 100) + ";soil=" + Math.round(moisture * 100);
     }
 }

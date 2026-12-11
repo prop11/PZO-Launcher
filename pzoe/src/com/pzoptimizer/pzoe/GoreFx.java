@@ -82,14 +82,13 @@ public final class GoreFx implements GoreListener {
     private static long nextPartCleanup;
 
     private static int combatGibletFrame = Integer.MIN_VALUE, combatGiblets;
-    private static long spawned;
 
     private static final Texture[] tex = new Texture[13];
     private static final String[] TEX = {"gore_drop", "gore_mist", "gore_gib_0", "gore_bone", "gore_limb_arm", "gore_limb_leg",
         "gore_limb_head", "gore_fly", "gore_gib_1", "gore_gib_2", "gore_gib_3", "gore_brain", "gore_px"};
 
     private static int lastFrame = Integer.MIN_VALUE;
-    private static long lastNs, reportNs;
+    private static long lastNs;
     private static float clock, trackTimer, slowTimer, pollTimer;
     private static String problem;
 
@@ -258,7 +257,6 @@ public final class GoreFx implements GoreListener {
         resting[i] = 0;
         partSlot[i] = 0;
         ground[i] = (float) Math.floor(z + 0.02f);
-        spawned++;
         return i;
     }
 
@@ -345,7 +343,7 @@ public final class GoreFx implements GoreListener {
     }
 
     // Far Spatter on a kill: walls close by in the blow's direction get a spatter straight away, sized by the kill
-    private static void killSpatter(float x, float y, float z, float dx, float dy, boolean big) {
+    private static void killSpatter(float x, float y, float z, float dx, float dy, boolean big, float scale) {
         IsoCell cell = IsoWorld.instance == null ? null : IsoWorld.instance.currentCell;
         if (cell == null) return;
         if (dx == 0f && dy == 0f) {
@@ -355,12 +353,14 @@ public final class GoreFx implements GoreListener {
         }
         int lvl = (int) Math.floor(z + 0.02f), hits = 0;
         double base = Math.atan2(dy, dx);
-        double[] tries = {0.0, 0.45 * (rnd() < 0.5f ? -1 : 1), -0.6};
+        // Along the blow, to the sides, and a little back toward the attacker
+        double[] tries = {0.0, 0.45 * (rnd() < 0.5f ? -1 : 1), -0.6, Math.PI};
         for (double off : tries) {
             if (hits >= 2) break;
             float ux = (float) Math.cos(base + off), uy = (float) Math.sin(base + off);
             float px = x, py = y;
-            for (float d = 0.1f; d <= 1.8f; d += 0.1f) {
+            float reach = off == Math.PI ? 1.2f : 2.5f;
+            for (float d = 0.1f; d <= reach; d += 0.1f) {
                 float nx = x + ux * d, ny = y + uy * d;
                 int sx0 = (int) Math.floor(px), sy0 = (int) Math.floor(py), sx1 = (int) Math.floor(nx), sy1 = (int) Math.floor(ny);
                 int face = -1, row = 0;
@@ -384,7 +384,7 @@ public final class GoreFx implements GoreListener {
                 if (face >= 0) {
                     float h = (big ? 0.55f : 0.45f) + (rnd() - 0.5f) * 0.2f - d * 0.08f;
                     float spread = 0.12f + 0.12f * d + (big ? 0.1f : 0f);
-                    float amount = Math.min(1f, (big ? 0.75f : 0.5f) - d * 0.12f) * (off == 0.0 ? 1f : 0.6f);
+                    float amount = Math.max(0.12f, (big ? 0.75f : 0.5f) - d * 0.12f) * (off == 0.0 ? 1f : 0.6f) * scale;
                     float wet = (big ? 0.8f : 0.5f) * (wallRunsOn ? 1f : 0.45f);
                     GoreMap.wallSpatter(along, row, h, lvl, face, face == 0 ? ux : uy, -0.3f, 0.05f, spread, amount, wet,
                         (int) (rnd() * 256f));
@@ -846,8 +846,9 @@ public final class GoreFx implements GoreListener {
             gibs(x, y, z + 0.4f, 5, 1.2f);
         }
         if (gory) pool(x, y, z, 0.22f + 0.05f * Math.min(4, g.count) + (taken != 0 || g.slice != 0 || g.crush ? 0.15f : 0f));
-        if (flingOn && GoreMap.live() && (gory || burst != 0 || taken != 0)) {
-            killSpatter(x, y, z, dx, dy, burst != 0 || taken != 0 || g.slice != 0);
+        if (flingOn && GoreMap.live()) {
+            boolean big = burst != 0 || taken != 0 || g.slice != 0;
+            killSpatter(x, y, z, dx, dy, big, big || gory ? 1f : 0.55f);
         }
         if (killCamOn && gory && killer instanceof IsoPlayer p && p.isLocalPlayer() && singlePlayer()
             && (burst != 0 || taken != 0 || g.slice != 0 || (weapon == GoreCore.W_GUN && part == GoreCore.P_HEAD && g.lastPart == part))) {
@@ -976,10 +977,6 @@ public final class GoreFx implements GoreListener {
                 update(gdt);
                 if (GoreDetached.hasWork()) GoreDetached.bake();
                 if (dt > 0f) tick(dt);
-                if (now - reportNs > 30_000_000_000L) {
-                    reportNs = now;
-                    GoreCore.report(now, GoreMap.counters() + ", " + count + " particles, " + spawned + " spawned");
-                }
             }
             if (count > 0) draw(player, z);
             if (killCamOn && GoreKillCam.active()) GoreKillCam.draw(player, z);
@@ -1117,7 +1114,7 @@ public final class GoreFx implements GoreListener {
         float speed = (float) Math.sqrt(va * va + vn * vn + vu * vu);
         float square = Math.abs(vn) / Math.max(speed, 1e-3f);
         GoreMap.wallSpatter(along, row, h, lvl, face, va, vu, 0.03f + 0.025f * size[i], 0.05f + 0.12f * (1f - square),
-            0.12f, (wallRunsOn ? 0.09f : 0.03f) * size[i], (int) (rnd() * 256f));
+            0.12f, (wallRunsOn ? 0.25f : 0.03f) * size[i], (int) (rnd() * 256f));
     }
 
     private static boolean hitWall(IsoCell cell, int i, int sx0, int sy0, int sx1, int sy1, float ox, float oy, int lvl) {
@@ -1187,7 +1184,7 @@ public final class GoreFx implements GoreListener {
                 vy[i] *= keep;
                 vz[i] = 0f;
                 pz[i] = lvl;
-                if (rnd() < 0.15f) GoreMap.streak(px[i], py[i], lvl, vx[i], vy[i], 0.06f, 0.03f, 0.5f, fresh);
+                if (rnd() < 0.15f) GoreMap.dropStreak(px[i], py[i], lvl, vx[i], vy[i], 0.06f, 0.03f, 0.5f, fresh);
                 return;
             }
         }
@@ -1460,7 +1457,13 @@ public final class GoreFx implements GoreListener {
             fx /= l;
             fy /= l;
             float[] t = tyres.get(v);
-            float fr = GoreMap.freshAt((int) Math.floor(v.getX()), (int) Math.floor(v.getY()), lvl);
+            // Any wheel through fresh blood, not just the middle of the car
+            float fr = 0f;
+            for (int w = 0; w < 4; w++) {
+                float along = (w & 1) == 0 ? 1.2f : -1.2f, side = (w & 2) == 0 ? 0.8f : -0.8f;
+                float wx = v.getX() + fx * along - fy * side, wy = v.getY() + fy * along + fx * side;
+                fr = Math.max(fr, GoreMap.freshAt((int) Math.floor(wx), (int) Math.floor(wy), lvl));
+            }
             if (fr > 0.3f) tyres.put(v, t = new float[] {12f});
             if (t == null || t[0] <= 0f) continue;
             float step = kmh / 3.6f * dt;
@@ -1779,7 +1782,7 @@ public final class GoreFx implements GoreListener {
     }
 
     static String stateText() {
-        return "goreParticles=" + count + ";goreSpawned=" + spawned + ";goreSpurts=" + spurts.size() + ";gorePools=" + pools.size()
+        return "goreParticles=" + count + ";goreSpurts=" + spurts.size() + ";gorePools=" + pools.size()
             + ";goreLens=" + Math.round(lens * 100) + (problem != null ? ";goreProblem=" + problem : "");
     }
 }

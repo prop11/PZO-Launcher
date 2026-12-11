@@ -49,7 +49,7 @@ public final class TranslucentTileRecorder {
     public static void prepare(FBORenderCell cell, int player, int level) {
         var frame = plans.get();
         frame.clear();
-        if (failed || ShaderPatchHost.anyLive() || ViewpointStanddownGovernor.isOwnViewActive()
+        if (failed || ShaderPatchHost.anyLive() || ViewpointStanddownGovernor.ownViewNow()
                 || !DebugOptions.instance.fboRenderChunk.renderTranslucentNonFloor.getValue()
                 || Fields.PLAYERS == null || Fields.CHUNKS == null) return;
         try {

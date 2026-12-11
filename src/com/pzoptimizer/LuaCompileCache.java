@@ -77,6 +77,7 @@ public final class LuaCompileCache {
         }
         if (modPatch != null) source = modPatch.rewrite(original);
         if (source == original) modPatch = null;
+        else modPatch.prepare(env);
         if (!active || broken) return compileSource(source, original, modPatch, name, env, origin, null);
         String key;
         try {

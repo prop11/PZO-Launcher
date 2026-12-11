@@ -35,7 +35,7 @@ public final class AtlasSpriteBatch {
             return;
         }
         boolean next = index + 1 < commands.size() && atlas(commands.get(index + 1));
-        if (!run && (!next || ViewpointStanddownGovernor.isOwnViewActive())) {
+        if (!run && (!next || ViewpointStanddownGovernor.ownViewNow())) {
             command.run();
             return;
         }

@@ -51,6 +51,8 @@ final class VehicleLightTrails {
                 VehicleLight light = part == null ? null : part.getLight();
                 if (light == null || !light.getActive()) continue;
                 boolean tailLight = light.r > light.g * 1.5f || part.getId().contains("Rear");
+                // Red streaks from tail and brake lights read as lines painted on the road behind the car
+                if (tailLight) continue;
                 vehicle.getWorldPos(light.offset.x * script.getExtents().x * 0.5f, 0f,
                     light.offset.y * script.getExtents().z * 0.5f, origin);
                 int slot = count;
@@ -73,9 +75,9 @@ final class VehicleLightTrails {
                 out[d + 3] = origin.x - span * forward.x;
                 out[d + 4] = origin.y - span * forward.z;
                 out[d + 5] = light.r;
-                out[d + 6] = tailLight ? 0.14f : light.g;
-                out[d + 7] = tailLight ? 0.045f : light.b;
-                out[d + VpScreen.STRIDE] = darkness * Math.min(1f, Math.abs(span)) * (tailLight ? 0.35f : 0.24f);
+                out[d + 6] = light.g;
+                out[d + 7] = light.b;
+                out[d + VpScreen.STRIDE] = darkness * Math.min(1f, Math.abs(span)) * 0.24f;
             }
         }
         return count == 0 ? null : Arrays.copyOf(out, count * 2 * VpScreen.STRIDE);
@@ -107,6 +109,8 @@ final class VehicleLightTrails {
                 VehicleLight light = part == null ? null : part.getLight();
                 if (light == null || !light.getActive()) continue;
                 boolean tailLight = light.r > light.g * 1.5f || part.getId().contains("Rear");
+                // Red streaks from tail and brake lights read as lines painted on the road behind the car
+                if (tailLight) continue;
                 vehicle.getWorldPos(light.offset.x * script.getExtents().x * 0.5f, 0f,
                     light.offset.y * script.getExtents().z * 0.5f, origin);
                 float x = origin.x, y = origin.y, z = vehicle.getZ() + 0.28f;
@@ -135,9 +139,9 @@ final class VehicleLightTrails {
                 segments[at + 2] = toX / width;
                 segments[at + 3] = toY / height;
                 segments[at + 4] = light.r;
-                segments[at + 5] = tailLight ? 0.14f : light.g;
-                segments[at + 6] = tailLight ? 0.045f : light.b;
-                segments[at + 7] = darkness * Math.min(1f, Math.abs(span)) * (tailLight ? 0.35f : 0.24f);
+                segments[at + 5] = light.g;
+                segments[at + 6] = light.b;
+                segments[at + 7] = darkness * Math.min(1f, Math.abs(span)) * 0.24f;
             }
         }
         return count == 0 ? null : Arrays.copyOf(segments, count * 8);

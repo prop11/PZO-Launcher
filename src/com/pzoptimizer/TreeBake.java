@@ -115,9 +115,25 @@ public final class TreeBake {
         zombie.iso.IsoGridSquare sq = tree.square;
         if (sq == null || sq.chunk == null || !FoliageLod.isFarChunk(sq.chunk)) return false;
         if (!Live.SET.isEmpty() && Live.SET.contains(FoliageLod.keyOf(sq.chunk))) return false;
-        if (wasInVehicle && tree.sprite != null && tree.sprite.name != null && tree.sprite.name.contains("XL")) return false;
+        String name = tree.sprite == null ? null : tree.sprite.name;
+        if (wasInVehicle && name != null && name.contains("XL")) return false;
+        if (!fitsChunkTexture(sq, name)) return false;
         treesBaked.incrementAndGet();
         return true;
+    }
+
+    // The chunk texture is exactly the chunk's diamond wide (+-512 px round its north corner, 64 px per x - y step), so a
+    // jumbo tree near the left or right corner sticks out and gets sliced at the texture edge. Half widths are
+    // IsoTree.renderInner's offsetX.
+    private static boolean fitsChunkTexture(zombie.iso.IsoGridSquare sq, String name) {
+        int half = 64;
+        if (name != null) {
+            if (name.contains("JUMBOXXL")) half = 448;
+            else if (name.contains("JUMBOXL")) half = 320;
+            else if (name.contains("JUMBO")) half = 192;
+        }
+        int d = Math.abs((sq.x & 7) - (sq.y & 7));
+        return d * 64 + half <= 512;
     }
 
     static boolean patchRenderCell(ClassNode node) {

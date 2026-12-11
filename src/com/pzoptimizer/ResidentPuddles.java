@@ -41,7 +41,7 @@ public final class ResidentPuddles {
 
     private static boolean draw(int first, int count, int z) {
         if (first < 0 || count <= 0 || count > MAX_SQUARES || z < -32 || z > 31
-                || ViewpointStanddownGovernor.isOwnViewActive()) return false;
+                || ViewpointStanddownGovernor.ownViewNow()) return false;
         SpriteRenderer renderer = SpriteRenderer.instance;
         int player = renderer.getRenderingPlayerIndex();
         float[] data = PuddleFrameCache.renderVertices(renderer.getRenderStateIndex(), player);

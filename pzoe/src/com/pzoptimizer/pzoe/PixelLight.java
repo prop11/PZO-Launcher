@@ -1004,6 +1004,7 @@ public final class PixelLight {
                 IsoGridSquare square = lightSquares[li][i];
                 if (square == null) continue;
                 for (int v = 0; v < 8; v++) vals[i * 8 + v] = square.getVertLight(v, p);
+                if (li + BASE_LEVEL < 0) basementWallLight(square, p, vals, i * 8);
             }
             weld(li + BASE_LEVEL, p, vals);
         }
@@ -1052,6 +1053,35 @@ public final class PixelLight {
             pack(scratch, scratchSet, scratchFlags, buf.asIntBuffer(), levels);
             queuePackedUpload(upload);
         }
+    }
+
+    // Underground squares outside any room are solid earth. They're only seen as the near face of a basement's south or
+    // east wall (the wall sits on their north or west edge), and their own light is black, so a torch in the room never
+    // reached that face. Light it from the room behind the wall. Corners: (x,y), (x+1,y), (x+1,y+1), (x,y+1), floor then
+    // ceiling.
+    private static void basementWallLight(IsoGridSquare sq, int p, int[] vals, int o) {
+        if (sq.getRoom() != null || sq.isOutside()) return;
+        IsoGridSquare n = sq.getWall(true) != null ? roomSide(sq.getAdjacentSquare(zombie.iso.IsoDirections.N), p) : null;
+        IsoGridSquare w = sq.getWall(false) != null ? roomSide(sq.getAdjacentSquare(zombie.iso.IsoDirections.W), p) : null;
+        if (n == null && w == null) return;
+        for (int s = 0; s < 8; s += 4) {
+            int nw = n != null ? n.getVertLight(s + 3, p) : 0, ne = n != null ? n.getVertLight(s + 2, p) : 0;
+            int wn = w != null ? w.getVertLight(s + 1, p) : 0, ws = w != null ? w.getVertLight(s + 2, p) : 0;
+            int c0 = n != null && w != null ? averageLight(nw, wn) : n != null ? nw : wn;
+            vals[o + s] = c0;
+            vals[o + s + 1] = n != null ? ne : c0;
+            vals[o + s + 3] = w != null ? ws : c0;
+            vals[o + s + 2] = n != null && w != null ? averageLight(ne, ws) : n != null ? ne : ws;
+        }
+    }
+
+    private static IsoGridSquare roomSide(IsoGridSquare sq, int p) {
+        return sq != null && sq.lighting[p] != null && (sq.getRoom() != null || sq.isSolidFloor()) ? sq : null;
+    }
+
+    private static int averageLight(int a, int b) {
+        return (((a >>> 24) + (b >>> 24)) >> 1) << 24 | ((((a >> 16) & 0xFF) + ((b >> 16) & 0xFF)) >> 1) << 16
+            | ((((a >> 8) & 0xFF) + ((b >> 8) & 0xFF)) >> 1) << 8 | (((a & 0xFF) + (b & 0xFF)) >> 1);
     }
 
     private static void queuePackedUpload(Upload upload) {
@@ -1811,7 +1841,6 @@ public final class PixelLight {
         try {
             // Without a mod's shader patch (no PZO Enhancements) there's nothing to feed
             if (!ShaderPatchHost.anyLive()) return;
-            chunkDraws++;
             GpuTimer.chunkDraw();
             int prog = shader.getID();
             long nowNs = System.nanoTime();
@@ -2027,7 +2056,6 @@ public final class PixelLight {
                 if (locGIInfo >= 0) GL20.glUniform4f(locGIInfo, 1f, 0f, 0f, 0f);
                 return;
             }
-            chunkDrawsValid++;
             GL13.glActiveTexture(GL13.GL_TEXTURE7);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId[p]);
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
@@ -2249,7 +2277,7 @@ public final class PixelLight {
     static String stateText() {
         return RebakeQueue.stateText() + ";lighting=" + (deferred ? 1 : 0) + ";draining=" + (draining ? 1 : 0) + ";lightShader=" + (lightShaderReady ? 1 : 0) + ";sway=" + (sway ? 1 : 0)
             + ";swayShader=" + (swayShaderReady ? 1 : 0) + ";fog=" + (atmos ? 1 : 0) + ";columns=" + columnsUploaded.get()
-            + ";kept=" + lightChangesKept.get() + ";draws=" + chunkDraws + ";litDraws=" + chunkDrawsValid
+            + ";kept=" + lightChangesKept.get()
             + ";locLit=" + locLit + ";locWind=" + locWind + ";locC=" + locC + ";drawError=" + (drawError != null ? 1 : 0);
     }
 
@@ -2283,8 +2311,6 @@ public final class PixelLight {
         return drawError;
     }
 
-    // Diagnostics, read by the main thread's status line
-    static volatile long chunkDraws, chunkDrawsValid;
     static volatile String drawError;
     private static long lastStatusNanos;
 
@@ -2293,7 +2319,7 @@ public final class PixelLight {
         lastStatusNanos = now;
         // Only with the game's -debug, and only with a PZO Enhancements chunk shader patch live
         if (!zombie.core.Core.debug) return;
-        PZOLogger.info("[PixelLight] chunk draws " + chunkDraws + " (" + chunkDrawsValid + " with light data), uniforms lit=" + locLit
+        PZOLogger.info("[PixelLight] uniforms lit=" + locLit
             + " wind=" + locWind + " atmos=" + locAtmos + " chunkC=" + locC + ", lighting " + (deferred ? "on" : "off")
             + ", sway " + (sway ? "on" : "off") + ", fog/glow " + (atmos ? "on" : "off")
             + ", columns uploaded " + columnsUploaded.get() + ", light changes kept from re-baking " + lightChangesKept.get()
