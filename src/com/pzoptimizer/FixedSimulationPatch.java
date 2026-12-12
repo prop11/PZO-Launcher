@@ -18,7 +18,7 @@ final class FixedSimulationPatch {
         var logic = AsmSupport.findMethod(node, "logic", "()V");
         var render = AsmSupport.findMethod(node, "renderInternal", "()V");
         if (frame == null || logic == null || render == null) return false;
-        int start = 0, wrap = 0, state = 0, lighting = 0, inlineLighting = 0, input = 0, ui = 0;
+        int start = 0, wrap = 0, state = 0, lighting = 0, inlineLighting = 0, input = 0, ui = 0, cursor = 0;
         for (var n : frame.instructions.toArray()) {
             if (!(n instanceof MethodInsnNode call)) continue;
             if (call.owner.equals(node.name) && call.name.equals("logic") && call.desc.equals("()V")) {
@@ -69,6 +69,10 @@ final class FixedSimulationPatch {
                 // handle the last wheel notch or click again
                 skip(logic, call, 0);
                 ui++;
+            } else if (call.owner.equals("zombie/input/Mouse") && call.name.equals("setCursorVisible") && call.desc.equals("(Z)V")) {
+                // Shows the cursor every frame, and only the player update hides it again while aiming
+                skip(logic, call, 1);
+                cursor++;
             } else if (call.owner.equals("zombie/input/JoypadManager") && call.name.equals("isAPressed") && call.desc.equals("(I)Z")
                     && call.getOpcode() == Opcodes.INVOKEVIRTUAL) {
                 skipFalse(logic, call);
@@ -78,7 +82,21 @@ final class FixedSimulationPatch {
                 skip(logic, call, 2);
             }
         }
-        return start == 1 && wrap == 1 && state == 1 && lighting == 1 && inlineLighting == 1 && input == 5 && ui == 1;
+        return start == 1 && wrap == 1 && state == 1 && lighting == 1 && inlineLighting == 1 && input == 5 && ui == 1 && cursor == 1;
+    }
+
+    /** IsoMovingObject.renderlast drops a character's outline once it's drawn. */
+    static boolean patchOutline(ClassNode node) {
+        var last = AsmSupport.findMethod(node, "renderlast", "()V");
+        return last != null && AsmSupport.redirectCalls(last, node.name, "setOutlineHighlight", "(IZ)V",
+            SELF, "clearOutline", "(Lzombie/iso/IsoMovingObject;IZ)V") == 1;
+    }
+
+    /** The same for highlights that are set to draw once. */
+    static boolean patchHighlight(ClassNode node) {
+        var clear = AsmSupport.findMethod(node, "clearHighlightOnceFlag", "()V");
+        return clear != null && AsmSupport.redirectCalls(clear, "zombie/iso/IsoObject", "setHighlighted", "(ZZ)V",
+            SELF, "clearHighlight", "(Lzombie/iso/IsoObject;ZZ)V") == 1;
     }
 
     static boolean patchWorld(ClassNode node) {

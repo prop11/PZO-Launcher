@@ -14,6 +14,7 @@ import zombie.gameStates.IngameState;
 import zombie.input.Mouse;
 import zombie.iso.IsoCamera;
 import zombie.iso.IsoMovingObject;
+import zombie.iso.IsoObject;
 import zombie.iso.IsoUtils;
 import zombie.iso.IsoWorld;
 import zombie.network.GameClient;
@@ -25,6 +26,8 @@ public final class FixedSimulation {
     private static final Clock clock = new Clock();
     private static final IdentityHashMap<IsoMovingObject, Motion> poses = new IdentityHashMap<>();
     private static final ArrayList<IsoMovingObject> rendered = new ArrayList<>();
+    // Outlines and highlights the game drew once and cleared, so frames between steps can draw them again
+    private static ArrayList<Once> cleared = new ArrayList<>(), showing = new ArrayList<>();
     private static Object cell;
     private static boolean active, step = true, failed;
     private static int sample;
@@ -94,6 +97,8 @@ public final class FixedSimulation {
             clock.reset();
         }
         step = !active || clock.advance(System.nanoTime());
+        // The step sets them again if they're still wanted
+        if (step) cleared.clear();
     }
 
     public static boolean shouldStep() {
@@ -176,7 +181,39 @@ public final class FixedSimulation {
         pose.sample = sample;
     }
 
+    /** In place of IsoMovingObject.renderlast's clear: game code sets a character's outline again every step. */
+    public static void clearOutline(IsoMovingObject object, int player, boolean outline) {
+        if (active) cleared.add(new Once(object, player, true));
+        object.setOutlineHighlight(player, outline);
+    }
+
+    /** In place of FBORenderObjectHighlight.clearHighlightOnceFlag's clear. */
+    public static void clearHighlight(IsoObject object, boolean highlight, boolean once) {
+        if (active && object.isHighlighted(0)) cleared.add(new Once(object, 0, false));
+        object.setHighlighted(highlight, once);
+    }
+
+    private static void showClearedAgain() {
+        if (cleared.isEmpty()) return;
+        // Drawing them clears them again, which fills the other list
+        var again = cleared;
+        cleared = showing;
+        showing = again;
+        for (int i = 0; i < again.size(); i++) {
+            Once once = again.get(i);
+            if (once.outline) {
+                if (!once.object.isOutlineHighlight(once.player)) once.object.setOutlineHighlight(once.player, true);
+            } else if (!once.object.isHighlighted(once.player)) {
+                once.object.setHighlighted(once.player, true, true);
+            }
+        }
+        again.clear();
+    }
+
+    private record Once(IsoObject object, int player, boolean outline) {}
+
     public static void renderState(GameStateMachine states) {
+        if (active && !step) showClearedAgain();
         if (!active || poses.isEmpty()) {
             states.render();
             return;

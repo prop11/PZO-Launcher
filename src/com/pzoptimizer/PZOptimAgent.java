@@ -1272,7 +1272,16 @@ public class PZOptimAgent {
                     CrowdEdgeMemo.separateHooked = true;
                     PZOLogger.success("[PZO Agent] ASM-patched IsoMovingObject.separate: crowd wall answers kept for the frame");
                 }
+                if (LaunchOptimization.FIXED_SIMULATION.enabled()) {
+                    byte[] outline = AsmSupport.transform(sep != null ? sep : classfileBuffer, loader,
+                        "fixed simulation character outlines", FixedSimulationPatch::patchOutline);
+                    if (outline != null) sep = outline;
+                }
                 return sep;
+            }
+            if ("zombie/iso/fboRenderChunk/FBORenderObjectHighlight".equals(className) && classfileBuffer != null
+                    && LaunchOptimization.FIXED_SIMULATION.enabled()) {
+                return AsmSupport.transform(classfileBuffer, loader, "fixed simulation object highlights", FixedSimulationPatch::patchHighlight);
             }
             if ("zombie/pathfind/PolygonalMap2".equals(className) && classfileBuffer != null) {
                 byte[] pm = AsmSupport.transform(classfileBuffer, loader, "PolygonalMap2 crowd wall memo reset", CrowdEdgeMemo::patchPathfinder);
