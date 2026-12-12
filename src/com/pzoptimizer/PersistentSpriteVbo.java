@@ -112,7 +112,7 @@ public final class PersistentSpriteVbo {
     // Issue #94: a UHD 620 crashed in Intel's GL driver (ig9icd64, glClear in DeadBodyAtlas) on the first in-game
     // frame with the persistent ring on. Intel's Windows GL drivers are shaky with persistent mapping, so Intel stays
     // stock unless it's an Arc card. Read from the live context, so a laptop drawing on its dedicated GPU still gets it.
-    private static boolean intelIntegrated() {
+    static boolean intelIntegrated() {
         String vendor = org.lwjgl.opengl.GL11C.glGetString(org.lwjgl.opengl.GL11C.GL_VENDOR);
         if (vendor == null || !vendor.toLowerCase(java.util.Locale.ROOT).contains("intel")) return false;
         String renderer = org.lwjgl.opengl.GL11C.glGetString(org.lwjgl.opengl.GL11C.GL_RENDERER);

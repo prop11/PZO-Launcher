@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Pre-renders DeadBodyAtlas's generic zombie LOD sprites. The first time a horde drops to flat sprites, vanilla
  * renders all 128 generic poses on the game thread at once (~30 ms hitch). I ask for 2 a frame starting 60 frames
- * after world init, so it's done before the first horde turns up.
+ * after the world is on screen, so it's done before the first horde turns up.
  */
 public final class BodyAtlasPrewarmGovernor {
 
@@ -42,6 +42,11 @@ public final class BodyAtlasPrewarmGovernor {
         worldFrames = 0;
     }
 
+    private static boolean inWorld() {
+        zombie.gameStates.GameState now = zombie.GameWindow.states.current;
+        return now != null && now == zombie.gameStates.IngameState.instance;
+    }
+
     private static synchronized void initReflection() {
         if (reflectionInitialized || reflectionFailed) return;
         try {
@@ -69,7 +74,16 @@ public final class BodyAtlasPrewarmGovernor {
     }
 
     public static void onFrameTick() {
-        if (!active || nextIndex >= TOTAL_COMBINATIONS || reflectionFailed) {
+        if (!active || reflectionFailed) {
+            return;
+        }
+        // Only the world draws the queued sprites, so any asked for in the menu all land on its first frame (that crashed
+        // Intel's driver). Leaving the world empties the atlas, so the next one starts over.
+        if (!inWorld()) {
+            reset();
+            return;
+        }
+        if (nextIndex >= TOTAL_COMBINATIONS) {
             return;
         }
         if (++worldFrames < DELAY_FRAMES) {

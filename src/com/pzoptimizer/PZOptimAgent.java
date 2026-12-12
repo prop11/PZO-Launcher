@@ -34,7 +34,7 @@ public class PZOptimAgent {
         "zombie.characters.ecs.ECSComponent", "zombie.core.SpriteRenderer", "zombie.core.SpriteRenderer$RingBuffer",
         "zombie.core.VBO.GLVertexBufferObject", "zombie.core.opengl.RenderThread", "zombie.core.opengl.ShaderUnit",
         "zombie.core.opengl.VBORenderer", "zombie.core.physics.WorldSimulation",
-        "zombie.core.properties.PropertyContainer", "zombie.core.skinnedmodel.HelperFunctions",
+        "zombie.core.properties.PropertyContainer", "zombie.core.skinnedmodel.DeadBodyAtlas$RenderJob", "zombie.core.skinnedmodel.HelperFunctions",
         "zombie.core.skinnedmodel.advancedanimation.AnimatedModel$AnimatedModelInstanceRenderData",
         "zombie.core.skinnedmodel.advancedanimation.AnimationVariableHandlePool",
         "zombie.core.skinnedmodel.animation.AnimationPlayer", "zombie.core.skinnedmodel.model.VertexBufferObject",
@@ -1117,6 +1117,11 @@ public class PZOptimAgent {
                 byte[] ease = AsmSupport.transform(classfileBuffer, loader, "MultiTextureFBO2 zoom ease", ZoomEasePatch::patch);
                 if (ease != null) PZOLogger.success("[PZO Agent] ASM-patched MultiTextureFBO2.update: manual zoom eases over 300 ms");
                 return ease;
+            }
+            if ("zombie/core/skinnedmodel/DeadBodyAtlas$RenderJob".equals(className) && classfileBuffer != null) {
+                byte[] body = AsmSupport.transform(classfileBuffer, loader, "DeadBodyAtlas body sprite flush", BodySpriteFlush::patch);
+                if (body != null) PZOLogger.success("[PZO Agent] ASM-patched DeadBodyAtlas.RenderJob: GL flushed before each body sprite on Intel integrated graphics");
+                return body;
             }
             if ("zombie/ai/ZombieGroupManager".equals(className) && classfileBuffer != null
                     && LaunchOptimization.ZOMBIE_GROUP_TICK.enabled()) {
