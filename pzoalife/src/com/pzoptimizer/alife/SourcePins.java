@@ -14,7 +14,8 @@ import java.util.HexFormat;
  */
 final class SourcePins {
     static final int PERCEPTION = 0, APPROACH = 1, HANDLERS = 2, FENCE = 3, HORDE = 4, SEATS = 5, SPEED = 6,
-        SQUARE_LOAD = 7, ANIMATION_CLIENT = 8, FOOTSTEPS = 9, EXPERIMENTS = 10, ANIM_TEST = 11, INVESTIGATION = 12;
+        SQUARE_LOAD = 7, ANIMATION_CLIENT = 8, FOOTSTEPS = 9, EXPERIMENTS = 10, ANIM_TEST = 11, INVESTIGATION = 12,
+        EDGE_STUCK = 13, HORDE_RETREAT = 14;
 
     static final String[] FILES = {
         "media/lua/server/projectalife/senses/alifeperception.lua",
@@ -30,6 +31,8 @@ final class SourcePins {
         "media/lua/shared/projectalife/core/alifeexperiments.lua",
         "media/lua/shared/projectalife/experimental/alifeanimtest.lua",
         "media/lua/server/projectalife/senses/alifeinvestigation.lua",
+        "media/lua/server/projectalife/combat/alifeedgestuck.lua",
+        "media/lua/server/projectalife/fear/alifemodulehorderetreat.lua",
     };
 
     // A-Life 1.5.4 (the first two are unchanged since 1.5.3)
@@ -47,6 +50,8 @@ final class SourcePins {
         "7cdebb1cab0a4268519204aa47c38485e9b25f77c83cd32d89b2a8e34adae046",
         "2a3cc6d846f224f9232e0f08d01c46048d79f9b4361c574fa6be9a15902d9eba",
         "d4700c926bfe56541d53331e6094a5420bfb8e50745c33e099f0799c467ec842",
+        "f268666862610b19c6061e21bac83574ffb477d3e8cd9788e6cfc3405cc23774",
+        "69ca4b8e7e4927e2f5509e51bc0792804dcccdaf72e726234b77070ec84e0de4",
     };
 
     // A-Life adds rows to its flag list in every release, so only the two functions I copy are pinned there

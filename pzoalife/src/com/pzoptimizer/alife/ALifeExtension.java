@@ -15,6 +15,8 @@ public final class ALifeExtension implements Extension {
     @Override public Set<String> earlyTargets() { return Set.of(); }
     @Override public void commit() {}
     @Override public void reset() { ALifeGate.reset(); }
+    // Event and footstep patches and Lua rewrites leave model draw data on its existing path.
+    @Override public boolean permitsWorkerModelPreparation() { return true; }
 
     @Override
     public byte[] transform(ClassLoader loader, String internalName, byte[] bytes) {
@@ -31,6 +33,7 @@ public final class ALifeExtension implements Extension {
         if (!"alife.bind".equals(op)) return UNHANDLED;
         KahluaTableImpl bridge = new KahluaTableImpl(new HashMap<>());
         bridge.rawset("shortlist", (JavaFunction) new PerceptionBatch()::shortlist);
+        bridge.rawset("nearbyZombies", (JavaFunction) NearbyZombies::query);
         bridge.rawset("opening", (JavaFunction) OpeningQuery::opening);
         NoiseMarks marks = new NoiseMarks();
         bridge.rawset("sweepMarks", (JavaFunction) marks::sweep);
@@ -62,8 +65,23 @@ public final class ALifeExtension implements Extension {
             case SourcePins.ANIM_TEST -> patchAnimTest(normalized);
             case SourcePins.INVESTIGATION -> patchInvestigation(normalized);
             case SourcePins.SQUARE_LOAD -> patchSquareLoad(normalized);
+            case SourcePins.EDGE_STUCK -> patchNearby(normalized,
+                "    local r2 = radius * radius\n    for index = 0, list:size() - 1 do\n        local zombie = list:get(index)",
+                "    local r2 = radius * radius", "r2", "0.5", "zombie", "    ");
+            case SourcePins.HORDE_RETREAT -> patchNearby(normalized,
+                "        local list = getCell():getZombieList()\n        for index = 0, list:size() - 1 do\n            local body = list:get(index)",
+                "        local list = getCell():getZombieList()", "reach", "1", "body", "        ");
             default -> source;
         };
+    }
+
+    private static String patchNearby(String source, String anchor, String first, String radius, String height,
+                                      String variable, String indent) {
+        return replaceOnce(source, anchor, first
+            + "; local api = PZOAmodOptimBridge; local nearby = api and api.nearbyZombies"
+            + " and not api.disableNearbyZombies and api.nearbyZombies(list, sx, sy, sz, " + radius + ", " + height + ")\n"
+            + indent + "for index = 0, (nearby and #nearby or list:size()) - 1 do\n"
+            + indent + "    local " + variable + " = nearby and nearby[index + 1] or list:get(index)");
     }
 
     private static String patchAnimTest(String source) {

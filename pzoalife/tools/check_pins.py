@@ -19,6 +19,8 @@ import sys
 PINS = Path(__file__).resolve().parent.parent / "src/com/pzoptimizer/alife/SourcePins.java"
 
 USES = {
+    "alifeedgestuck.lua": "Stuck.zombiesNear radius and floor filters",
+    "alifemodulehorderetreat.lua": "Horde.count radius and floor filters",
     "alifeperception.lua": "Perception.nearbyActors shortlist loop, zombieSnapshot, cellOrder/buildCells",
     "alifecombatapproach.lua": "Combat.openingWithin",
     "alifehandlers.lua": "Handlers.add/put/runnerOne (slot.simple, list, count, entry fn/raw/safe/name)",

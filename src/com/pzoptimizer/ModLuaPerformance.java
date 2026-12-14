@@ -21,6 +21,15 @@ final class ModLuaPerformance {
     }
 
     enum Patch {
+        INVENTORY_SORT("Inventory transfer weight sort", "", "client/isui/isinventorypane.lua",
+            "eb1120c23368842ce8f73c2c1e050e52b0dc9ed7fafb621a2d1bdd0f3c12b7d4",
+            new Edit("local wa = a[1]:getUnequippedWeight()\n\t\tlocal wb = b[1]:getUnequippedWeight()",
+                "local wa = weightForSort(a[1])\n\t\tlocal wb = weightForSort(b[1])"),
+            new Edit("\ttimSort(sorted, function(a,b)\n",
+                "\tlocal weights = {}; local function weightForSort(item) local weight = weights[item];"
+                    + " if weight == nil then weight = PZOInventorySortWeight(item, timSort) or false; weights[item] = weight end;"
+                    + " if weight == false then return item:getUnequippedWeight() end; return weight end; timSort(sorted, function(a,b)\n")),
+
         SMARTER_STORAGE("Smarter Storage", "SmarterStorage", "client/smarterstorage.lua",
             "6dbcd8beb1b98c3bf4c2b008c24076b56636c9b325b868e0c5d4727a4ee5b5c9",
             new Edit("    if not self.backpacks then return end\n\n    local playerObj = getSpecificPlayer(self.player)\n",
@@ -289,6 +298,7 @@ final class ModLuaPerformance {
         /** Puts the Java helpers the patched script calls into the Lua environment. */
         void prepare(se.krka.kahlua.vm.KahluaTable env) {
             if (squareHelper) LuaSquareScan.install(env);
+            if (this == INVENTORY_SORT) InventorySortWeight.install(env);
         }
 
         String rewrite(String original) {

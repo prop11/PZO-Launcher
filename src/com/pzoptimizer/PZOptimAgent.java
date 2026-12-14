@@ -40,7 +40,7 @@ public class PZOptimAgent {
         "zombie.core.opengl.VBORenderer", "zombie.core.physics.WorldSimulation",
         "zombie.core.properties.PropertyContainer", "zombie.core.skinnedmodel.DeadBodyAtlas$RenderJob", "zombie.core.skinnedmodel.HelperFunctions",
         "zombie.core.skinnedmodel.advancedanimation.AnimatedModel$AnimatedModelInstanceRenderData",
-        "zombie.core.skinnedmodel.advancedanimation.AnimationVariableHandlePool",
+        "zombie.core.skinnedmodel.advancedanimation.AnimationVariableHandlePool", "zombie.core.skinnedmodel.advancedanimation.AnimationVariableSlot",
         "zombie.core.skinnedmodel.animation.AnimationPlayer", "zombie.core.skinnedmodel.model.VertexBufferObject",
         "zombie.core.skinnedmodel.model.FileTask_AbstractLoadModel",
         "zombie.core.skinnedmodel.model.ModelSlotRenderData", "zombie.core.skinnedmodel.model.ModelInstance",
@@ -66,6 +66,8 @@ public class PZOptimAgent {
         "zombie.pathfind.PolygonalMap2", "zombie.pathfind.nativeCode.PathfindNative",
         "zombie.pathfind.nativeCode.PathfindNativeThread", "zombie.popman.ZombiePopulationManager",
         "zombie.scripting.ScriptManager", "zombie.scripting.ScriptParser",
+        "zombie.scripting.objects.ScriptModule", "zombie.scripting.objects.Item", "zombie.scripting.ScriptBucket", "zombie.scripting.ScriptBucket$Template",
+        "zombie.tileDepth.TileGeometryFile$Tileset",
         "zombie.tileDepth.TileDepthTexture", "zombie.tileDepth.TileDepthTextures$LoadTask", "zombie.vehicles.BaseVehicle");
 
     public static void premain(String agentArgs, Instrumentation inst) {
@@ -277,6 +279,11 @@ public class PZOptimAgent {
             byte[] specific;
             try {
                 specific = transformSpecific(loader, className, classfileBuffer);
+                if (className != null && classfileBuffer != null && ScriptSplit.TARGETS.contains(className)) {
+                    byte[] split = AsmSupport.transform(specific != null ? specific : classfileBuffer, loader,
+                        "script delimiter split", ScriptSplit::patch);
+                    if (split != null) specific = split;
+                }
             } finally {
                 AsmSupport.REDEFINING.remove();
             }
@@ -1039,11 +1046,16 @@ public class PZOptimAgent {
                 return rt;
             }
             if ("zombie/scripting/ScriptParser".equals(className) && classfileBuffer != null) {
-                byte[] sp = AsmSupport.transform(classfileBuffer, loader, "ScriptParser comment strip", ScriptCommentStrip::patchScriptParser);
+                byte[] tokens = AsmSupport.transform(classfileBuffer, loader, "ScriptParser token scan", ScriptCommentStrip::patchTokens);
+                byte[] sp = AsmSupport.transform(tokens != null ? tokens : classfileBuffer, loader,
+                    "ScriptParser comment strip", ScriptCommentStrip::patchScriptParser);
                 if (sp != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched ScriptParser.stripComments: block comments removed in one pass");
                 }
-                return sp;
+                if (tokens != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched ScriptParser.parseTokens: scan the script without copying the unread text");
+                }
+                return sp != null ? sp : tokens;
             }
             if ("zombie/iso/LotHeader".equals(className) && classfileBuffer != null) {
                 byte[] lh = AsmSupport.transform(classfileBuffer, loader, "LotHeader zombie intensity lookup", MapLoadFixes::patchLotHeader);
@@ -1641,6 +1653,9 @@ public class PZOptimAgent {
             }
             if ("zombie/core/skinnedmodel/advancedanimation/AnimationVariableHandlePool".equals(className) && classfileBuffer != null) {
                 return patchAnimationVariableHandlePool(classfileBuffer);
+            }
+            if ("zombie/core/skinnedmodel/advancedanimation/AnimationVariableSlot".equals(className) && classfileBuffer != null) {
+                return AsmSupport.transform(classfileBuffer, loader, "AnimationVariableSlot key sharing", ResourceInterner::patchAnimationSlot);
             }
             if ("zombie/core/properties/PropertyContainer".equals(className) && classfileBuffer != null) {
                 return patchPropertyContainer(classfileBuffer);

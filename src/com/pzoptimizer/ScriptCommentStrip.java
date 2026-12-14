@@ -1,5 +1,6 @@
 package com.pzoptimizer;
 
+import com.pzoptimizer.drawplan.DrawPlanPatch;
 import com.pzoptimizer.shaded.asm.Opcodes;
 import com.pzoptimizer.shaded.asm.tree.InsnList;
 import com.pzoptimizer.shaded.asm.tree.InsnNode;
@@ -9,6 +10,7 @@ import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.MethodNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import com.pzoptimizer.shaded.asm.tree.ClassNode;
+import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -154,20 +156,61 @@ public final class ScriptCommentStrip {
     }
 
     static boolean patchScriptParser(ClassNode node) {
-        MethodNode m = AsmSupport.findMethod(node, "stripComments", "(Ljava/lang/String;)Ljava/lang/String;");
-        if (m == null) return false;
-        // String s = stripOrNull(text); if (s != null) return s;
+        return prependTextHook(node, "stripComments", "stripOrNull", "(Ljava/lang/String;)Ljava/lang/String;");
+    }
+
+    /** Splits the stock tokens without copying the unread suffix after each token. */
+    public static ArrayList<String> tokensOrNull(String text) {
+        if (!active || text == null) return null;
+
+        ArrayList<String> tokens = new ArrayList<>();
+        int start = 0;
+        // Stock starts its brace search one character into each remaining substring.
+        int open = text.indexOf('{', 1);
+        int close = text.indexOf('}', 1);
+        while (close >= 0) {
+            int depth = 0;
+            while (true) {
+                while (open >= 0 && open < close) {
+                    depth++;
+                    open = text.indexOf('{', open + 1);
+                }
+                if (--depth <= 0) break;
+                close = text.indexOf('}', close + 1);
+                // Stock has already entered a block search. Let it handle incomplete nesting.
+                if (close < 0) return null;
+            }
+            tokens.add(text.substring(start, close + 1).trim());
+            start = close + 1;
+            if (open == start) open = text.indexOf('{', start + 1);
+            close = text.indexOf('}', start + 1);
+        }
+
+        String tail = text.substring(start).trim();
+        if (!tail.isEmpty()) tokens.add(tail);
+        return tokens;
+    }
+
+    static boolean patchTokens(ClassNode node) {
+        String descriptor = "(Ljava/lang/String;)Ljava/util/ArrayList;";
+        String digest = DrawPlanPatch.digest(node, "parseTokens" + descriptor);
+        if (!"330b9fa950f7b897c138315f50478a21837c8a78937ac60b6af8f8beabe142b4".equals(digest)) return false;
+        return prependTextHook(node, "parseTokens", "tokensOrNull", descriptor);
+    }
+
+    private static boolean prependTextHook(ClassNode node, String name, String helper, String descriptor) {
+        MethodNode method = AsmSupport.findMethod(node, name, descriptor);
+        if (method == null || (method.access & Opcodes.ACC_STATIC) == 0) return false;
         LabelNode orig = new LabelNode();
         InsnList pre = new InsnList();
         pre.add(new VarInsnNode(Opcodes.ALOAD, 0));
-        pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/ScriptCommentStrip", "stripOrNull",
-            "(Ljava/lang/String;)Ljava/lang/String;", false));
+        pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/ScriptCommentStrip", helper, descriptor, false));
         pre.add(new InsnNode(Opcodes.DUP));
         pre.add(new JumpInsnNode(Opcodes.IFNULL, orig));
         pre.add(new InsnNode(Opcodes.ARETURN));
         pre.add(orig);
         pre.add(new InsnNode(Opcodes.POP));
-        m.instructions.insert(pre);
+        method.instructions.insert(pre);
         return true;
     }
 }
