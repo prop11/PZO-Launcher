@@ -3,8 +3,11 @@ package com.pzoptimizer;
 import com.pzoptimizer.shaded.asm.Opcodes;
 import com.pzoptimizer.shaded.asm.tree.AbstractInsnNode;
 import com.pzoptimizer.shaded.asm.tree.ClassNode;
+import com.pzoptimizer.shaded.asm.tree.FieldInsnNode;
 import com.pzoptimizer.shaded.asm.tree.InsnList;
 import com.pzoptimizer.shaded.asm.tree.InsnNode;
+import com.pzoptimizer.shaded.asm.tree.JumpInsnNode;
+import com.pzoptimizer.shaded.asm.tree.LabelNode;
 import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.MethodNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
@@ -50,10 +53,7 @@ public final class RainSplashGovernor {
     }
 
     public static void updateRainSplashes(IsoChunkLevel level) {
-        if (!active || level == null) {
-            if (level != null) level.updateRainSplashes();
-            return;
-        }
+        if (level == null) return;
 
         if (level.rainSplashFrameNum == IsoCamera.frameState.frameCount) {
             return;
@@ -137,8 +137,10 @@ public final class RainSplashGovernor {
     public static boolean patchChunkLevel(ClassNode node) {
         MethodNode m = AsmSupport.findMethod(node, "updateRainSplashes", "()V");
         if (m == null) return false;
-        m.instructions.clear();
+        var stock = new LabelNode();
         InsnList list = new InsnList();
+        list.add(new FieldInsnNode(Opcodes.GETSTATIC, "com/pzoptimizer/RainSplashGovernor", "active", "Z"));
+        list.add(new JumpInsnNode(Opcodes.IFEQ, stock));
         list.add(new VarInsnNode(Opcodes.ALOAD, 0));
         list.add(new MethodInsnNode(
             Opcodes.INVOKESTATIC,
@@ -148,7 +150,8 @@ public final class RainSplashGovernor {
             false
         ));
         list.add(new InsnNode(Opcodes.RETURN));
-        m.instructions.add(list);
+        list.add(stock);
+        m.instructions.insert(list);
         return true;
     }
 

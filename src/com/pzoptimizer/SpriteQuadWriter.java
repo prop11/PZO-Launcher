@@ -24,6 +24,11 @@ public final class SpriteQuadWriter {
             relative(f, s, d, vc);
             return;
         }
+        writeVertices(f, d);
+        writeIndices(s, vc, d.getColor(0) == d.getColor(2));
+    }
+
+    static void writeVertices(FloatBuffer f, TextureDraw d) {
         boolean t = d.tex != null, t1 = d.tex1 != null, t2 = d.tex2 != null, fl = d.flipped;
         int c0 = d.getColor(0), c2 = d.getColor(2);
         int p = f.position();
@@ -64,9 +69,12 @@ public final class SpriteQuadWriter {
         f.put(p + 34, t2 ? d.tex2U3 : 0f);
         f.put(p + 35, t2 ? d.tex2V3 : 0f);
         f.position(p + 36);
+    }
+
+    static void writeIndices(ShortBuffer s, int vc, boolean firstDiagonal) {
         // Same split as stock: the quad's diagonal follows the corners whose colours match
         int a, b, c, e;
-        if (c0 == c2) {
+        if (firstDiagonal) {
             a = vc; b = vc + 1; c = vc + 2; e = vc + 3;
         } else {
             a = vc + 1; b = vc + 2; c = vc + 3; e = vc;

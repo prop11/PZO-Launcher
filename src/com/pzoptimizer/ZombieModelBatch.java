@@ -23,6 +23,8 @@ import zombie.core.ShaderHelper;
 import zombie.core.SpriteRenderer;
 import zombie.core.opengl.GLStateRenderThread;
 import zombie.core.rendering.RenderList;
+import zombie.core.rendering.ShaderParameter;
+import zombie.core.rendering.ShaderPropertyBlock;
 import zombie.core.skinnedmodel.model.Model;
 import zombie.core.skinnedmodel.model.ModelInstanceRenderData;
 import zombie.core.skinnedmodel.model.ModelSlotRenderData;
@@ -81,7 +83,7 @@ public final class ZombieModelBatch {
             queued.clear();
         }
         inPass = !failed && flushHooked && !Core.debug && GL.getCapabilities().OpenGL44 && SlotFields.OUTLINE != null
-            && !ViewpointStanddownGovernor.ownViewNow() && !ShaderPatchHost.hasLiveModelPatch() && queueAvailable();
+            && !ViewpointStanddownGovernor.ownViewNow() && !Extensions.instancingBroken() && queueAvailable();
         started = inPass;
     }
 
@@ -94,6 +96,10 @@ public final class ZombieModelBatch {
         }
         if (!queueHooked) failed = true;
         return queueHooked;
+    }
+
+    static boolean ownsCharacterPreparation(IsoZombie zombie, int player) {
+        return LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled() && zombie.getAlpha(player) == 1.0f;
     }
 
     public static boolean offer(Model model, ModelSlotRenderData slot, ModelInstanceRenderData item) {
@@ -141,9 +147,10 @@ public final class ZombieModelBatch {
             }
         }
         if (!instanced.getShaderProgram().isCompiled()) return false;
+        if (!matchesLiveShader()) return false;
 
         var properties = item.properties;
-        properties.SetShader(instanced);
+        setShaderKeeping(properties);
         item.UpdateCharacter(instanced);
         slot.UpdateCharacter(properties, item.ignoreLighting);
         properties.SetVector3("TintColour", item.tintR, item.tintG, item.tintB);
@@ -154,7 +161,69 @@ public final class ZombieModelBatch {
         var core = Core.getInstance();
         core.projectionMatrixStack.peek().mul(core.modelViewMatrixStack.peek(), mvp);
         properties.SetMatrix4("mvp", mvp).transpose();
+        if (ShaderPatchHost.generateInstanced) Extensions.instanceProperties(item, properties);
         return true;
+    }
+
+    // The generated program carries every live basicEffect patch; the game's own instanced copy carries none, so it
+    // only stands in when no patch touches basicEffect
+    private static boolean matchesLiveShader() {
+        if (ShaderPatchHost.instancedReady()) return true;
+        if (ShaderPatchHost.generateInstanced) ShaderPatchHost.retryInstanced(instanced.getShaderProgram());
+        return !ShaderPatchHost.generateInstanced && !ShaderPatchHost.hasLiveModelPatch();
+    }
+
+    private static final class BlockFields {
+        static final VarHandle SHADER = shader();
+
+        private static VarHandle shader() {
+            try {
+                return MethodHandles.privateLookupIn(ShaderPropertyBlock.class, MethodHandles.lookup())
+                    .findVarHandle(ShaderPropertyBlock.class, "shader", Shader.class);
+            } catch (ReflectiveOperationException e) {
+                return null;
+            }
+        }
+    }
+
+    // SetShader swaps every value named in the instanced struct for a zeroed copy, which would drop what the game
+    // thread put there this frame (PZOE's snow, wetness, look). Those come back afterwards; the rest start at their
+    // GLSL default, since an SSBO member has none of its own.
+    private static final java.util.WeakHashMap<ShaderPropertyBlock, Object> boundBuffer = new java.util.WeakHashMap<>();
+
+    private static void setShaderKeeping(ShaderPropertyBlock properties) {
+        // A rebuild of the program makes a new instancedData with its own layout, so the block binds again
+        Object buffer = instanced.instancedData;
+        if (BlockFields.SHADER != null && BlockFields.SHADER.get(properties) == instanced && boundBuffer.get(properties) == buffer) return;
+        var members = ShaderPatchHost.instancedMembers();
+        java.util.HashMap<String, ShaderParameter> kept = new java.util.HashMap<>();
+        for (var m : members) {
+            ShaderParameter p = properties.GetParameter(m.name);
+            if (p != null) kept.put(m.name, new ShaderParameter(p));
+        }
+        // Through null: stock SetShader drops memRealloc's result when it goes straight from one shader to another
+        properties.SetShader(null);
+        properties.SetShader(instanced);
+        boundBuffer.put(properties, buffer);
+        for (var m : members) {
+            ShaderParameter now = properties.GetParameter(m.name);
+            if (now == null) continue;
+            ShaderParameter old = kept.get(m.name);
+            if (old != null) now.Copy(old, false, true);
+            else if (m.initial != null) setInitial(properties, m);
+        }
+    }
+
+    private static void setInitial(ShaderPropertyBlock properties, InstancedModelShader.Member m) {
+        float[] v = InstancedModelShader.parseInitial(m.initial);
+        if (v == null || m.length > 0) return;
+        switch (m.type) {
+            case "float" -> properties.SetFloat(m.name, v[0]);
+            case "vec2" -> properties.SetVector2(m.name, v[0], v[v.length > 1 ? 1 : 0]);
+            case "vec3" -> properties.SetVector3(m.name, v[0], v[v.length > 2 ? 1 : 0], v[v.length > 2 ? 2 : 0]);
+            case "vec4" -> properties.SetVector4(m.name, v[0], v[v.length > 3 ? 1 : 0], v[v.length > 3 ? 2 : 0], v[v.length > 3 ? 3 : 0]);
+            default -> { }
+        }
     }
 
     public static Shader queuedEffect(Model model) {
@@ -183,6 +252,12 @@ public final class ZombieModelBatch {
         int client = GL11.glGetInteger(GL11.GL_CLIENT_ATTRIB_STACK_DEPTH);
         int program = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
         try {
+            if (ShaderPatchHost.generateInstanced && instanced != null) {
+                int id = instanced.getID();
+                GL20.glUseProgram(id);
+                Extensions.instancedProgram(id);
+                GL20.glUseProgram(program);
+            }
             RenderList.RenderOpaque();
             if (!logged) {
                 logged = true;

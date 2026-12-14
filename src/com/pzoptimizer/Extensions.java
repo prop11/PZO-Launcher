@@ -137,6 +137,48 @@ public final class Extensions {
         }
     }
 
+    // Render thread, once per batched zombie: an extension that throws is left out for the session
+    private static volatile boolean instancingBroken;
+
+    static boolean permitsWorkerModelPreparation() {
+        for (Extension extension : active) {
+            if (!extension.permitsWorkerModelPreparation()) return false;
+        }
+        return true;
+    }
+
+    static void finishWorkerModelPreparation(Object slotData) {
+        for (Extension extension : active) extension.finishWorkerModelPreparation(slotData);
+    }
+
+    static void instanceProperties(Object renderData, Object properties) {
+        if (instancingBroken) return;
+        for (Extension e : active) {
+            try {
+                e.instanceProperties(renderData, properties);
+            } catch (Throwable t) {
+                instancingBroken = true;
+                PZOLogger.warn("[Extensions] " + e.name() + " instance values: " + t);
+            }
+        }
+    }
+
+    static boolean instancingBroken() {
+        return instancingBroken;
+    }
+
+    static void instancedProgram(int program) {
+        if (instancingBroken) return;
+        for (Extension e : active) {
+            try {
+                e.instancedProgram(program);
+            } catch (Throwable t) {
+                instancingBroken = true;
+                PZOLogger.warn("[Extensions] " + e.name() + " instanced program: " + t);
+            }
+        }
+    }
+
     static void reset() {
         for (Extension e : active) {
             try {

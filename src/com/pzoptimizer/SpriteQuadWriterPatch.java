@@ -15,6 +15,10 @@ final class SpriteQuadWriterPatch {
      * variable table points at them); the cursor and run updates after it are stock.
      */
     static boolean patch(ClassNode node) {
+        return patch(node, "com/pzoptimizer/SpriteQuadWriter");
+    }
+
+    private static boolean patch(ClassNode node, String writer) {
         MethodNode m = AsmSupport.findMethod(node, "add",
             "(Lzombie/core/textures/TextureDraw;Lzombie/core/textures/TextureDraw;Lzombie/core/Styles/Style;)V");
         if (m == null) return false;
@@ -65,7 +69,7 @@ final class SpriteQuadWriterPatch {
         call.add(new VarInsnNode(Opcodes.ALOAD, 3));
         call.add(new VarInsnNode(Opcodes.ALOAD, 0));
         call.add(new FieldInsnNode(Opcodes.GETFIELD, RING, "vertexCursor", "I"));
-        call.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/SpriteQuadWriter", "write",
+        call.add(new MethodInsnNode(Opcodes.INVOKESTATIC, writer, "write",
             "(Ljava/nio/FloatBuffer;Ljava/nio/ShortBuffer;Lzombie/core/textures/TextureDraw;Lzombie/core/Styles/Style;I)V", false));
         m.instructions.insertBefore(end, call);
         return true;

@@ -176,6 +176,87 @@ public final class ShaderPatchHost {
     // Set on each commit, so the per-draw check is one field read
     private static volatile boolean anyLive;
 
+    // Instanced zombie drawing (ZombieModelBatch). The instanced character program is built from the live patched
+    // basicEffect pair (InstancedModelShader), worked out here from the stock preprocessed pair and the committed
+    // patches, so it never depends on which program rebuilds first.
+    public static volatile boolean generateInstanced;
+    private static volatile String stockModelVert, stockModelFrag;
+    private static volatile InstancedModelShader.Result instancedBuild;
+    private static volatile String instancedSig, failedSig;
+    private static volatile boolean instancedLinked;
+    private static final Set<ShaderProgram> generatedPrograms = Collections.newSetFromMap(new WeakHashMap<>());
+    private static final String MODEL_VERT = "basiceffect.vert", MODEL_FRAG = "basiceffect.frag";
+    private static final String INST_VERT = "basiceffect_instanced.vert", INST_FRAG = "basiceffect_instanced.frag";
+
+    private static String modelSignature(State s) {
+        return signature(s, MODEL_VERT) + '\u0003' + signature(s, MODEL_FRAG);
+    }
+
+    /** The instanced character program holds the generated copy of the live basicEffect, linked. */
+    public static boolean instancedReady() {
+        String sig = instancedSig;
+        if (!instancedLinked || sig == null || sig.equals(failedSig) || !sig.equals(modelSignature(committed))) return false;
+        for (Patch p : committed.patches.values()) {
+            if (p.on && (p.files.contains(MODEL_VERT) || p.files.contains(MODEL_FRAG)) && COMPILE_FAILED.equals(status.get(p.id))) return false;
+        }
+        return true;
+    }
+
+    /** The per-instance members of the generated program (empty before it's built). */
+    public static java.util.List<InstancedModelShader.Member> instancedMembers() {
+        InstancedModelShader.Result r = instancedBuild;
+        return r == null ? java.util.List.of() : r.members;
+    }
+
+    private static volatile String retriedSig;
+
+    /**
+     * The instanced program was built before the basicEffect pair was known (or by the game's own copy): rebuild it
+     * once per patch mix so it gets the generated pair. Render thread.
+     */
+    public static void retryInstanced(ShaderProgram prog) {
+        if (!generateInstanced || prog == null || instancedLinked || stockModelVert == null || stockModelFrag == null) return;
+        String sig = modelSignature(committed);
+        if (sig.equals(failedSig) || sig.equals(retriedSig)) return;
+        retriedSig = sig;
+        rebuild(prog);
+    }
+
+    private static String instancedSource(ShaderUnit unit, ShaderProgram prog, String base, String code) {
+        String v = stockModelVert, f = stockModelFrag;
+        if (!generateInstanced || v == null || f == null) return code;
+        State s = committed;
+        String sig = modelSignature(s);
+        if (sig.equals(failedSig)) return code;
+        InstancedModelShader.Result r = instancedBuild;
+        if (r == null || !sig.equals(instancedSig)) {
+            List<Patch> ignored = new ArrayList<>();
+            r = InstancedModelShader.generate(patch(s, MODEL_VERT, v, ignored), patch(s, MODEL_FRAG, f, ignored));
+            if (r.failure != null) {
+                failedSig = sig;
+                PZOLogger.warn("[ShaderPatch] instanced characters keep the game's shader: " + r.failure);
+                return code;
+            }
+            instancedBuild = r;
+            instancedSig = sig;
+        }
+        String out = base.equals(INST_VERT) ? r.vert : r.frag;
+        String err = testCompile(unit, out);
+        if (err != null) {
+            failedSig = sig;
+            PZOLogger.warn("[ShaderPatch] generated " + base + " didn't compile, instanced characters keep the game's shader: " + err.trim());
+            return code;
+        }
+        instancedLinked = false;
+        if (prog != null) {
+            synchronized (stockOnly) {
+                generatedPrograms.add(prog);
+            }
+        }
+        PZOLogger.info("[ShaderPatch] " + base + ": generated from the live basicEffect (" + r.members.size() + " instance values)");
+        return out;
+    }
+
     static String statusOf(String id) {
         if (id == null) return UNKNOWN;
         Patch p = committed.patches.get(id);
@@ -216,6 +297,11 @@ public final class ShaderPatchHost {
             if (!p.on || !Collections.disjoint(p.files, changedFiles)) status.remove(p.id);
         }
         if (changedFiles.isEmpty()) return 0;
+        if (changedFiles.contains(MODEL_VERT) || changedFiles.contains(MODEL_FRAG)) {
+            instancedLinked = false;
+            changedFiles.add(INST_VERT);
+            changedFiles.add(INST_FRAG);
+        }
         int n = flagPrograms(changedFiles);
         if (n > 0 && (changedFiles.contains("tilewithdepth.frag") || changedFiles.contains("seamfix2.frag")
                 || changedFiles.contains("opaquewithdepth.frag"))) redrawChunks();
@@ -301,6 +387,9 @@ public final class ShaderPatchHost {
         if (code == null || fileName == null) return code;
         String base = baseName(fileName);
         ShaderProgram prog = remember(unit, base);
+        if (base.equals(MODEL_VERT)) stockModelVert = code;
+        else if (base.equals(MODEL_FRAG)) stockModelFrag = code;
+        else if (base.equals(INST_VERT) || base.equals(INST_FRAG)) return instancedSource(unit, prog, base, code);
         State s = committed;
         if (s.patches.isEmpty()) return code;
         if (prog != null) {
@@ -333,6 +422,20 @@ public final class ShaderPatchHost {
     /** Render thread, after ShaderProgram.compile's link. A patched program that didn't link is rebuilt stock. */
     static void linked(Object owner, boolean ok) {
         if (!(owner instanceof ShaderProgram prog)) return;
+        boolean generated;
+        synchronized (stockOnly) {
+            generated = generatedPrograms.remove(prog);
+        }
+        if (generated) {
+            if (ok) {
+                instancedLinked = true;
+                return;
+            }
+            failedSig = instancedSig;
+            PZOLogger.warn("[ShaderPatch] generated instanced character program didn't link, rebuilding it with the game's shader");
+            rebuild(prog);
+            return;
+        }
         Set<String> ids;
         synchronized (stockOnly) {
             ids = patchedBuild.remove(prog);
@@ -341,6 +444,10 @@ public final class ShaderPatchHost {
         for (String id : ids) status.put(id, COMPILE_FAILED);
         PZOLogger.warn("[ShaderPatch] " + prog.getName() + " didn't link with " + String.join(", ", ids)
             + ", rebuilding it with the game's shader");
+        rebuild(prog);
+    }
+
+    private static void rebuild(ShaderProgram prog) {
         if (H.CHANGED == null) return;
         try {
             // compile() clears this flag before it starts, so set now it marks the next getShaderID for a rebuild

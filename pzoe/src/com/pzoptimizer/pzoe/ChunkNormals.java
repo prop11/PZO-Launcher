@@ -11,7 +11,9 @@ import zombie.interfaces.ITexture;
 import zombie.iso.fboRenderChunk.FBORenderChunk;
 
 final class ChunkNormals {
-    private static final int UNIT = 17, MAX_BYTES = 48 * 1024 * 1024;
+    // Horde Trails has 17: sharing it, the baked normals read the wear map
+    static final int UNIT = 20;
+    private static final int MAX_BYTES = 48 * 1024 * 1024;
     private record Target(int id, int w, int h) {
         int bytes() { return w * h * 4; }
     }

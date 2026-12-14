@@ -9,6 +9,7 @@ import com.pzoptimizer.shaded.asm.tree.*;
  */
 final class FixedSimulationPatch {
     private static final String SELF = "com/pzoptimizer/FixedSimulation";
+    static final boolean TRACE_AIM = Boolean.getBoolean("pzo.fixedSimulation.aimTrace");
     static volatile boolean worldHookReady;
 
     private FixedSimulationPatch() {}
@@ -83,6 +84,98 @@ final class FixedSimulationPatch {
             }
         }
         return start == 1 && wrap == 1 && state == 1 && lighting == 1 && inlineLighting == 1 && input == 5 && ui == 1 && cursor == 1;
+    }
+
+    static boolean patchMouse(ClassNode node) {
+        var poll = AsmSupport.findMethod(node, "poll", "()V");
+        if (poll == null) return false;
+        int count = 0;
+        for (var instruction : poll.instructions.toArray()) {
+            if (instruction instanceof MethodInsnNode call && call.owner.equals("zombie/input/MouseStateCache")
+                    && call.name.equals("poll") && call.desc.equals("()V")) {
+                poll.instructions.insert(call, helper("sampleReticlePointer", "()V"));
+                count++;
+            }
+        }
+        return count == 1;
+    }
+
+    static boolean patchReticle(ClassNode node) {
+        var render = AsmSupport.findMethod(node, "render", "()V");
+        if (render == null) return false;
+        int x = 0, y = 0;
+        for (var instruction : render.instructions.toArray()) {
+            if (!(instruction instanceof MethodInsnNode call) || call.getOpcode() != Opcodes.INVOKESTATIC
+                    || !call.owner.equals("zombie/input/AimingReticle") || !call.desc.equals("(I)I")) continue;
+            if (call.name.equals("getXA")) {
+                render.instructions.set(call, helper("reticleX", "(I)I"));
+                x++;
+            } else if (call.name.equals("getYA")) {
+                render.instructions.set(call, helper("reticleY", "(I)I"));
+                y++;
+            }
+        }
+        return x == 1 && y == 1;
+    }
+
+    static boolean patchReticleReset(ClassNode node) {
+        var render = AsmSupport.findMethod(node, "render", "()V");
+        if (render == null) return false;
+        var code = java.util.Arrays.stream(render.instructions.toArray())
+            .filter(instruction -> instruction.getOpcode() >= 0).toArray(AbstractInsnNode[]::new);
+        int count = 0;
+        for (int i = 0; i + 5 < code.length; i++) {
+            if (!loadsThis(code[i]) || code[i + 1].getOpcode() != Opcodes.FCONST_0
+                    || !writesFloat(code[i + 2], node.name, "targetChance") || !loadsThis(code[i + 3])
+                    || !(code[i + 4] instanceof LdcInsnNode constant) || !Float.valueOf(100.0f).equals(constant.cst)
+                    || !writesFloat(code[i + 5], node.name, "targetAimPenalty")) continue;
+            // Stock consumes these values on draw. Between steps there is no combat update to fill them again.
+            var done = new LabelNode();
+            var gate = new InsnList();
+            gate.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            readField(gate, node.name, "playerIndex", "I");
+            gate.add(helper("deferReticleReset", "(Lzombie/iso/sprite/IsoReticle;I)Z"));
+            gate.add(new JumpInsnNode(Opcodes.IFNE, done));
+            render.instructions.insertBefore(code[i], gate);
+            render.instructions.insert(code[i + 5], done);
+            count++;
+        }
+        return count == 1;
+    }
+
+    private static boolean loadsThis(AbstractInsnNode instruction) {
+        return instruction instanceof VarInsnNode local && local.getOpcode() == Opcodes.ALOAD && local.var == 0;
+    }
+
+    private static boolean writesFloat(AbstractInsnNode instruction, String owner, String name) {
+        return instruction instanceof FieldInsnNode field && field.getOpcode() == Opcodes.PUTFIELD
+            && field.owner.equals(owner) && field.name.equals(name) && field.desc.equals("F");
+    }
+
+    static boolean patchAimTrace(ClassNode node) {
+        var render = AsmSupport.findMethod(node, "render", "()V");
+        if (render == null) return false;
+        int count = 0;
+        for (var instruction : render.instructions.toArray()) {
+            if (instruction instanceof MethodInsnNode call && call.owner.equals("zombie/core/math/PZMath")
+                    && call.name.equals("lerp") && call.desc.equals("(FFF)F")) {
+                var trace = new InsnList();
+                readField(trace, node.name, "playerIndex", "I");
+                readField(trace, node.name, "targetChance", "F");
+                readField(trace, node.name, "targetAimPenalty", "F");
+                readField(trace, node.name, "hasValidTarget", "Z");
+                readField(trace, node.name, "currentCrosshairOffset", "F");
+                trace.add(helper("traceAim", "(IFFZF)V"));
+                render.instructions.insertBefore(call, trace);
+                count++;
+            }
+        }
+        return count == 1;
+    }
+
+    private static void readField(InsnList code, String owner, String name, String descriptor) {
+        code.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        code.add(new FieldInsnNode(Opcodes.GETFIELD, owner, name, descriptor));
     }
 
     /** IsoMovingObject.renderlast drops a character's outline once it's drawn. */

@@ -105,13 +105,17 @@ public final class PlayerSightBatch {
     }
 
     public static boolean couldSee(IsoGridSquare square, int player, Iterator<?> iterator) {
-        int flags = iterator instanceof Sight sight ? sight.flags(square, player) : -1;
+        int flags = cachedFlags(square, player, iterator);
         return flags < 0 ? square.isCouldSee(player) : (flags & 4) != 0;
     }
 
     public static boolean canSee(IsoGridSquare square, int player, Iterator<?> iterator) {
-        int flags = iterator instanceof Sight sight ? sight.flags(square, player) : -1;
+        int flags = cachedFlags(square, player, iterator);
         return flags < 0 ? square.isCanSee(player) : (flags & 2) != 0;
+    }
+
+    static int cachedFlags(IsoGridSquare square, int player, Iterator<?> iterator) {
+        return iterator instanceof Sight sight ? sight.flags(square, player) : -1;
     }
 
     static boolean patch(ClassNode node) {

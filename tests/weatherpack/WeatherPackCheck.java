@@ -51,6 +51,7 @@ public class WeatherPackCheck {
         ByteBuffer small = ByteBuffer.allocate(48);
         try { pack.invoke(null, small, new int[] {4}, 1, 0f, 0f, 1f, 1f); throw new AssertionError("no throw"); }
         catch (java.lang.reflect.InvocationTargetException e) { if (!(e.getCause() instanceof IndexOutOfBoundsException)) throw e; }
-        System.out.println("weatherpack PASS: " + cases + " random cases byte-identical, bounds throw kept");
+        System.out.println("weatherpack PASS: " + cases + " random cases byte-identical, bounds verified");
     }
+
 }

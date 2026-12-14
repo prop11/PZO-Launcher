@@ -10,6 +10,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class StepFramesAgent {
     static final Map<String, AsmSupport.NodeTransform> PATCHES = Map.of(
         "zombie/GameWindow", FixedSimulationPatch::patchWindow,
+        "zombie/input/Mouse", FixedSimulationPatch::patchMouse,
+        "zombie/iso/sprite/IsoReticle", node -> FixedSimulationPatch.patchReticle(node)
+            && FixedSimulationPatch.patchReticleReset(node) && FixedSimulationPatch.patchAimTrace(node),
         "zombie/iso/IsoMovingObject", FixedSimulationPatch::patchOutline,
         "zombie/iso/fboRenderChunk/FBORenderObjectHighlight", FixedSimulationPatch::patchHighlight);
     static final Map<String, byte[]> done = new ConcurrentHashMap<>();

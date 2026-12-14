@@ -67,6 +67,7 @@ public final class PixelLight {
     static final long DIRTY_LIGHTING = 32L, DIRTY_REDRAW = 1024L;
     // A light change waiting this many frames goes ahead of nearer ones
     static final int LIGHT_AGE_FRAMES = 12;
+    private static final int LIGHT_FETCH_COLUMNS = 6;
 
     public static final AtomicLong columnsUploaded = new AtomicLong();
     public static final AtomicLong lightChangesKept = new AtomicLong();
@@ -137,6 +138,10 @@ public final class PixelLight {
         boolean[] stale;
         boolean[] borderDirty;
         boolean bordersPending;
+        // On-screen column with squares whose light was never fetched (see fetchLight)
+        boolean[] lightMissing;
+        boolean anyLightMissing;
+        int lightRetryCursor;
         final Set<IsoChunk> dirty = ConcurrentHashMap.newKeySet();
         final ConcurrentHashMap<IsoChunk, Long> lightDirty = new ConcurrentHashMap<>();
         // Frame each chunk's pending light change came in
@@ -156,7 +161,7 @@ public final class PixelLight {
         locFogField = -1, locFogInfo = -1, locGSnow = -1, locGSnow2 = -1, locGSnow3 = -1, locSnowHeat = -1, locSnowHeatInfo = -1, locSnowPile = -1, locSnowPileInfo = -1, locSky = -1, locSunCache = -1, locSunCacheInfo = -1, locSunRooms = -1, locGodRays = -1, locScatter0 = -1, locScatter1 = -1, locScatterInfo = -1, locBurst = -1, locBurstInfo = -1, locSpec = -1, locFrost = -1, locRooms = -1, locWinRefl = -1,
         locCloudCache = -1, locCloudInfo = -1, locFogCache = -1, locFogCacheInfo = -1, locSnowCache = -1, locSnowCacheInfo = -1, locTune0 = -1, locTune1 = -1, locTune2 = -1,
         locFlicker = -1, locFlickerInfo = -1, locLightTint = -1, locLightTintInfo = -1, locImpact = -1, locImpactInfo = -1, locGI = -1, locGIInfo = -1, locFlash = -1,
-        locRot = -1, locRotInfo = -1, locCharSh = -1, locCharShInfo = -1, locContact = -1;
+        locGust = -1, locRot = -1, locRotInfo = -1, locCharSh = -1, locCharShInfo = -1, locContact = -1;
 
     private PixelLight() {}
 
@@ -177,9 +182,7 @@ public final class PixelLight {
             if (ps != null && level >= 0 && level < LEVELS) {
                 // Glow can read windows two squares away and the room across the window edge.
                 int neighbors = lightNeighbors(square.getX() & 7, square.getY() & 7, windowsWanted ? 3 : 1);
-                long change = ((long) neighbors << LEVELS) | (1L << level);
-                ps.lightDirty.merge(chunk, change, (pending, next) -> (pending & next) == next ? pending : pending | next);
-                ps.lightSince.putIfAbsent(chunk, lastFrame);
+                queueLightChange(ps, chunk, level, neighbors);
             }
             // A chunk waiting for conversion may still have a lit bake. Let the game re-bake it.
             if (deferred && !RebakeQueue.contains(chunk)) {
@@ -193,6 +196,12 @@ public final class PixelLight {
     static int lightNeighbors(int x, int y, int margin) {
         int columns = 2 | (x < margin ? 1 : 0) | (x >= 8 - margin ? 4 : 0);
         return (y < margin ? columns : 0) | (columns << 3) | (y >= 8 - margin ? columns << 6 : 0);
+    }
+
+    private static void queueLightChange(PlayerState ps, IsoChunk chunk, int level, int neighbors) {
+        long change = ((long) neighbors << LEVELS) | (1L << level);
+        ps.lightDirty.merge(chunk, change, (pending, next) -> (pending & next) == next ? pending : pending | next);
+        ps.lightSince.putIfAbsent(chunk, lastFrame);
     }
 
     public static void geometryInvalidate(IsoGridSquare square, long flags) {
@@ -391,18 +400,41 @@ public final class PixelLight {
                 moonLit = false;
                 if (godRaysWanted) godRaysLight = 0f;
             }
-            // Fog drift as the chunk shader had it: screen wind back to the ground, carried with the clock
-            float fwx = windY + 0.5f * windX, fwy = windY - 0.5f * windX, fk = clock * (0.15f + 0.6f * windStrength);
+            // Fog and gusts are carried by the wind a frame at a time. Wind times the whole clock threw them somewhere
+            // else each time the wind changed. Both wrap where their noise repeats.
+            float fwx = windY + 0.5f * windX, fwy = windY - 0.5f * windX;
+            double fk = dt * (0.15 + 0.6 * windStrength);
+            fogDriftX = (fogDriftX + fwx * fk) % NOISE_WRAP;
+            fogDriftY = (fogDriftY + fwy * fk) % NOISE_WRAP;
+            gusts(dt);
             float weather = Math.max(fogIntensity, rainIntensity * 0.5f) + 0.12f * (1f - dayLight);
             float fogWeather = Math.max(0f, Math.min(1f, Math.max(atmos ? fogIntensity : 0f, rainIntensity * 0.5f) + 0.12f * (1f - dayLight)));
             SkyCache.scatterParams(tune[4] * fogWeather, tune[6] * (1f - 0.75f * dayLight), tune[5], (sunHeightsOn && atmos && !moonLit ? sunVis : 0f) * tune[4] * fogWeather * 0.9f);
             SkyCache.frame(sunHeightsOn && sunVis > 0f, sunX, sunY, sunRise, leafDensity, atmos ? cloudIntensity : 0f, cloudOffX, cloudOffY, clock,
-                atmos && weather > 0.001f, fwx * fk, fwy * fk, atmos && GroundSnow.active() && GroundSnow.depth > 0.001f);
+                atmos && weather > 0.001f, (float) fogDriftX, (float) fogDriftY, atmos && GroundSnow.active() && GroundSnow.depth > 0.001f);
             LightBeams.frame();
             FogField.frame();
             // Morning mist (High fog) is real fog for everything that reads the fog amount
             fogIntensity = Math.max(fogIntensity, FogField.mist);
         }
+    }
+
+    private static final double NOISE_WRAP = 40960.0;
+    private static double fogDriftX, fogDriftY, gustX, gustY;
+    private static int gustAnchorX, gustAnchorY;
+
+    // The gust pattern turns round the middle of the loaded map, not the world's corner, so a turn of the wind only
+    // swings it a little
+    private static void gusts(double dt) {
+        zombie.iso.IsoCell cell = zombie.iso.IsoWorld.instance == null ? null : zombie.iso.IsoWorld.instance.currentCell;
+        IsoChunkMap map = cell == null ? null : cell.getChunkMap(0);
+        if (map == null) return;
+        int half = IsoChunkMap.chunkGridWidth * 4, ax = map.getWorldXMinTiles() + half, ay = map.getWorldYMinTiles() + half;
+        int mx = ax - gustAnchorX, my = ay - gustAnchorY;
+        gustAnchorX = ax;
+        gustAnchorY = ay;
+        gustX = (gustX + (mx * worldWindX + my * worldWindY) * 0.09 - dt * (0.25 + 0.6 * windStrength)) % NOISE_WRAP;
+        gustY = (gustY + (my * worldWindX - mx * worldWindY) * 0.05) % NOISE_WRAP;
     }
 
     private static boolean sunHeightsOn;
@@ -641,6 +673,9 @@ public final class PixelLight {
             ps.stale = new boolean[g * g];
             ps.borderDirty = new boolean[g * g];
             ps.bordersPending = false;
+            ps.lightMissing = new boolean[g * g];
+            ps.anyLightMissing = false;
+            ps.lightRetryCursor = 0;
             ps.dirty.clear();
             ps.lightDirty.clear();
             ps.lightSince.clear();
@@ -701,8 +736,10 @@ public final class PixelLight {
             else {
                 ps.slotChunk[slot] = null;
                 ps.borderDirty[slot] = false;
+                ps.lightMissing[slot] = false;
             }
         }
+        if (deferred) fetchMissingLight(p, ps);
         // New or reloaded chunks go up at once (they're about to be drawn); stale columns and light changes within a
         // budget, nearest first
         int[] order = spiralOrder(g);
@@ -765,12 +802,89 @@ public final class PixelLight {
             IsoChunk c = chunks[i];
             if (c != null) {
                 int slot = Math.floorMod(c.wy, g) * g + Math.floorMod(c.wx, g);
-                if (ps.readyChunks[slot] == c && ps.slotChunk[slot] == c) upload(p, ps, c, false, 0);
+                if (ps.readyChunks[slot] == c && ps.slotChunk[slot] == c) {
+                    if (deferred) fetchLight(p, ps, c, false);
+                    upload(p, ps, c, false, 0);
+                }
             }
         }
     }
 
+    // The game only fetches a square's light when it draws that square or bakes its chunk. Per-pixel lighting took away
+    // the light re-bakes and Ground Blood the ones for every splat, so squares the last bake hid (or whose first fetch
+    // came too early) could keep old or no light for as long as nothing else re-baked their chunk.
+    private static void fetchMissingLight(int p, PlayerState ps) {
+        if (!ps.anyLightMissing) return;
+        ps.anyLightMissing = false;
+        int budget = LIGHT_FETCH_COLUMNS;
+        int slots = ps.lightMissing.length;
+        for (int checked = 0; checked < slots; checked++) {
+            int slot = ps.lightRetryCursor;
+            ps.lightRetryCursor = (slot + 1) % slots;
+            if (!ps.lightMissing[slot]) continue;
+            IsoChunk c = ps.slotChunk[slot];
+            boolean missing = c != null && ps.readyChunks[slot] == c && c.IsOnScreen(true) && fetchLight(p, ps, c, true);
+            ps.lightMissing[slot] = missing;
+            ps.anyLightMissing |= missing;
+            if (--budget == 0 && checked + 1 < slots) {
+                ps.anyLightMissing = true;
+                return;
+            }
+        }
+    }
+
+    private static boolean fetchLight(int p, PlayerState ps, IsoChunk c, boolean missingOnly) {
+        if (zombie.iso.IsoCamera.frameState.playerIndex != p) return missingOnly;
+        FBORenderLevels levels = c.getRenderLevels(p);
+        int top = Math.min(c.maxLevel, BASE_LEVEL + LEVELS - 1);
+        boolean missing = false;
+        for (int z = Math.max(c.minLevel, BASE_LEVEL); z <= top; z++) {
+            boolean onScreen = levels.isOnScreen(z);
+            if (!onScreen && !missingOnly) continue;
+            int neighbors = 0;
+            for (int i = 0; i < 64; i++) {
+                int x = i & 7, y = i >> 3;
+                // Even a level culled in this chunk can supply light to a visible neighbor's border.
+                if (!onScreen && x > 0 && x < 7 && y > 0 && y < 7) continue;
+                IsoGridSquare sq = c.getGridSquare(x, y, z);
+                if (sq == null || sq.lighting[p] == null) continue;
+                boolean firstFetch = neverLit(sq, p);
+                if (missingOnly && !firstFetch) continue;
+                sq.cacheLightInfo();
+                if (!firstFetch) continue;
+                if (neverLit(sq, p)) {
+                    missing = true;
+                } else {
+                    neighbors |= lightNeighbors(x, y, windowsWanted ? 3 : 1);
+                }
+            }
+            // The game's first-fetch invalidation depends on cached visibility. Refresh both sides even if it skips it.
+            if (neighbors != 0) queueLightChange(ps, c, z - BASE_LEVEL, neighbors);
+        }
+        return missing;
+    }
+
+    // The game's record of when it last fetched a square's light, -1 = never. Until then its corners read pure black.
+    private static final class LightTick {
+        private static final java.lang.invoke.VarHandle TICK;
+        static {
+            java.lang.invoke.VarHandle tick = null;
+            try {
+                tick = java.lang.invoke.MethodHandles.privateLookupIn(zombie.iso.LightingJNI.JNILighting.class, java.lang.invoke.MethodHandles.lookup())
+                    .findVarHandle(zombie.iso.LightingJNI.JNILighting.class, "updateTick", int.class);
+            } catch (Throwable t) {
+                PZOLogger.warn("[PixelLight] can't tell which squares have light yet, chunk edges may darken: " + t);
+            }
+            TICK = tick;
+        }
+    }
+
+    private static boolean neverLit(IsoGridSquare sq, int p) {
+        return LightTick.TICK != null && sq.lighting[p] instanceof zombie.iso.LightingJNI.JNILighting l && (int) LightTick.TICK.get(l) == -1;
+    }
+
     private static void uploadNewColumn(int p, PlayerState ps, IsoChunk c, int slot) {
+        ps.lightMissing[slot] = false;
         upload(p, ps, c, true, 0);
         ps.slotChunk[slot] = c;
         ps.slotKey[slot] = key(c.wx, c.wy);
@@ -959,6 +1073,8 @@ public final class PixelLight {
 
     private static final IsoGridSquare[][] lightSquares = new IsoGridSquare[LEVELS][64];
     private static final int[] squareLevels = new int[64];
+    // The level being welded: squares whose light has been fetched
+    private static final boolean[] squareLit = new boolean[64];
 
     private static void upload(int p, PlayerState ps, IsoChunk c, boolean full, int changedLights) {
         for (int y = -1; y <= 1; y++) {
@@ -990,6 +1106,7 @@ public final class PixelLight {
         int levels = full || highest < lowest ? ALL_LEVELS : levelRange(Math.max(0, lowest - 1), Math.min(LEVELS - 1, highest + 3));
         if (changedLights != 0) levels &= affectedLightLevels(changedLights, squareLevels);
 
+        boolean missing = false;
         int sources = 0;
         for (int pending = levels; pending != 0; pending &= pending - 1) {
             int li = Integer.numberOfTrailingZeros(pending);
@@ -1002,12 +1119,16 @@ public final class PixelLight {
             int[] vals = scratch[li];
             for (int i = 0; i < 64; i++) {
                 IsoGridSquare square = lightSquares[li][i];
+                squareLit[i] = false;
                 if (square == null) continue;
                 for (int v = 0; v < 8; v++) vals[i * 8 + v] = square.getVertLight(v, p);
-                if (li + BASE_LEVEL < 0) basementWallLight(square, p, vals, i * 8);
+                squareLit[i] = !neverLit(square, p);
+                if (!squareLit[i]) missing = true;
+                if (li + BASE_LEVEL < 0 && basementWallLight(square, p, vals, i * 8)) squareLit[i] = true;
             }
             weld(li + BASE_LEVEL, p, vals);
         }
+        if (missing && c.IsOnScreen(true)) ps.lightMissing[slot] = ps.anyLightMissing = true;
         for (int pending = levels; pending != 0; pending &= pending - 1) {
             int li = Integer.numberOfTrailingZeros(pending);
             int[] vals = scratch[li], flags = scratchFlags[li];
@@ -1059,11 +1180,11 @@ public final class PixelLight {
     // east wall (the wall sits on their north or west edge), and their own light is black, so a torch in the room never
     // reached that face. Light it from the room behind the wall. Corners: (x,y), (x+1,y), (x+1,y+1), (x,y+1), floor then
     // ceiling.
-    private static void basementWallLight(IsoGridSquare sq, int p, int[] vals, int o) {
-        if (sq.getRoom() != null || sq.isOutside()) return;
+    private static boolean basementWallLight(IsoGridSquare sq, int p, int[] vals, int o) {
+        if (sq.getRoom() != null || sq.isOutside()) return false;
         IsoGridSquare n = sq.getWall(true) != null ? roomSide(sq.getAdjacentSquare(zombie.iso.IsoDirections.N), p) : null;
         IsoGridSquare w = sq.getWall(false) != null ? roomSide(sq.getAdjacentSquare(zombie.iso.IsoDirections.W), p) : null;
-        if (n == null && w == null) return;
+        if (n == null && w == null) return false;
         for (int s = 0; s < 8; s += 4) {
             int nw = n != null ? n.getVertLight(s + 3, p) : 0, ne = n != null ? n.getVertLight(s + 2, p) : 0;
             int wn = w != null ? w.getVertLight(s + 1, p) : 0, ws = w != null ? w.getVertLight(s + 2, p) : 0;
@@ -1073,10 +1194,11 @@ public final class PixelLight {
             vals[o + s + 3] = w != null ? ws : c0;
             vals[o + s + 2] = n != null && w != null ? averageLight(ne, ws) : n != null ? ne : ws;
         }
+        return true;
     }
 
     private static IsoGridSquare roomSide(IsoGridSquare sq, int p) {
-        return sq != null && sq.lighting[p] != null && (sq.getRoom() != null || sq.isSolidFloor()) ? sq : null;
+        return sq != null && sq.lighting[p] != null && (sq.getRoom() != null || sq.isSolidFloor()) && !neverLit(sq, p) ? sq : null;
     }
 
     private static int averageLight(int a, int b) {
@@ -1187,6 +1309,7 @@ public final class PixelLight {
     // wallEdge per weldSq square, read once: bit 1 north edge, bit 2 west edge. The corner loop used to ask the same
     // square's properties dozens of times (0.8% of the main thread, JFR 2026-12-05).
     private static final byte[] weldWall = new byte[100];
+    private static final boolean[] weldLit = new boolean[100];
     private static final int[] weldOrig = new int[64 * 8];
 
     /**
@@ -1194,7 +1317,8 @@ public final class PixelLight {
      * (under a roof edge, next to a lamp's falloff), so each square's light stops at its edge: blocky steps. I average
      * each shared corner over the squares around it that no wall, window or door frame separates, so light runs
      * smoothly across open floor and still stops at walls. Squares outside the chunk are read too; both chunks
-     * work out the same average, so chunk borders don't seam.
+     * work out the same average, so chunk borders don't seam. A square whose light was never fetched reads black and
+     * stays out of it: averaged in, it drew a dark line along the edge of the chunk next to it.
      */
     private static void weld(int z, int p, int[] vals) {
         for (int yy = 0; yy < 10; yy++) {
@@ -1204,6 +1328,8 @@ public final class PixelLight {
                 IsoGridSquare sq = chunk == null ? null : chunk.getGridSquare((xx - 1) & 7, (yy - 1) & 7, z);
                 sq = sq != null && sq.lighting[p] != null ? sq : null;
                 weldSq[yy * 10 + xx] = sq;
+                boolean inside = xx >= 1 && xx <= 8 && yy >= 1 && yy <= 8;
+                weldLit[yy * 10 + xx] = sq != null && (inside ? squareLit[(yy - 1) * 8 + xx - 1] : !neverLit(sq, p));
                 weldWall[yy * 10 + xx] = sq == null ? 0 : (byte) ((wallEdge(sq, true) ? 1 : 0) | (wallEdge(sq, false) ? 2 : 0));
             }
         }
@@ -1212,17 +1338,25 @@ public final class PixelLight {
             int sx = i & 7, sy = i >> 3;
             IsoGridSquare self = weldSq[(sy + 1) * 10 + sx + 1];
             if (self == null) continue;
+            boolean selfLit = squareLit[i];
             for (int k = 0; k < 4; k++) {
                 // Corner order (x,y), (x+1,y), (x+1,y+1), (x,y+1)
                 int dx = k == 1 || k == 2 ? 1 : 0, dy = k >= 2 ? 1 : 0;
                 for (int o = 0; o < 8; o += 4) {
                     int col = weldOrig[i * 8 + o + k];
-                    int r = col & 0xFF, g = (col >> 8) & 0xFF, b = (col >> 16) & 0xFF, n = 1;
+                    int r = 0, g = 0, b = 0, n = 0;
+                    if (selfLit) {
+                        r = col & 0xFF;
+                        g = (col >> 8) & 0xFF;
+                        b = (col >> 16) & 0xFF;
+                        n = 1;
+                    }
                     for (int qy = dy - 1; qy <= dy; qy++) {
                         for (int qx = dx - 1; qx <= dx; qx++) {
                             if (qx == 0 && qy == 0) continue;
-                            IsoGridSquare nb = weldSq[(sy + 1 + qy) * 10 + sx + 1 + qx];
-                            if (nb == null || !connected(sx, sy, qx, qy)) continue;
+                            int at = (sy + 1 + qy) * 10 + sx + 1 + qx;
+                            IsoGridSquare nb = weldSq[at];
+                            if (nb == null || !weldLit[at] || !connected(sx, sy, qx, qy)) continue;
                             int vx = dx - qx, vy = dy - qy;
                             int kc = vy == 0 ? vx : 3 - vx;
                             int nx = sx + qx, ny = sy + qy;
@@ -1233,7 +1367,7 @@ public final class PixelLight {
                             n++;
                         }
                     }
-                    if (n > 1) vals[i * 8 + o + k] = (col & 0xFF000000) | ((b / n) << 16) | ((g / n) << 8) | (r / n);
+                    if (n > (selfLit ? 1 : 0)) vals[i * 8 + o + k] = (col & 0xFF000000) | ((b / n) << 16) | ((g / n) << 8) | (r / n);
                 }
             }
         }
@@ -1854,6 +1988,7 @@ public final class PixelLight {
                 locC = GL20.glGetUniformLocation(prog, "PZOChunkC");
                 locLit = GL20.glGetUniformLocation(prog, "PZOLit");
                 locWind = GL20.glGetUniformLocation(prog, "PZOWind");
+                locGust = GL20.glGetUniformLocation(prog, "PZOGust");
                 locTex = GL20.glGetUniformLocation(prog, "PZOLight");
                 locAtmos = GL20.glGetUniformLocation(prog, "PZOAtmos");
                 locFogWind = GL20.glGetUniformLocation(prog, "PZOFogWind");
@@ -1950,7 +2085,7 @@ public final class PixelLight {
                 locSpec = GL20.glGetUniformLocation(prog, "PZOSpec");
                 locBakedNormals = GL20.glGetUniformLocation(prog, "PZOBakedNormals");
                 locBakedNormalsReady = GL20.glGetUniformLocation(prog, "PZOBakedNormalsReady");
-                ChunkNormals.setWanted(locBakedNormals >= 0);
+                ChunkNormals.setWanted(locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT);
                 locShoreCaustics = GL20.glGetUniformLocation(prog, "PZOShoreCaustics");
                 locShoreCausticRegion = GL20.glGetUniformLocation(prog, "PZOShoreCausticRegion");
                 locFrost = GL20.glGetUniformLocation(prog, "PZOFrost");
@@ -1985,7 +2120,7 @@ public final class PixelLight {
                 for (float[] s : sent) java.util.Arrays.fill(s, Float.NaN);
             }
             if (locC < 0 && locCharShInfo < 0) return;
-            if (locBakedNormals >= 0) ChunkNormals.bind(locBakedNormals, locBakedNormalsReady, texd.tex1);
+            if (locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT) ChunkNormals.bind(locBakedNormals, locBakedNormalsReady, texd.tex1);
             float[] k = tune;
             u4(S_TUNE0, locTune0, k[0], k[1], k[2], k[3]);
             u4(S_TUNE1, locTune1, k[4], k[5], k[6], k[7]);
@@ -2064,8 +2199,9 @@ public final class PixelLight {
             u4(S_C, locC, info[8], BASE_LEVEL, LEVELS, 1f);
             u4(S_LIT, locLit, (deferred || draining) && Boolean.TRUE.equals(unlitByDepth.get(texd.tex1)) ? 1f : 0f, 0f, 0f, 0f);
             u4(S_WIND, locWind, windX, windY, sway ? windStrength : 0f, clock);
+            if (locGust >= 0) GL20.glUniform4f(locGust, gustAnchorX, gustAnchorY, (float) gustX, (float) gustY);
             u4(S_ATMOS, locAtmos, atmos ? fogIntensity : 0f, rainIntensity, dayLight, atmos ? 1f : 0f);
-            u4(S_FOGWIND, locFogWind, windX, windY, windStrength, clock);
+            u4(S_FOGWIND, locFogWind, (float) fogDriftX, (float) fogDriftY, 0f, 0f);
             u4(S_CLOUDS, locClouds, atmos ? cloudIntensity : 0f, dayLight, cloudOffX, cloudOffY);
             u4(S_SNOW, locSnow, atmos ? snowCover : 0f, 0f, 0f, 0f);
             boolean hOk = (locHeight >= 0 || SkyCache.sunWanted) && heightTex[p] != 0 && sunHeightsOn;

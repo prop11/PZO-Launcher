@@ -474,6 +474,9 @@ public class JavaModLoader {
             boolean hooked = false;
             if (agentClass != null && !agentClass.trim().isEmpty()) {
                 PZOLogger.info(String.format("[JavaModLoader] Manifest specified entrypoint: %s", agentClass.trim()));
+                if (LaunchOptimization.DRAW_PLAN.enabled()) {
+                    com.pzoptimizer.drawplan.DrawPlanPatch.observeAgent(jar);
+                }
                 hooked = invokeEntrypoint(jarFile, agentClass.trim(), inst);
             }
 

@@ -12,6 +12,7 @@ import zombie.gameStates.GameStateMachine;
 import zombie.iso.IsoMovingObject;
 import zombie.iso.IsoObject;
 import zombie.iso.fboRenderChunk.FBORenderObjectHighlight;
+import zombie.iso.sprite.IsoReticle;
 
 /**
  * Runs frames the way the game does: a step sets the outline and the draw clears it. Frames between steps have to show
@@ -74,7 +75,15 @@ public final class StepFramesCheck {
         } catch (Throwable t) {
             System.out.println("note GameWindow: " + t);
         }
-        check("all three patches applied", StepFramesAgent.done.size() == 3);
+        for (String name : new String[]{"zombie.input.Mouse", "zombie.iso.sprite.IsoReticle"}) {
+            Class.forName(name, false, StepFramesCheck.class.getClassLoader()).getDeclaredMethods();
+        }
+        check("all five patches applied", StepFramesAgent.done.size() == 5);
+        check("pointer sample stays in Mouse.poll", hooks("zombie/input/Mouse", "poll", "sampleReticlePointer") == 1
+            && hooks("zombie/input/Mouse", "update", "sampleReticlePointer") == 0);
+        check("both display coordinates, reset gate and diagnostic are in IsoReticle.render",
+            hooks("zombie/iso/sprite/IsoReticle", "render", "reticleX", "reticleY", "deferReticleReset", "traceAim") == 4);
+        checkReticle((IsoReticle) unsafe.allocateInstance(IsoReticle.class), frame);
         ClassNode window = new ClassNode();
         new ClassReader(StepFramesAgent.done.get("zombie/GameWindow")).accept(window, 0);
         MethodNode logic = AsmSupport.findMethod(window, "logic", "()V");
@@ -100,14 +109,32 @@ public final class StepFramesCheck {
         return lookup.findSpecial(IsoMovingObject.class, "renderlast", java.lang.invoke.MethodType.methodType(void.class), IsoMovingObject.class);
     }
 
+    static void checkReticle(IsoReticle reticle, GameStateMachine frame) throws Exception {
+        Field chance = IsoReticle.class.getDeclaredField("targetChance");
+        Field penalty = IsoReticle.class.getDeclaredField("targetAimPenalty");
+        chance.setAccessible(true);
+        penalty.setAccessible(true);
+        run(frame, true, true, false);
+        reticle.setChance(50);
+        reticle.setAimPenalty(15);
+        check("simulation draw defers reticle reset", FixedSimulation.deferReticleReset(reticle, 0));
+        run(frame, true, false, false);
+        check("between-step draw retains chance and aim penalty", chance.getFloat(reticle) == 50 && penalty.getFloat(reticle) == 15
+            && FixedSimulation.deferReticleReset(reticle, 0));
+        run(frame, true, false, false);
+        check("a second intervening draw still sees both values", chance.getFloat(reticle) == 50 && penalty.getFloat(reticle) == 15);
+        run(frame, true, true, false);
+        check("next step clears both values if combat has no update", chance.getFloat(reticle) == 0 && penalty.getFloat(reticle) == 100);
+        check("other players keep stock reset", !FixedSimulation.deferReticleReset(reticle, 1));
+        run(frame, false, true, false);
+        check("fixed simulation off keeps stock reset", !FixedSimulation.deferReticleReset(reticle, 0));
+    }
+
     static void run(GameStateMachine frame, boolean active, boolean step, boolean want) throws Exception {
         set("active", active);
         set("step", step);
-        // As beginFrame does
         if (step) {
-            Field cleared = FixedSimulation.class.getDeclaredField("cleared");
-            cleared.setAccessible(true);
-            ((java.util.List<?>) cleared.get(null)).clear();
+            FixedSimulation.clearStepVisuals();
             if (want) {
                 zombie.setOutlineHighlight(0, true);
                 object.setHighlighted(true);
@@ -120,6 +147,20 @@ public final class StepFramesCheck {
         Field f = FixedSimulation.class.getDeclaredField(name);
         f.setAccessible(true);
         f.setBoolean(null, value);
+    }
+
+    static int hooks(String owner, String method, String... names) {
+        byte[] bytes = StepFramesAgent.done.get(owner);
+        if (bytes == null) return 0;
+        var node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        var wanted = java.util.Set.of(names);
+        int count = 0;
+        for (var instruction : AsmSupport.findMethod(node, method, "()V").instructions) {
+            if (instruction instanceof MethodInsnNode call && call.owner.equals("com/pzoptimizer/FixedSimulation")
+                    && wanted.contains(call.name)) count++;
+        }
+        return count;
     }
 
     static void check(String what, boolean ok) {

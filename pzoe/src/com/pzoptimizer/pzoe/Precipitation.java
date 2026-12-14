@@ -32,8 +32,8 @@ import zombie.iso.weather.fx.SteppedUpdateFloat;
  * The pass: rain falls in 2-4 layers at different sizes and speeds, each moving with the camera by a different
  * amount, as thin motion-blurred streaks slanted by vanilla's own wind angle, longer and denser in a downpour, with a
  * faint drifting mist when it pours. Snow is soft round flakes in layers that flutter and drift sideways with the
- * wind. Every layer is a hashed grid in screen pixels (offscreen pixels plus the camera offset, like vanilla's tile,
- * so it's fixed to the world), one cell read per layer per pixel. Drops and flakes take the light from PZO's light map
+ * wind. Every layer is a hashed grid in offscreen pixels, one cell read per layer per pixel; PrecipMotion moves each
+ * grid with the camera, the fall and the wind. Drops and flakes take the light from PZO's light map
  * at the ground under them when it's running, so they go dim at night and glow under lamps and headlights.
  *
  * Main thread: the hooks in IsoWeatherFX snapshot what the pass needs into a drawer for that frame. Render thread:
@@ -55,9 +55,12 @@ public final class Precipitation {
     private static long lastNanos;
     private static float clock;
     private static int lastFrame = Integer.MIN_VALUE;
+    private static float frameDt;
+    private static final PrecipMotion[] motions = new PrecipMotion[4];
+    private static final int[] motionFrame = new int[4];
 
     // Render thread
-    private static int program, vao, locA, locB, locC, locL, locD, locE, locF, locG, locLight, locHeight, locShelter;
+    private static int program, vao, locA, locB, locC, locL, locD, locE, locF, locG, locO, locLight, locHeight, locShelter;
     private static volatile long draws;
 
     private Precipitation() {}
@@ -127,7 +130,9 @@ public final class Precipitation {
                 float dt = lastNanos == 0 ? 0f : (float) Math.min(0.1, (now - lastNanos) / 1e9);
                 lastNanos = now;
                 if (zombie.GameTime.isGamePaused()) dt = 0f;
-                clock = (clock + dt * zombie.core.Core.getInstance().getOptionPrecipitationSpeedMultiplier()) % 600f;
+                frameDt = dt * zombie.core.Core.getInstance().getOptionPrecipitationSpeedMultiplier();
+                // Only flutter and bouncing hail use it, so the wrap is one small jump an hour
+                clock = (clock + frameDt) % 3600f;
             }
             float[] ex = extras();
             float[] field = com.pzoptimizer.pzoe.weather.WeatherGen.screenField();
@@ -141,18 +146,24 @@ public final class Precipitation {
             float mod = 1f - (fs.zoom - 0.5f) * 0.375f;
             float angle = (float) Math.toRadians((float) vhWindAngle.get(fx));
             float speed = (float) vhWindSpeed.get(fx);
+            PrecipMotion motion = motions[p];
+            if (motion == null) motions[p] = motion = new PrecipMotion();
+            float stepDt = motionFrame[p] == frame ? 0f : frameDt;
+            motionFrame[p] = frame;
+            motion.step(stepDt, fs.offX + fs.offscreenWidth * 0.5, fs.offY + fs.offscreenHeight * 0.5, angle, speed,
+                ex[2], quality + 1, Math.max(0.5, Math.min(4.0, fs.zoom)));
             float day = zombie.iso.weather.ClimateManager.getInstance().getDayLightStrength();
             float[] v = {
                 fs.offscreenWidth, fs.offscreenHeight, fs.offX, fs.offY,
                 clock, rain, snow, alpha,
-                (float) Math.cos(angle), (float) Math.sin(angle), speed, 64f * zombie.core.Core.tileScale,
+                motion.dirX(), motion.dirY(), motion.speed(), 64f * zombie.core.Core.tileScale,
                 0f, PixelLight.BASE_LEVEL, (float) Math.floor(fs.camCharacterZ), 0f,
                 day, quality + 1, amount * Math.max(0.3f, mod), com.pzoptimizer.pzoe.weather.WeatherEvents.hail(),
                 ex[0] * Math.max(0.3f, mod), ex[1], ex[2], fs.zoom,
                 field[0], field[1], field[2], field[3],
                 look[0], look[1], look[2], 0f,
             };
-            zombie.core.SpriteRenderer.instance.drawGeneric(new Draw(v, p, PixelLight.deferred || PixelLight.atmos));
+            zombie.core.SpriteRenderer.instance.drawGeneric(new Draw(v, motion.offsets(), p, PixelLight.deferred || PixelLight.atmos));
         } catch (Throwable t) {
             failed = true;
             PZOLogger.warn("[Precipitation] off for this session, vanilla rain and snow are back: " + t);
@@ -160,12 +171,13 @@ public final class Precipitation {
     }
 
     private static final class Draw extends TextureDraw.GenericDrawer {
-        private final float[] v;
+        private final float[] v, offsets;
         private final int player;
         private final boolean lightMapLive;
 
-        Draw(float[] v, int player, boolean lightMapLive) {
+        Draw(float[] v, float[] offsets, int player, boolean lightMapLive) {
             this.v = v;
+            this.offsets = offsets;
             this.player = player;
             this.lightMapLive = lightMapLive;
         }
@@ -208,6 +220,7 @@ public final class Precipitation {
                     GL20.glUniform4f(locE, v[20], v[21], v[22], v[23]);
                     GL20.glUniform4f(locF, v[24], v[25], v[26], v[27]);
                     GL20.glUniform4f(locG, v[28], v[29], v[30], v[31]);
+                    GL20.glUniform2fv(locO, offsets);
                     GL30.glBindVertexArray(vao);
                     GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
                     GL30.glBindVertexArray(0);
@@ -241,6 +254,7 @@ public final class Precipitation {
         locE = GL20.glGetUniformLocation(prog, "PZOPrecipE");
         locF = GL20.glGetUniformLocation(prog, "PZOPrecipF");
         locG = GL20.glGetUniformLocation(prog, "PZOPrecipG");
+        locO = GL20.glGetUniformLocation(prog, "PZOPrecipO[0]");
         locLight = GL20.glGetUniformLocation(prog, "PZOLight");
         locHeight = GL20.glGetUniformLocation(prog, "PZOPrecipHeight");
         locShelter = GL20.glGetUniformLocation(prog, "PZOPrecipShelter");
@@ -284,6 +298,7 @@ public final class Precipitation {
     // L = light ring size, first level, camera level, 1 when the light map can be read. D = daylight, layers, density,
     // hail (PZOE weather, 0..1). F = how much more or less it rains at the screen's left, right, top and bottom
     // than at the player (Living Weather's local field, 1 = the same). G = sleet share, freezing-rain glint, gust sheets.
+    // O = where each pattern is, in its own cells (the slots and wraps in PrecipMotion).
     static final String FRAGMENT = """
         #version 130
         uniform vec4 PZOPrecipA;
@@ -295,6 +310,7 @@ public final class Precipitation {
         uniform vec4 PZOPrecipE;
         uniform vec4 PZOPrecipF;
         uniform vec4 PZOPrecipG;
+        uniform vec2 PZOPrecipO[25];
         uniform sampler2D PZOLight;
         uniform sampler2D PZOPrecipHeight;
         uniform vec3 PZOPrecipShelter;
@@ -337,11 +353,19 @@ public final class Precipitation {
 
         float pzoPNoise(vec2 p)
         {
-            vec2 i = floor(p);
             vec2 f = fract(p);
+            vec2 i = mod(floor(p), 512.0);
+            vec2 j = mod(i + 1.0, 512.0);
             f = f * f * (3.0 - 2.0 * f);
-            return mix(mix(pzoPHash(i), pzoPHash(i + vec2(1.0, 0.0)), f.x),
-                mix(pzoPHash(i + vec2(0.0, 1.0)), pzoPHash(i + vec2(1.0, 1.0)), f.x), f.y);
+            return mix(mix(pzoPHash(i), pzoPHash(vec2(j.x, i.y)), f.x),
+                mix(pzoPHash(vec2(i.x, j.y)), pzoPHash(j), f.x), f.y);
+        }
+
+        // How much of this cell's drop shows: as many as density says, each fading in or out as the density passes it
+        // (gust sheets and showers move it every frame) instead of popping or being cut through
+        float pzoPShow(float h, float density)
+        {
+            return clamp((1.14 * density - h) / max(0.28 * density, 0.0001), 0.0, 1.0);
         }
 
         // Light at the ground under a screen point (offscreen pixels plus camera offset), from PZO's light map: the
@@ -358,21 +382,18 @@ public final class Precipitation {
             return texture2D(PZOLight, uv).rgb;
         }
 
-        // One layer of rain streaks. k = 0 nearest .. 1 farthest. px = offscreen pixel (y down).
-        float pzoRainLayer(vec2 px, float k, float t, vec2 dir, float density, float rain)
+        // One layer of rain streaks. k = 0 nearest .. 1 farthest. P = offscreen pixels from the screen's middle (y
+        // down), o = where the layer's pattern is.
+        float pzoRainLayer(vec2 P, float k, vec2 o, vec2 dir, float density, float rain)
         {
             float scale = mix(1.0, 0.42, k);
-            float parallax = mix(1.12, 0.72, k);
-            vec2 q = (px + PZOPrecipA.zw * parallax) / scale;
-            vec2 across = vec2(-dir.y, dir.x);
-            float speed = mix(1000.0, 560.0, k) * (1.0 + PZOPrecipC.z * 0.08);
-            float u = dot(q, across);
-            float v = dot(q, dir) - speed * t / scale;
             vec2 cs = vec2(16.0, 130.0);
-            vec2 cell = floor(vec2(u, v) / cs);
-            vec2 lc = vec2(u, v) / cs - cell;
-            cell += k * 17.0;
-            if (pzoPHash(cell) > density) return 0.0;
+            vec2 uv = vec2(dot(P, vec2(-dir.y, dir.x)), dot(P, dir)) / (scale * cs) + o;
+            vec2 cell = floor(uv);
+            vec2 lc = uv - cell;
+            cell = mod(cell, vec2(1024.0, 128.0)) + k * 17.0;
+            float show = pzoPShow(pzoPHash(cell), density);
+            if (show <= 0.0) return 0.0;
             float x0 = 0.2 + 0.6 * pzoPHash(cell + 1.7);
             float len = (0.28 + 0.3 * pzoPHash(cell + 3.7)) * (0.7 + 0.6 * rain);
             float v0 = (1.0 - len) * pzoPHash(cell + 9.1);
@@ -383,22 +404,20 @@ public final class Precipitation {
             if (tt < 0.0 || tt > 1.0) return 0.0;
             // The leading end is the drop itself, the rest its blur
             a *= sqrt(tt) * (1.0 - smoothstep(0.88, 1.0, tt));
-            return a * mix(0.85, 0.32, k);
+            return a * show * mix(0.85, 0.32, k);
         }
 
         // One layer of snowflakes
-        float pzoSnowLayer(vec2 px, float k, float t, float density, vec2 drift)
+        float pzoSnowLayer(vec2 P, float k, vec2 o, float t, float density)
         {
             float scale = mix(1.0, 0.38, k);
-            float parallax = mix(1.18, 0.62, k);
-            vec2 q = (px + PZOPrecipA.zw * parallax) / scale;
-            q -= vec2(drift.x * mix(1.0, 0.6, k), mix(62.0, 34.0, k)) * t;
             float cs = 46.0;
-            vec2 cell = floor(q / cs);
-            vec2 lc = q / cs - cell;
-            cell += k * 31.0;
-            float r = pzoPHash(cell);
-            if (r > density) return 0.0;
+            vec2 uv = P / (scale * cs) + o;
+            vec2 cell = floor(uv);
+            vec2 lc = uv - cell;
+            cell = mod(cell, 512.0) + k * 31.0;
+            float show = pzoPShow(pzoPHash(cell), density);
+            if (show <= 0.0) return 0.0;
             vec2 c = vec2(0.28 + 0.44 * pzoPHash(cell + 1.3), 0.28 + 0.44 * pzoPHash(cell + 5.9));
             float ph = pzoPHash(cell + 8.2) * 6.2832;
             float w = 0.7 + pzoPHash(cell + 2.4);
@@ -408,7 +427,7 @@ public final class Precipitation {
             float rad = mix(2.4, 0.9, k) * (0.6 + 0.7 * pzoPHash(cell + 4.4));
             float soft = mix(1.6, 0.6, k);
             float d = length((lc - c) * cs) * scale;
-            return (1.0 - smoothstep(rad - 0.5 * soft, rad + soft, d)) * mix(0.95, 0.42, k);
+            return (1.0 - smoothstep(rad - 0.5 * soft, rad + soft, d)) * show * mix(0.95, 0.42, k);
         }
 
         // A hailstone seen from d (pixels from its centre) with radius rad: x = coverage, y = shade. A small ice ball
@@ -434,25 +453,22 @@ public final class Precipitation {
         }
 
         // One layer of falling hail: hard round stones coming down fast and straight. No trail: any streak makes it rain.
-        vec2 pzoHailLayer(vec2 px, float k, float t, float density, vec2 dir)
+        vec2 pzoHailLayer(vec2 P, float k, vec2 o, float density, vec2 dir)
         {
             float zm = pzoHailZoom();
             float scale = mix(1.0, 0.45, k);
-            float parallax = mix(1.12, 0.74, k);
-            vec2 q = (px + PZOPrecipA.zw * parallax) / scale;
-            vec2 across = vec2(-dir.y, dir.x);
-            float u = dot(q, across);
-            float v = dot(q, dir) - mix(700.0, 450.0, k) * zm * t / scale;
             float cs = 46.0 * zm;
-            vec2 cell = floor(vec2(u, v) / cs);
-            vec2 lc = vec2(u, v) / cs - cell;
-            cell += k * 43.0;
-            if (pzoPHash(cell) > density) return vec2(0.0);
+            vec2 uv = vec2(dot(P, vec2(-dir.y, dir.x)), dot(P, dir)) / (scale * cs) + o;
+            vec2 cell = floor(uv);
+            vec2 lc = uv - cell;
+            cell = mod(cell, 512.0) + k * 43.0;
+            float show = pzoPShow(pzoPHash(cell), density);
+            if (show <= 0.0) return vec2(0.0);
             vec2 c = vec2(0.25 + 0.5 * pzoPHash(cell + 2.1), 0.25 + 0.5 * pzoPHash(cell + 6.3));
             vec2 d = (lc - c) * cs * scale;
             float rad = mix(7.0, 3.5, k) * zm * (0.75 + 0.5 * pzoPHash(cell + 4.8));
             vec2 ball = pzoHailBall(d, rad);
-            return vec2(ball.x * mix(1.0, 0.7, k), ball.y);
+            return vec2(ball.x * show * mix(1.0, 0.7, k), ball.y);
         }
 
         // Stones bouncing where they land: each cell has a spot where one hits every so often and hops twice
@@ -490,49 +506,47 @@ public final class Precipitation {
         }
 
         // One layer of sleet: small ice pellets falling fast and nearly straight, mixed into the rain
-        vec2 pzoPelletLayer(vec2 px, float k, float t, float density, vec2 dir)
+        vec2 pzoPelletLayer(vec2 P, float k, vec2 o, float density, vec2 dir)
         {
             float zm = pzoHailZoom();
             float scale = mix(1.0, 0.45, k);
-            vec2 q = (px + PZOPrecipA.zw * mix(1.12, 0.74, k)) / scale;
-            vec2 across = vec2(-dir.y, dir.x);
-            float u = dot(q, across);
-            float v = dot(q, dir) - mix(820.0, 520.0, k) * zm * t / scale;
             float cs = 22.0 * zm;
-            vec2 cell = floor(vec2(u, v) / cs);
-            vec2 lc = vec2(u, v) / cs - cell;
-            cell += k * 53.0 + 211.0;
-            if (pzoPHash(cell) > density) return vec2(0.0);
+            vec2 uv = vec2(dot(P, vec2(-dir.y, dir.x)), dot(P, dir)) / (scale * cs) + o;
+            vec2 cell = floor(uv);
+            vec2 lc = uv - cell;
+            cell = mod(cell, 512.0) + k * 53.0 + 211.0;
+            float show = pzoPShow(pzoPHash(cell), density);
+            if (show <= 0.0) return vec2(0.0);
             vec2 c = vec2(0.25 + 0.5 * pzoPHash(cell + 2.7), 0.25 + 0.5 * pzoPHash(cell + 6.1));
             // A short smear along the fall: pellets are quick, but they are beads, not streaks
             vec2 d = (lc - c) * cs * scale;
             d.y *= 0.6;
             vec2 b = pzoHailBall(d, mix(2.4, 1.3, k) * zm);
-            return vec2(b.x * mix(0.9, 0.6, k), b.y);
+            return vec2(b.x * show * mix(0.9, 0.6, k), b.y);
         }
 
         // Rain blown in sheets by the gusts: bands of heavier and lighter rain racing downwind
-        float pzoSheets(vec2 ground, float t, vec2 dir, float amount)
+        float pzoSheets(vec2 P, vec2 dir, float amount)
         {
             if (amount <= 0.01) return 1.0;
-            vec2 g = ground * 0.0016;
+            vec2 g = P * 0.0016;
             vec2 n = vec2(dot(g, dir), dot(g, vec2(-dir.y, dir.x)) * 0.35);
-            float s = pzoPNoise(n - vec2(t * 0.9, 0.0)) * 0.7 + pzoPNoise(n * 2.3 + vec2(5.2, 1.7) - vec2(t * 1.6, 0.0)) * 0.3;
+            float s = pzoPNoise(n + PZOPrecipO[20]) * 0.7 + pzoPNoise(n * 2.3 + PZOPrecipO[21]) * 0.3;
             return mix(1.0, 0.4 + 1.2 * s, clamp(amount, 0.0, 1.0));
         }
 
         // One layer of falling leaves: tumbling as they come down (the width flips as a leaf turns), blown along by
         // the wind far more than snow. rgb = its colour from the autumn palette, a = coverage.
-        vec4 pzoLeafLayer(vec2 px, float k, float t, float density, vec2 dir, float wind)
+        vec4 pzoLeafLayer(vec2 P, float k, vec2 o, float t, float density)
         {
             float scale = mix(1.0, 0.5, k);
-            vec2 q = (px + PZOPrecipA.zw * mix(1.15, 0.7, k)) / scale;
-            q -= vec2(dir.x * (40.0 + 160.0 * wind), mix(46.0, 30.0, k)) * t;
             float cs = 70.0;
-            vec2 cell = floor(q / cs);
-            vec2 lc = q / cs - cell;
-            cell += k * 23.0 + 101.0;
-            if (pzoPHash(cell) > density) return vec4(0.0);
+            vec2 uv = P / (scale * cs) + o;
+            vec2 cell = floor(uv);
+            vec2 lc = uv - cell;
+            cell = mod(cell, 512.0) + k * 23.0 + 101.0;
+            float show = pzoPShow(pzoPHash(cell), density);
+            if (show <= 0.0) return vec4(0.0);
             float ph = pzoPHash(cell + 2.2) * 6.2832;
             float w = 0.8 + 1.4 * pzoPHash(cell + 3.3);
             vec2 c = vec2(0.25 + 0.5 * pzoPHash(cell + 1.1), 0.25 + 0.5 * pzoPHash(cell + 4.4));
@@ -545,7 +559,7 @@ public final class Precipitation {
             float flip = 0.25 + 0.75 * abs(sin(t * w * 3.1 + ph));
             float size = mix(3.2, 1.6, k) * (0.7 + 0.6 * pzoPHash(cell + 5.5));
             float e = length(d / vec2(size, size * 0.55 * flip + 0.4));
-            float a = (1.0 - smoothstep(0.75, 1.05, e)) * mix(0.95, 0.55, k);
+            float a = (1.0 - smoothstep(0.75, 1.05, e)) * show * mix(0.95, 0.55, k);
             float h = pzoPHash(cell + 6.6);
             vec3 col = h < 0.3 ? vec3(0.78, 0.42, 0.12) : h < 0.55 ? vec3(0.62, 0.2, 0.1) : h < 0.8 ? vec3(0.8, 0.65, 0.2) : vec3(0.42, 0.3, 0.17);
             // The turned side is a little darker
@@ -554,14 +568,13 @@ public final class Precipitation {
         }
 
         // Snow blowing low along the ground: wispy streaks racing downwind in a strong wind
-        float pzoDriftLayer(vec2 px, float t, float drift, vec2 dir, float wind)
+        float pzoDriftLayer(vec2 P, float drift, vec2 dir)
         {
-            vec2 q = px + PZOPrecipA.zw;
-            vec2 along = normalize(vec2(dir.x, dir.x * 0.5 + 0.0001));
-            vec2 m = vec2(dot(q, along), dot(q, vec2(-along.y, along.x)));
-            m.x -= t * (260.0 + 380.0 * wind);
-            float n = pzoPNoise(m * vec2(0.006, 0.04)) * 0.6 + pzoPNoise(m * vec2(0.015, 0.11) + 7.0) * 0.4;
-            return smoothstep(0.5, 0.85, n) * drift * 0.35;
+            vec2 along = vec2(0.894427, 0.447214) * (dir.x < 0.0 ? -1.0 : 1.0);
+            vec2 m = vec2(dot(P, along), dot(P, vec2(-along.y, along.x)));
+            float n = pzoPNoise(m * vec2(0.006, 0.04) + PZOPrecipO[22]) * 0.6 + pzoPNoise(m * vec2(0.015, 0.11) + PZOPrecipO[23]) * 0.4;
+            // Gone while the wind swings round, when the streaks turn about
+            return smoothstep(0.5, 0.85, n) * drift * 0.35 * min(abs(dir.x) * 8.0, 1.0);
         }
 
         void main()
@@ -571,27 +584,27 @@ public final class Precipitation {
             vec2 ground = px + PZOPrecipA.zw;
             vec2 world = vec2(ground.x + 2.0 * ground.y, 2.0 * ground.y - ground.x) / PZOPrecipC.w + 3.0 * PZOPrecipL.z;
             float windExposure = pzoWindExposure(PZOPrecipHeight, world, PZOPrecipL.z, PZOPrecipL.x, PZOPrecipShelter);
+            vec2 P = px - 0.5 * PZOPrecipA.xy;
             float t = PZOPrecipB.x;
             float layers = PZOPrecipD.y;
             float aRain = 0.0, aSnow = 0.0;
             // Living Weather: wetter or drier toward each screen edge (a shower's edge passing over)
             vec2 suv = clamp(px / max(PZOPrecipA.xy, vec2(1.0)), 0.0, 1.0);
             float field = clamp(0.5 * (mix(PZOPrecipF.x, PZOPrecipF.y, suv.x) + mix(PZOPrecipF.z, PZOPrecipF.w, suv.y)), 0.0, 2.0);
-            vec2 sdir = normalize(PZOPrecipC.xy + vec2(0.0001, 0.0));
-            float sheet = pzoSheets(ground, t, sdir, PZOPrecipG.z);
+            vec2 dir = PZOPrecipC.xy;
+            float sheet = pzoSheets(P, dir, PZOPrecipG.z);
             float aPel = 0.0, pelShade = 0.0;
             if (rain > 0.001) {
-                vec2 dir = normalize(PZOPrecipC.xy);
                 // Hail takes over the downpour: a few streaks left, so the stones are what you see
                 float density = clamp(rain * PZOPrecipD.z * 0.55 * field * sheet, 0.0, 0.9) * (1.0 - 0.92 * clamp(PZOPrecipD.w, 0.0, 1.0))
                     * (1.0 - 0.45 * clamp(PZOPrecipG.x, 0.0, 1.0));
                 for (int i = 0; i < 4; i++) {
                     if (float(i) >= layers) break;
                     float k = float(i) / max(layers - 1.0, 1.0);
-                    aRain += pzoRainLayer(px, k, t, dir, density * mix(0.8, 1.2, k), rain);
+                    aRain += pzoRainLayer(P, k, PZOPrecipO[i], dir, density * mix(0.8, 1.2, k), rain);
                 }
                 // A downpour hides the distance in a faint drifting mist
-                vec2 m = (px + PZOPrecipA.zw) * 0.004 + PZOPrecipC.xy * t * 0.3;
+                vec2 m = P * 0.004 + PZOPrecipO[24];
                 aRain += rain * rain * field * 0.07 * (0.55 + 0.45 * pzoPNoise(m));
                 // Freezing rain: the drops catch the light more
                 aRain *= 1.0 + 0.35 * clamp(PZOPrecipG.y, 0.0, 1.0);
@@ -601,34 +614,33 @@ public final class Precipitation {
                     for (int i = 0; i < 3; i++) {
                         if (float(i) >= min(layers, 3.0)) break;
                         float k = float(i) / max(min(layers, 3.0) - 1.0, 1.0);
-                        vec2 pl = pzoPelletLayer(px, k, t, pd * mix(0.8, 1.2, k), normalize(mix(vec2(0.0, 1.0), dir, 0.5)));
+                        vec2 pl = pzoPelletLayer(P, k, PZOPrecipO[12 + i], pd * mix(0.8, 1.2, k), normalize(mix(vec2(0.0, 1.0), dir, 0.5)));
                         pelShade = mix(pelShade, pl.y, pl.x / max(aPel + pl.x, 0.001));
                         aPel += pl.x;
                     }
                     for (int i = 0; i < 2; i++) {
                         float k = float(i) * 0.6;
-                        aSnow += pzoSnowLayer(px, k, t, pd * 0.4, vec2(PZOPrecipC.x * PZOPrecipC.z * 14.0, 0.0)) * 0.8;
+                        aSnow += pzoSnowLayer(P, k, PZOPrecipO[18 + i], t, pd * 0.4) * 0.8;
                     }
                 }
             }
             if (snow > 0.001) {
                 float density = clamp(snow * PZOPrecipD.z * 0.6 * field * mix(1.0, sheet, 0.5), 0.0, 0.9);
-                vec2 drift = vec2(PZOPrecipC.x * PZOPrecipC.z * 14.0, 0.0);
                 for (int i = 0; i < 4; i++) {
                     if (float(i) >= layers) break;
                     float k = float(i) / max(layers - 1.0, 1.0);
-                    aSnow += pzoSnowLayer(px, k, t, density * mix(0.7, 1.3, k), drift);
+                    aSnow += pzoSnowLayer(P, k, PZOPrecipO[4 + i], t, density * mix(0.7, 1.3, k));
                 }
             }
             float aHail = 0.0, hailShade = 0.0;
             if (PZOPrecipD.w > 0.001) {
                 // Hail falls nearly straight, whatever slant the rain had
-                vec2 hdir = normalize(mix(vec2(0.0, 1.0), rain > 0.001 ? normalize(PZOPrecipC.xy) : vec2(0.0, 1.0), 0.3));
+                vec2 hdir = normalize(mix(vec2(0.0, 1.0), dir, 0.3));
                 float hd = clamp(PZOPrecipD.w * PZOPrecipD.z * 0.45, 0.0, 0.75);
                 for (int i = 0; i < 4; i++) {
                     if (float(i) >= layers) break;
                     float k = float(i) / max(layers - 1.0, 1.0);
-                    vec2 h = pzoHailLayer(px, k, t, hd * mix(0.8, 1.2, k), hdir);
+                    vec2 h = pzoHailLayer(P, k, PZOPrecipO[8 + i], hd * mix(0.8, 1.2, k), hdir);
                     hailShade = mix(hailShade, h.y, h.x / max(aHail + h.x, 0.001));
                     aHail += h.x;
                 }
@@ -641,17 +653,16 @@ public final class Precipitation {
             }
             vec4 leaf = vec4(0.0);
             if (PZOPrecipE.x > 0.001) {
-                vec2 ldir = normalize(PZOPrecipC.xy + vec2(0.0001, 0.0));
                 float ld = clamp(PZOPrecipE.x * 0.22, 0.0, 0.3);
                 for (int i = 0; i < 3; i++) {
                     if (float(i) >= min(layers, 3.0)) break;
                     float k = float(i) / max(min(layers, 3.0) - 1.0, 1.0);
-                    vec4 l = pzoLeafLayer(px, k, t, ld, ldir, PZOPrecipE.z);
+                    vec4 l = pzoLeafLayer(P, k, PZOPrecipO[15 + i], t, ld);
                     leaf.rgb = mix(leaf.rgb, l.rgb, l.a / max(leaf.a + l.a, 0.001));
                     leaf.a += l.a;
                 }
             }
-            if (PZOPrecipE.y > 0.001) aSnow += pzoDriftLayer(px, t, PZOPrecipE.y, normalize(PZOPrecipC.xy + vec2(0.0001, 0.0)), PZOPrecipE.z);
+            if (PZOPrecipE.y > 0.001) aSnow += pzoDriftLayer(P, PZOPrecipE.y, dir);
             aRain *= mix(0.35, 1.0, windExposure);
             aSnow *= mix(0.56, 1.0, windExposure);
             aHail *= mix(0.70, 1.0, windExposure);

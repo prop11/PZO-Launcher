@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  * release. It only ever adds to the lists built into the jar. The last good copy is kept next to pzo_config.json and
  * used straight away at launch (and offline); the download runs on its own thread and never holds up the game.
  *
- * compat.json: {"version":1,"pacedExempt":["/3171167894/","/damnlib"],"mapLoadExempt":[]}
+ * compat.json: {"version":1,"pacedExempt":["/3171167894/","/damnlib"],"mapLoadExempt":[],"classicRenderer":[]}
  * Entries are matched like the built-in ones: a piece of the lower-cased script path.
  */
 public final class RemoteCompatList {
@@ -35,6 +35,7 @@ public final class RemoteCompatList {
 
     private static volatile String[] paced = new String[0];
     private static volatile String[] mapLoad = new String[0];
+    private static volatile String[] classic = new String[0];
     // "online", "cache" or "none"
     private static volatile String source = "none";
     private static volatile String fetchedOn = "";
@@ -57,6 +58,11 @@ public final class RemoteCompatList {
         return matches(mapLoad, lowerPath);
     }
 
+    /** Mods whose world drawing has to go the game's own way (ModDrawLists). */
+    static String[] classicRenderer() {
+        return classic;
+    }
+
     private static boolean matches(String[] list, String path) {
         for (String p : list) {
             if (path.contains(p)) return true;
@@ -70,8 +76,8 @@ public final class RemoteCompatList {
         if (on) {
             if (source.equals("none")) loadCache();
             startFetch();
-        } else if (paced.length > 0 || mapLoad.length > 0) {
-            apply(new String[0], new String[0], "none", "");
+        } else if (paced.length > 0 || mapLoad.length > 0 || classic.length > 0) {
+            apply(new String[0], new String[0], new String[0], "none", "");
         }
     }
 
@@ -184,9 +190,10 @@ public final class RemoteCompatList {
         if (!v.find() || !"1".equals(v.group(1))) return false;
         String[] p = readList(json, "pacedExempt");
         String[] m = readList(json, "mapLoadExempt");
-        if (p == null || m == null) return false;
-        apply(p, m, from, date);
-        PZOLogger.info("[CompatList] " + p.length + " paced and " + m.length + " map-load exemptions from the " + from
+        String[] c = readList(json, "classicRenderer");
+        if (p == null || m == null || c == null) return false;
+        apply(p, m, c, from, date);
+        PZOLogger.info("[CompatList] " + p.length + " paced and " + m.length + " map-load exemptions, " + c.length + " classic renderer mods from the " + from
             + " list" + (date.isEmpty() ? "" : " (" + date + ")"));
         return true;
     }
@@ -210,9 +217,10 @@ public final class RemoteCompatList {
         return out.toArray(new String[0]);
     }
 
-    private static void apply(String[] p, String[] m, String from, String date) {
+    private static void apply(String[] p, String[] m, String[] c, String from, String date) {
         paced = p;
         mapLoad = m;
+        classic = c;
         source = from;
         fetchedOn = date;
         LuaEventPatches.clearModCache();

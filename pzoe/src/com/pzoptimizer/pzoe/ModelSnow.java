@@ -3,6 +3,7 @@ package com.pzoptimizer.pzoe;
 import com.pzoptimizer.AsmSupport;
 import com.pzoptimizer.PZOLogger;
 import com.pzoptimizer.ShaderPatchHost;
+import com.pzoptimizer.pzoe.gore.GoreState;
 import com.pzoptimizer.pzoe.water.WaterAnimation;
 import com.pzoptimizer.pzoe.water.WaterSurface;
 import com.pzoptimizer.shaded.asm.Opcodes;
@@ -439,7 +440,8 @@ public final class ModelSnow {
 
     // Main thread, end of AnimatedModelInstanceRenderData.initModel: the instance's value, from its character or vehicle
     public static void initModel(AnimatedModel.AnimatedModelInstanceRenderData data, ModelInstance mi) {
-        if ((!wanted && !GoreModel.wanted) || data == null || mi == null) return;
+        if ((!wanted && !GoreModel.wanted) || data == null || mi == null
+                || com.pzoptimizer.RenderPrep.preparingCharacterModel()) return;
         try {
             Object owner = null;
             for (ModelInstance m = mi; m != null && owner == null; m = m.parent) {
@@ -551,6 +553,13 @@ public final class ModelSnow {
         if (c[20] >= 0f) send(c, 20, d, LOOK_KIND, 0f);
         if (c[26] >= 0f) modelLight((int) c[25], (int) c[26]);
         if (c[27] >= 0f) send(c, 27, d, WATER_UNIFORM, 0f);
+    }
+
+    /** Instanced zombie batch, its program bound, render thread: the light map is the same for every zombie in it. */
+    static void instancedProgram(int prog) {
+        if (!wanted) return;
+        int info = GL20.glGetUniformLocation(prog, "PZOModelLightInfo");
+        if (info >= 0) modelLight(GL20.glGetUniformLocation(prog, "PZOModelLightTex"), info);
     }
 
     /*

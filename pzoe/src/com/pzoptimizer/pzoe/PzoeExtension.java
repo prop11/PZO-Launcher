@@ -3,7 +3,9 @@ package com.pzoptimizer.pzoe;
 import com.pzoptimizer.AsmSupport;
 import com.pzoptimizer.Extension;
 import com.pzoptimizer.FoliageLod;
+import com.pzoptimizer.PZOEngineBridge;
 import com.pzoptimizer.PZOLogger;
+import com.pzoptimizer.UpdateChecker;
 import com.pzoptimizer.pzoe.gore.GoreCore;
 import com.pzoptimizer.pzoe.weather.WeatherCore;
 import com.pzoptimizer.pzoe.weather.WeatherStorm;
@@ -39,6 +41,10 @@ public final class PzoeExtension implements Extension {
 
     @Override
     public void init() {
+        String installedVersion = PZOEngineBridge.getVersion();
+        if (UpdateChecker.isNewerVersion("4.7", installedVersion)) {
+            throw new IllegalStateException("PZO Enhancements requires PZO 4.7 or newer, found " + installedVersion);
+        }
         FoliageLod.bakeWindFoliage = PixelLight::bakeWindFoliage;
         GoreFx.install();
     }
@@ -640,6 +646,28 @@ public final class PzoeExtension implements Extension {
             default:
                 return UNHANDLED;
         }
+    }
+
+    @Override
+    public boolean permitsWorkerModelPreparation() {
+        return true;
+    }
+
+    @Override
+    public void finishWorkerModelPreparation(Object data) {
+        var slot = (zombie.core.skinnedmodel.model.ModelSlotRenderData) data;
+        for (var part : slot.modelData) ModelSnow.initModel(part, part.modelInstance);
+    }
+
+    @Override
+    public void instanceProperties(Object renderData, Object properties) {
+        if (renderData instanceof zombie.core.skinnedmodel.advancedanimation.AnimatedModel.AnimatedModelInstanceRenderData d
+            && properties instanceof zombie.core.rendering.ShaderPropertyBlock props) GoreModel.instance(d, props);
+    }
+
+    @Override
+    public void instancedProgram(int program) {
+        ModelSnow.instancedProgram(program);
     }
 
     @Override

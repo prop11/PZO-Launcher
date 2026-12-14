@@ -45,15 +45,19 @@ public final class ZombieBuddyCompat {
     private static final byte[] PATCH_MARK = "me/zed_0xff/zombie_buddy/Patch".getBytes(StandardCharsets.US_ASCII);
     private static final String OWN_MOD = "ZombieBuddy";
 
-    // PZO patches that can stay next to a mod's advice on the same method. Lua Event.trigger keeps stock dispatch while
-    // such a mod is loaded (eventTriggerShared), the rest only time the method
+    // Lua events stand down at runtime. Reticle callbacks stay in place, with display fixes limited to fixed simulation.
+    // The profiler hooks and reticle trace only observe.
     private static final Set<String> ADVICE_SAFE = Set.of(
         "Lua Event.trigger",
         "IngameState profiler chunk timing",
         "IsoCell profiler chunk timing",
         "GameWindow profiler update timing",
         "GameWindow profiler render timing",
-        "GameWindow profiler save marker");
+        "GameWindow profiler save marker",
+        "fixed simulation reticle coordinates",
+        "fixed simulation reticle reset",
+        "fixed simulation aim trace",
+        "world draw simulation observation");
 
     // internal class name -> method name -> mod -> true while all of that mod's patches on it are advice
     private static final Map<String, Map<String, Map<String, Boolean>>> targets = new HashMap<>();

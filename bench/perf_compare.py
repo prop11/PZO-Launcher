@@ -6,6 +6,13 @@ Uses the same in-engine BenchmarkHarness route as fsr_compare.py, run twice on b
   stock  vanilla JVM flags, no -agentlib; PZOEntrypoint only drives the harness (stock=1 in the bench config),
          so no bytecode patch or governor is active
   pzo    the launcher JSON exactly as installed
+  pzo_drawplan_on / pzo_drawplan_off  toggle DrawPlan with CharDrawPrep off
+  pzo_chardraw_on / pzo_chardraw_off  toggle CharDrawPrep with DrawPlan and zombie instancing off
+  pzo_boneindex_on / pzo_boneindex_off  toggle the bone index lookup memo
+  pzo_shadervector_on / pzo_shadervector_off  toggle the shader vector lookup memo
+  pzo_ecslookup_on / pzo_ecslookup_off  toggle the ECS component lookup memo
+  pzo_lightmemo_on / pzo_lightmemo_off  toggle the chunk lighting vision memo
+  pzo_sightmemo_on / pzo_sightmemo_off  toggle the square visibility memo
   pzo_nocap  as pzo, with the unseen-zombie simulation cap disabled (simcap=0)
   pzo_nopuddleworkers  as pzo, with puddles built on the game thread only (puddleworkers=0)
   pzo_noanimmemo  as pzo, with animation nodes picked the stock way (animmemo=0)
@@ -70,11 +77,43 @@ def jfr_arg(run_dir):
     return "-XX:StartFlightRecording=settings=profile,filename=%s" % os.path.join(run_dir, "exit.jfr")
 
 
+LOOKUP_PRESETS = {
+    "pzo_boneindex": "boneIndexLookup",
+    "pzo_shadervector": "shaderVectorLookup",
+    "pzo_ecslookup": "ecsComponentLookup",
+    "pzo_lightmemo": "lightMemo",
+    "pzo_sightmemo": "sightMemo",
+}
+
+
 def write_launcher_json(path, original, run, run_dir, heap=None):
     data = json.loads(json.dumps(original))
     if run == "stock":
         data["vmArgs"] = list(STOCK_VM_ARGS)
     data["vmArgs"] = [a for a in data["vmArgs"] if not a.startswith("-XX:StartFlightRecording") and not a.startswith("-Dpzo.mod_paced") and not a.startswith("-Dpzo.zombie_lod")]
+    if run in ("pzo_drawplan_off", "pzo_drawplan_on"):
+        flags = ("-Dpzo.drawPlan", "-Dpzo.charDrawPrep")
+        data["vmArgs"] = [arg for arg in data["vmArgs"] if not arg.startswith(flags)]
+        data["vmArgs"] += [
+            "-Dpzo.drawPlan=" + ("true" if run == "pzo_drawplan_on" else "false"),
+            "-Dpzo.charDrawPrep=false",
+        ]
+    if run in ("pzo_chardraw_off", "pzo_chardraw_on"):
+        flags = ("-Dpzo.charDrawPrep", "-Dpzo.drawPlan", "-Dpzo.zombieModelBatch")
+        data["vmArgs"] = [arg for arg in data["vmArgs"] if not arg.startswith(flags)]
+        data["vmArgs"] += [
+            "-Dpzo.charDrawPrep=" + ("true" if run == "pzo_chardraw_on" else "false"),
+            "-Dpzo.drawPlan=false",
+            "-Dpzo.zombieModelBatch=false",
+        ]
+    lookup_run, _, lookup_mode = run.rpartition("_")
+    if lookup_run in LOOKUP_PRESETS and lookup_mode in ("off", "on"):
+        prefixes = tuple("-Dpzo." + key + "=" for key in LOOKUP_PRESETS.values())
+        data["vmArgs"] = [arg for arg in data["vmArgs"] if not arg.startswith(prefixes)]
+        data["vmArgs"] += [
+            "-Dpzo." + key + "=" + str(preset == lookup_run and lookup_mode == "on").lower()
+            for preset, key in LOOKUP_PRESETS.items()
+        ]
     if run in ("without", "pzo_without", "pzo_nopacer_nolod"):
         data["vmArgs"].append("-Dpzo.mod_paced=0")
         data["vmArgs"].append("-Dpzo.zombie_lod=0")
@@ -125,7 +164,8 @@ def main():
     ap.add_argument("--route-tiles", type=int, default=40)
     ap.add_argument("--route-speed", type=float, default=8.0)
     ap.add_argument("--timeout", type=int, default=600)
-    ap.add_argument("--runs", default="stock,pzo")
+    ap.add_argument("--runs", default="stock,pzo",
+                    help="comma-separated configurations")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--threat", action="store_true",
                     help="zombies see and attack the player (death still prevented) so AI/combat cost is measured")

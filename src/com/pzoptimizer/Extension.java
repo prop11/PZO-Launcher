@@ -40,6 +40,19 @@ public interface Extension {
     /** Return the original source when the file is unsupported. */
     default String rewriteLuaSource(String path, String source) { return source; }
 
+    /**
+     * Instanced zombie batch, render thread: put the extension's per-character model shader values for this draw into
+     * its property block, by uniform name (they become members of the instanced shader's per-instance struct).
+     */
+    default void instanceProperties(Object renderData, Object properties) {}
+
+    default boolean permitsWorkerModelPreparation() { return false; }
+
+    default void finishWorkerModelPreparation(Object slotData) {}
+
+    /** Instanced zombie batch, render thread, the instanced program bound: set what is the same for the whole batch. */
+    default void instancedProgram(int program) {}
+
     /** Lua shaderCommit: PZO committed its shader patches, commit whatever is staged here too. */
     void commit();
 

@@ -3,7 +3,6 @@ package com.pzoptimizer;
 import com.pzoptimizer.shaded.asm.Opcodes;
 import com.pzoptimizer.shaded.asm.tree.AbstractInsnNode;
 import com.pzoptimizer.shaded.asm.tree.ClassNode;
-import com.pzoptimizer.shaded.asm.tree.FieldNode;
 import com.pzoptimizer.shaded.asm.tree.InsnList;
 import com.pzoptimizer.shaded.asm.tree.InsnNode;
 import com.pzoptimizer.shaded.asm.tree.JumpInsnNode;
@@ -15,6 +14,7 @@ import gnu.trove.list.array.TIntArrayList;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicLong;
@@ -58,6 +58,7 @@ public final class WeatherTileBatcher {
 
     private static final int SLOTS = 8;
     private static final int STRIDE = 36; // position 3, colour 4, uv 2 floats, as VBORenderer.formatPositionColorUv
+    private static final int FLOATS_PER_QUAD = 4 * STRIDE / Float.BYTES;
 
     // Holder class: these handles load game classes, and the agent calls my patch methods while one of those is still
     // being defined
@@ -116,7 +117,6 @@ public final class WeatherTileBatcher {
         int cellCount;
     }
 
-    /** Per drawer and frame, written on the main thread, read on the render thread for the same render state. */
     private static final class Batch {
         final ArrayList<Tile> tiles = new ArrayList<>();
     }
@@ -304,7 +304,7 @@ public final class WeatherTileBatcher {
 
     private static final VarHandle FLOAT_BE = MethodHandles.byteArrayViewVarHandle(float[].class, java.nio.ByteOrder.BIG_ENDIAN);
     private static final VarHandle FLOAT_LE = MethodHandles.byteArrayViewVarHandle(float[].class, java.nio.ByteOrder.LITTLE_ENDIAN);
-    private static java.nio.FloatBuffer stagingFloats;
+    private static FloatBuffer stagingFloats;
     private static float[] packed = new float[0];
     private static final float[] QUAD = new float[12];
 
@@ -314,20 +314,33 @@ public final class WeatherTileBatcher {
      * the drawer's heap buffer when it has one. Same floats in the same order as before.
      */
     static ByteBuffer pack(ByteBuffer particles, int[] positions, int n, float u0, float v0, float u1, float v1) {
-        int floats = n * 4 * (STRIDE / 4);
+        int floats = n * FLOATS_PER_QUAD;
+        if (packed.length < floats) packed = new float[Math.max(floats, 1 << 14)];
+        packFloats(particles, positions, n, u0, v0, u1, v1, packed);
+        return stage(packed, floats);
+    }
+
+    private static ByteBuffer stage(float[] out, int floats) {
         if (staging == null || staging.capacity() < floats * 4) {
             staging = BufferUtils.createByteBuffer(Math.max(floats * 4, 1 << 16));
             stagingFloats = staging.asFloatBuffer();
         }
-        if (packed.length < floats) packed = new float[Math.max(floats, 1 << 14)];
-        float[] out = packed;
+        stagingFloats.clear();
+        stagingFloats.put(out, 0, floats);
+        staging.clear();
+        staging.limit(floats * 4);
+        return staging;
+    }
+
+    private static void packFloats(ByteBuffer particles, int[] positions, int count,
+                                   float u0, float v0, float u1, float v1, float[] out) {
         boolean heap = particles.hasArray() && !particles.isReadOnly();
         byte[] ba = heap ? particles.array() : null;
         int base = heap ? particles.arrayOffset() : 0;
         VarHandle vh = particles.order() == java.nio.ByteOrder.BIG_ENDIAN ? FLOAT_BE : FLOAT_LE;
         float[] q = QUAD;
         int w = 0;
-        for (int j = 0; j < n; j++) {
+        for (int j = 0; j < count; j++) {
             int p = positions[j];
             if (heap) {
                 // Same bounds as getFloat(index): it throws when index + 4 > limit
@@ -342,11 +355,6 @@ public final class WeatherTileBatcher {
             w = vertex(out, w, q[4], q[5], r, g, bl, a, u1, v1);
             w = vertex(out, w, q[6], q[7], r, g, bl, a, u0, v1);
         }
-        stagingFloats.clear();
-        stagingFloats.put(out, 0, floats);
-        staging.clear();
-        staging.limit(floats * 4);
-        return staging;
     }
 
     private static int vertex(float[] o, int w, float x, float y, float r, float g, float b, float a, float u, float v) {
@@ -443,4 +451,5 @@ public final class WeatherTileBatcher {
         startFrame.instructions.insert(reset);
         return true;
     }
+
 }

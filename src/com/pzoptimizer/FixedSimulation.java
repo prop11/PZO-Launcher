@@ -6,17 +6,21 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import zombie.GameTime;
 import zombie.GameWindow;
+import zombie.characters.CharacterInputMode;
 import zombie.characters.IsoPlayer;
 import zombie.characters.IsoZombie;
+import zombie.core.Core;
 import zombie.core.PerformanceSettings;
 import zombie.gameStates.GameStateMachine;
 import zombie.gameStates.IngameState;
+import zombie.input.AimingReticle;
 import zombie.input.Mouse;
 import zombie.iso.IsoCamera;
 import zombie.iso.IsoMovingObject;
 import zombie.iso.IsoObject;
 import zombie.iso.IsoUtils;
 import zombie.iso.IsoWorld;
+import zombie.iso.sprite.IsoReticle;
 import zombie.network.GameClient;
 import zombie.network.GameServer;
 
@@ -32,6 +36,11 @@ public final class FixedSimulation {
     private static boolean active, step = true, failed;
     private static int sample;
     private static float cameraDeltaX, cameraDeltaY;
+    private static final long NO_POINTER = Long.MIN_VALUE;
+    private static volatile long polledPointer = NO_POINTER;
+    private static long reticlePointer = NO_POINTER;
+    private static long nextAimTrace;
+    private static IsoReticle drawnReticle;
 
     private FixedSimulation() {}
 
@@ -97,12 +106,73 @@ public final class FixedSimulation {
             clock.reset();
         }
         step = !active || clock.advance(System.nanoTime());
-        // The step sets them again if they're still wanted
-        if (step) cleared.clear();
+        if (step) clearStepVisuals();
     }
 
     public static boolean shouldStep() {
         return step;
+    }
+
+    static void clearStepVisuals() {
+        cleared.clear();
+        if (drawnReticle != null) {
+            drawnReticle.setChance(0);
+            drawnReticle.setAimPenalty(100);
+            drawnReticle = null;
+        }
+    }
+
+    public static boolean deferReticleReset(IsoReticle reticle, int playerIndex) {
+        if (!active || playerIndex != 0) return false;
+        drawnReticle = reticle;
+        return true;
+    }
+
+    public static void sampleReticlePointer() {
+        // The render thread owns the cursor sample. Reading X/Y leaves buttons and the wheel in the stock cache.
+        if (!org.lwjglx.input.Mouse.isCreated()) {
+            polledPointer = NO_POINTER;
+            return;
+        }
+        int x = org.lwjglx.input.Mouse.getX();
+        int y = org.lwjglx.input.Mouse.getY();
+        polledPointer = ((long) x << 32) | Integer.toUnsignedLong(y);
+    }
+
+    public static int reticleX(int playerIndex) {
+        int stock = AimingReticle.getXA(playerIndex);
+        return playerIndex == 0 && reticlePointer != NO_POINTER && stock == Mouse.getXA()
+            ? (int) (reticlePointer >> 32) : stock;
+    }
+
+    public static int reticleY(int playerIndex) {
+        int stock = AimingReticle.getYA(playerIndex);
+        return playerIndex == 0 && reticlePointer != NO_POINTER && stock == Mouse.getYA()
+            ? Core.getInstance().getScreenHeight() - (int) reticlePointer - 1 : stock;
+    }
+
+    public static void traceAim(int playerIndex, float chance, float penalty, boolean valid, float spread) {
+        if (playerIndex != 0) return;
+        long now = System.nanoTime();
+        if (nextAimTrace != 0 && now - nextAimTrace < 0) return;
+        IsoPlayer player = IsoPlayer.players[0];
+        if (player == null || !player.isAiming() || !player.isAimingFirearmEquipped()) return;
+        nextAimTrace = now + 250_000_000L;
+        int targetId = -1;
+        float nearest = Float.MAX_VALUE;
+        for (var hit : player.getHitInfoList()) {
+            var target = hit.getObject();
+            if ((target instanceof IsoZombie || target instanceof IsoPlayer) && hit.distSq < nearest) {
+                nearest = hit.distSq;
+                targetId = target.getID();
+            }
+        }
+        PZOLogger.info("[Fixed simulation aim] active=" + active + " step=" + step
+            + " delay=" + player.getAimingDelay() + " recoil=" + player.getRecoilDelay()
+            + " racking=" + player.getVariableBoolean("isracking") + " movement=" + player.getBeenMovingFor()
+            + " chance=" + chance + " penalty=" + penalty + " candidate=" + targetId + " valid=" + valid
+            + " spread=" + spread + " input=" + AimingReticle.getXA(0) + "," + AimingReticle.getYA(0)
+            + " draw=" + reticleX(0) + "," + reticleY(0));
     }
 
     /** The stock right-button hold timer reads the frame multiplier while input is polled. */
@@ -213,6 +283,9 @@ public final class FixedSimulation {
     private record Once(IsoObject object, int player, boolean outline) {}
 
     public static void renderState(GameStateMachine states) {
+        var player = active ? IsoPlayer.players[0] : null;
+        reticlePointer = player != null && player.getInputMode() == CharacterInputMode.KEYBOARD
+            && !Core.isUseGameViewport() ? polledPointer : NO_POINTER;
         if (active && !step) showClearedAgain();
         if (!active || poses.isEmpty()) {
             states.render();

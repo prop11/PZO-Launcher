@@ -73,6 +73,8 @@ public final class GameThreadPatches {
     private static final int LIGHT_SWITCH_FRAMES = 10;
     private static final long HANDOFF_BUDGET_NS = 4_000_000L;
     private static final long HANDOFF_DRIVING_BUDGET_NS = 12_000_000L;
+    private static final long HEAVY_HANDOFF_NS = 2_000_000L;
+    private static final long HANDOFF_PRESSURE_NS = 16_000_000L;
 
     private GameThreadPatches() {}
 
@@ -450,6 +452,12 @@ public final class GameThreadPatches {
 
     private static long handoffStart;
     private static int handoffsThisFrame;
+    private static final ThreadLocal<HandoffActivity> handoffActivity = ThreadLocal.withInitial(HandoffActivity::new);
+
+    private static final class HandoffActivity {
+        long lastHeavy;
+        boolean seenHeavy;
+    }
 
     // Called once a frame with stock's hand-off count
     public static int handoffBegin(int stockCount) {
@@ -468,6 +476,25 @@ public final class GameThreadPatches {
         if (System.nanoTime() - handoffStart < (driving ? HANDOFF_DRIVING_BUDGET_NS : HANDOFF_BUDGET_NS)) return count;
         handoffsDeferred.addAndGet(count);
         return 0;
+    }
+
+    public static void measuredChunkHandoff(IsoChunk chunk) {
+        chunk.doLoadGridsquare();
+        long now = System.nanoTime();
+        recordHandoff(now - handoffStart, now);
+    }
+
+    static void recordHandoff(long elapsed, long now) {
+        if (elapsed < HEAVY_HANDOFF_NS) return;
+        var activity = handoffActivity.get();
+        activity.lastHeavy = now;
+        activity.seenHeavy = true;
+    }
+
+    public static boolean recentHeavyHandoff(long now) {
+        var activity = handoffActivity.get();
+        long age = now - activity.lastHeavy;
+        return activity.seenHeavy && age >= 0 && age < HANDOFF_PRESSURE_NS;
     }
 
     // IsoChunkMap.calculateZExtentsForChunkMap: "this.chunksSwapA.length" -> chunkGridWidth, in that method only
@@ -526,6 +553,10 @@ public final class GameThreadPatches {
         m.instructions.insert(secondStore, begin);
         m.instructions.insertBefore(loopTest,
             new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/GameThreadPatches", "handoffContinue", "(I)I", false));
+        if (LaunchOptimization.DRAW_PLAN.enabled()) {
+            AsmSupport.redirectCalls(m, "zombie/iso/IsoChunk", "doLoadGridsquare", "()V",
+                "com/pzoptimizer/GameThreadPatches", "measuredChunkHandoff", "(Lzombie/iso/IsoChunk;)V");
+        }
         return true;
     }
 }

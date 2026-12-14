@@ -539,6 +539,44 @@ public final class GoreModel {
         sent.put(prog, v);
     }
 
+    /**
+     * Instanced zombie batch, render thread: the same values upload sends, written into the zombie's own instance
+     * slot. Every slot gets all of them, so nothing carries over from the zombie drawn before and endShader has
+     * nothing to undo.
+     */
+    static void instance(AnimatedModel.AnimatedModelInstanceRenderData d, zombie.core.rendering.ShaderPropertyBlock props) {
+        if (!wanted || d == null) return;
+        float[] v = ZERO;
+        ShaderParameter p = d.properties.GetParameter(DATA);
+        if (p != null && p.GetValue() instanceof float[] f && f.length == ZERO.length) v = f;
+        vec4s(props, "PZOWound", v, 0, 8);
+        vec4s(props, "PZOGoreInfo", v, 32, 1);
+        vec4s(props, "PZOGoreCut", v, 36, 1);
+        vec4s(props, "PZOHeadPivot", v, HEAD_PIVOT, 1);
+        vec4s(props, "PZOStump", v, STUMPS, MAX_STUMPS * 2);
+        vec4s(props, "PZOBodyFx", v, BODY_FX, 1);
+        vec4s(props, "PZOFlowOrigin", v, FLOW, 1);
+        vec4s(props, "PZOImpact", v, POINTS, GoreState.MAX_WOUNDS);
+        vec4s(props, "PZOSquash", v, SQUASH, 1);
+        vec4s(props, "PZOFlinch", v, FLINCH, 2);
+    }
+
+    // count vec4s from v[at..]; a member the live shader doesn't have is skipped
+    private static void vec4s(zombie.core.rendering.ShaderPropertyBlock props, String name, float[] v, int at, int count) {
+        ShaderParameter p = props.GetParameter(name);
+        if (p == null) return;
+        Object o = p.GetValue();
+        if (o instanceof org.lwjgl.util.vector.Vector4f one && count == 1) {
+            one.set(v[at], v[at + 1], v[at + 2], v[at + 3]);
+        } else if (o instanceof org.lwjgl.util.vector.Vector4f[] arr) {
+            for (int i = 0; i < count && i < arr.length; i++) {
+                int k = at + i * 4;
+                if (arr[i] == null) arr[i] = new org.lwjgl.util.vector.Vector4f();
+                arr[i].set(v[k], v[k + 1], v[k + 2], v[k + 3]);
+            }
+        }
+    }
+
     /** Clear geometry effects before another draw can use this shared shader without the model hook. */
     public static void endShader(Shader shader) {
         if (geometryProg < 0 || shader.getID() != geometryProg) return;
