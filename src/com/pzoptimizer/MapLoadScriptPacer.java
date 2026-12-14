@@ -651,11 +651,9 @@ public final class MapLoadScriptPacer {
     private static void run(Handler h, Object[] params, String event) {
         LuaEventPatches.enter(event);
         try {
-            LuaEventPatches.call(h.caller, h.thread, h.closure, params);
+            LuaEventPatches.call(h.caller, h.thread, h.closure, params, event);
         } catch (Throwable t) {
             PZOLogger.warn("[MapLoadScriptPacer] held " + event + " handler failed: " + t);
-        } finally {
-            LuaEventPatches.exit();
         }
     }
 

@@ -46,9 +46,7 @@ public final class LuaEventPatches {
 
     private static final ConcurrentHashMap<String, String> labels = new ConcurrentHashMap<>();
 
-    // Game thread only (Lua runs there). A handler can fire another event, so the current name is a stack
-    private static final String[] eventStack = new String[64];
-    private static int depth;
+    // Benchmark timings collected on the game thread.
     private static final Map<String, long[]> handlerTimes = new HashMap<>(); // key -> {nanos, calls}
 
     // 60 Hz pacing for mod events (main thread only). Each handler has a schedule that moves on by one period per run,
@@ -173,20 +171,9 @@ public final class LuaEventPatches {
         }
         if (ModChecks.baselineDue != 0 && "OnTick".equals(name)) ModChecks.baselineTick();
         else if ("OnGameStart".equals(name)) ModChecks.gameStarted();
-        if (depth < eventStack.length) eventStack[depth] = name;
-        depth++;
     }
 
-    public static void exit() {
-        if (depth > 0) depth--;
-    }
-
-    /**
-     * Between frames no event is running. An enter that lost its exit (an Error thrown out of trigger) would
-     * otherwise stay counted for the rest of the session, and 64 of those switch every pacer off.
-     */
     static void frameEnd() {
-        depth = 0;
         if (!timedQueue.isEmpty()) drainTimed(TIMED_BUDGET_NS);
     }
 
@@ -211,13 +198,7 @@ public final class LuaEventPatches {
                 continue;
             }
             timedRun++;
-            if (depth < eventStack.length) eventStack[depth] = d.event();
-            depth++;
-            try {
-                invoke(d.event(), d.caller(), d.thread(), d.closure(), d.params());
-            } finally {
-                if (depth > 0) depth--;
-            }
+            invoke(d.event(), d.caller(), d.thread(), d.closure(), d.params());
         }
     }
 
@@ -341,9 +322,7 @@ public final class LuaEventPatches {
     }
 
     public static void call(se.krka.kahlua.integration.LuaCaller caller, se.krka.kahlua.vm.KahluaThread thread, Object closure,
-                            Object[] params) {
-        String event = depth > 0 && depth <= eventStack.length ? eventStack[depth - 1] : "?";
-
+                            Object[] params, String event) {
         // A loaded ZombieBuddy mod hooks Event.trigger too (pacing broke a 3D camera mod's left click, #41): every
         // callback runs as stock, only the profiler still times it
         if (ZombieBuddyCompat.eventTriggerShared) {
@@ -475,8 +454,10 @@ public final class LuaEventPatches {
             } else if (insn instanceof MethodInsnNode mi && mi.getOpcode() == Opcodes.INVOKEVIRTUAL
                     && "se/krka/kahlua/integration/LuaCaller".equals(mi.owner) && "protectedCallVoid".equals(mi.name)
                     && "(Lse/krka/kahlua/vm/KahluaThread;Ljava/lang/Object;[Ljava/lang/Object;)V".equals(mi.desc)) {
+                trigger.instructions.insertBefore(mi, new VarInsnNode(Opcodes.ALOAD, 0));
+                trigger.instructions.insertBefore(mi, new FieldInsnNode(Opcodes.GETFIELD, node.name, "name", "Ljava/lang/String;"));
                 MethodInsnNode c = new MethodInsnNode(Opcodes.INVOKESTATIC, self, "call",
-                    "(Lse/krka/kahlua/integration/LuaCaller;Lse/krka/kahlua/vm/KahluaThread;Ljava/lang/Object;[Ljava/lang/Object;)V", false);
+                    "(Lse/krka/kahlua/integration/LuaCaller;Lse/krka/kahlua/vm/KahluaThread;Ljava/lang/Object;[Ljava/lang/Object;Ljava/lang/String;)V", false);
                 trigger.instructions.set(mi, c);
                 insn = c;
                 calls++;
@@ -493,17 +474,11 @@ public final class LuaEventPatches {
             }
         }
         if (calls == 0) return false;
-        // Event name pushed on entry and popped before every return; the callbacks run inside so they see this event
         com.pzoptimizer.shaded.asm.tree.InsnList pre = new com.pzoptimizer.shaded.asm.tree.InsnList();
         pre.add(new VarInsnNode(Opcodes.ALOAD, 0));
         pre.add(new FieldInsnNode(Opcodes.GETFIELD, node.name, "name", "Ljava/lang/String;"));
         pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, self, "enter", "(Ljava/lang/String;)V", false));
         trigger.instructions.insert(pre);
-        for (AbstractInsnNode insn = trigger.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            if (insn.getOpcode() == Opcodes.IRETURN) {
-                trigger.instructions.insertBefore(insn, new MethodInsnNode(Opcodes.INVOKESTATIC, self, "exit", "()V", false));
-            }
-        }
         PZOLogger.info("[LuaEventPatches] Event.trigger: " + calls + " callback calls, " + scans + " registration scans, " + labelsFound + " profiler labels");
         return true;
     }
