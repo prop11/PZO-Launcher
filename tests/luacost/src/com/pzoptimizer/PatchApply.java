@@ -15,6 +15,8 @@ public final class PatchApply {
             bad += one(zip, "zombie/Lua/LuaManager", LuaCostPatch::patchLuaInit);
             bad += one(zip, "zombie/gameStates/GameLoadingState", LuaCostPatch::patchGameLoading);
             bad += one(zip, "zombie/Lua/LuaManager$GlobalObject", LuaCostPatch::patchSendCommands);
+            bad += one(zip, "zombie/Lua/LuaManager$GlobalObject", DiskIOPacerPatch::patchFileWriters);
+            bad += one(zip, "zombie/Lua/LuaManager$GlobalObject", n -> LuaCostPatch.patchSendCommands(n) & DiskIOPacerPatch.patchFileWriters(n));
             bad += one(zip, "zombie/GameWindow", n -> LiveProfiler.patchLogic(n) & LiveProfiler.patchRender(n));
             bad += one(zip, "zombie/Lua/Event", LuaEventPatches::patchEvent);
         }

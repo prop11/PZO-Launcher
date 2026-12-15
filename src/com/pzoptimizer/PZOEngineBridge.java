@@ -621,19 +621,6 @@ public class PZOEngineBridge {
         } catch (Throwable ignored) {}
     }
 
-    public static boolean shouldThrottleDiskWrite(String filename, boolean append) {
-        return DiskIOPacer.shouldThrottle(filename, append);
-    }
-
-    public static Object getDummyFileWriter() {
-        try {
-            Method m = DiskIOPacer.class.getMethod("getDummyFileWriter");
-            return m.invoke(null);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     private static String readLastLines(File file, int maxLines) {
         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
             long fileLen = raf.length();
@@ -2138,29 +2125,6 @@ public class PZOEngineBridge {
                                 "end\n" +
                                 "if Events and Events.OnResolutionChange then Events.OnResolutionChange.Add(pzoOnResolutionChange) end\n" +
                                 "addPZOSettingsTab()\n" +
-                                "if getFileWriter and not _G.pzoFileWriterHooked then\n" +
-                                "    _G.pzoFileWriterHooked = true\n" +
-                                "    local orig_gfw = getFileWriter\n" +
-                                "    getFileWriter = function(filename, createIfNull, append)\n" +
-                                "        if PZOEngineBridge and PZOEngineBridge.shouldThrottleDiskWrite and PZOEngineBridge.shouldThrottleDiskWrite(filename, append) then\n" +
-                                "            local dummy = PZOEngineBridge.getDummyFileWriter()\n" +
-                                "            if dummy then return dummy end\n" +
-                                "        end\n" +
-                                "        return orig_gfw(filename, createIfNull, append)\n" +
-                                "    end\n" +
-                                "end\n" +
-                                "if getModFileWriter and not _G.pzoModFileWriterHooked then\n" +
-                                "    _G.pzoModFileWriterHooked = true\n" +
-                                "    local orig_gmfw = getModFileWriter\n" +
-                                "    getModFileWriter = function(modId, filename, createIfNull, append)\n" +
-                                "        local key = tostring(modId) .. '/' .. tostring(filename)\n" +
-                                "        if PZOEngineBridge and PZOEngineBridge.shouldThrottleDiskWrite and PZOEngineBridge.shouldThrottleDiskWrite(key, append) then\n" +
-                                "            local dummy = PZOEngineBridge.getDummyFileWriter()\n" +
-                                "            if dummy then return dummy end\n" +
-                                "        end\n" +
-                                "        return orig_gmfw(modId, filename, createIfNull, append)\n" +
-                                "    end\n" +
-                                "end\n" +
                                 "if MPOptim and MPOptim.Config and MPOptim.Config.Load and MPOptim.Config.SyncToEngine then\n" +
                                 "    MPOptim.Config.Load()\n" +
                                 "    MPOptim.Config.SyncToEngine()\n" +

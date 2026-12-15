@@ -1616,7 +1616,12 @@ public class PZOptimAgent {
                 if (go != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched sendClientCommand / sendServerCommand: the profiler counts mods' network commands");
                 }
-                return go;
+                byte[] fw = AsmSupport.transform(go != null ? go : classfileBuffer, loader, "LuaManager.GlobalObject file writers",
+                    DiskIOPacerPatch::patchFileWriters);
+                if (fw != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched getFileWriter: rapid heartbeat file rewrites are throttled");
+                }
+                return fw != null ? fw : go;
             }
             if ("zombie/Lua/Event".equals(className) && classfileBuffer != null) {
                 byte[] ev = AsmSupport.transform(classfileBuffer, loader, "Lua Event.trigger", LuaEventPatches::patchEvent);
