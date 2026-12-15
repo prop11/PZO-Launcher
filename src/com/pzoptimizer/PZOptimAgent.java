@@ -1432,6 +1432,9 @@ public class PZOptimAgent {
                 }
                 byte[] lists = AsmSupport.transform(gw != null ? gw : classfileBuffer, loader, "GameWindow mod drawing lists", ModDrawListsPatch::patchWindow);
                 if (lists != null) gw = lists;
+                byte[] prewarm = AsmSupport.transform(gw != null ? gw : classfileBuffer, loader,
+                    "GameWindow body atlas prewarm", BodyAtlasPrewarmPatch::patchWindow);
+                if (prewarm != null) gw = prewarm;
                 return gw != null ? gw : classfileBuffer;
             }
             if ("zombie/iso/PlayerCamera".equals(className) && classfileBuffer != null) {
