@@ -54,6 +54,13 @@ public class EngineThreadGovernor {
     private static volatile boolean governorsOn = false;
     private static final java.util.concurrent.atomic.AtomicBoolean queueHookStarted = new java.util.concurrent.atomic.AtomicBoolean();
 
+    public static void prewarmBodyAtlas() {
+        if (!governorsOn) return;
+        try {
+            BodyAtlasPrewarmGovernor.onFrameTick();
+        } catch (Throwable ignored) {}
+    }
+
     /** Only the main loop wrapper, for GameThreadQueue and the benchmark tick: no governors, pacing or thread tuning. */
     public static void initializeQueueOnly(String why) {
         if (!initialized.compareAndSet(false, true)) {
@@ -292,17 +299,7 @@ public class EngineThreadGovernor {
                                     return;
                                 }
                                 ChunkIngestionPacer.onFrameBoundary(fc);
-                                if (zombie.GameProfiler.isRunning()) {
-                                    zombie.GameProfiler gp = zombie.GameProfiler.getInstance();
-                                    gp.startFrame("PZO_FrameTick");
-                                    try {
-                                        FrameDropDiagnosticEngine.onFrameTick();
-                                    } finally {
-                                        gp.endFrame();
-                                    }
-                                } else {
-                                    FrameDropDiagnosticEngine.onFrameTick();
-                                }
+                                FrameDropDiagnosticEngine.onFrameTick();
                                 PopmanGovernor.onFrameBoundary(fc);
                                 VRRDisplayGovernor.detectMonitorRefreshRate();
                                 paceToNextFrame();

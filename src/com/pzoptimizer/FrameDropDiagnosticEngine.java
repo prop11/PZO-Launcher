@@ -213,7 +213,6 @@ public final class FrameDropDiagnosticEngine {
 
         LiveProfiler.onFrame(deltaNanos);
         ZombieLodGovernor.recordFrameStep(deltaNanos);
-        BodyAtlasPrewarmGovernor.onFrameTick();
         WorldUpscalerGovernor.updateDynamicScale(deltaNanos, ZombieLodGovernor.getTargetFps());
 
         double frameTimeMs = deltaNanos / 1_000_000.0;

@@ -1,4 +1,4 @@
-"""Offline check: body sprites are prepared in the world only, and the Intel flush lands in the real RenderJob.
+"""Offline check: body sprites are prepared in the world, inside the stock profiler frame, with the Intel flush.
 
 python tests/bodyatlas/run.py --game "K:/SteamLibrary/steamapps/common/ProjectZomboid" --jdk "C:/Program Files/Java/jdk-26.0.2.1" --engine bin
 """
@@ -24,7 +24,7 @@ def main():
         run([javac, "-nowarn", "-d", str(stubs), *map(str, sorted((here / "stubs").rglob("*.java")))], check=True)
         src = here / "src" / "com" / "pzoptimizer"
         bad = 0
-        for name, world in (("PrewarmCheck", str(stubs)), ("FlushCheck", game)):
+        for name, world in (("PrewarmCheck", str(stubs)), ("PrewarmPatchCheck", game), ("FlushCheck", game)):
             cp = os.pathsep.join([world, engine])
             run([javac, "-nowarn", "-cp", cp, "-d", str(classes), str(src / f"{name}.java")], check=True)
             bad |= run([java, "-Xverify:all", f"-Duser.home={tmp}", "-cp", os.pathsep.join([str(classes), cp]), f"com.pzoptimizer.{name}"], cwd=tmp).returncode
