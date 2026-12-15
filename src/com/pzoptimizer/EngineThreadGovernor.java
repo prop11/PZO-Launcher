@@ -292,7 +292,17 @@ public class EngineThreadGovernor {
                                     return;
                                 }
                                 ChunkIngestionPacer.onFrameBoundary(fc);
-                                FrameDropDiagnosticEngine.onFrameTick();
+                                if (zombie.GameProfiler.isRunning()) {
+                                    zombie.GameProfiler gp = zombie.GameProfiler.getInstance();
+                                    gp.startFrame("PZO_FrameTick");
+                                    try {
+                                        FrameDropDiagnosticEngine.onFrameTick();
+                                    } finally {
+                                        gp.endFrame();
+                                    }
+                                } else {
+                                    FrameDropDiagnosticEngine.onFrameTick();
+                                }
                                 PopmanGovernor.onFrameBoundary(fc);
                                 VRRDisplayGovernor.detectMonitorRefreshRate();
                                 paceToNextFrame();
