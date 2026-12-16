@@ -6,6 +6,7 @@ enum LaunchOptimization {
     AMBIENT_ZONE_SCAN("AmbientZoneScan", "disableAmbientZoneScan", true),
     ASSET_PIXEL_DECODE("AssetPixelDecode", "disableAssetPixelDecode", true),
     ZOMBIE_MODEL_BATCH("ZombieModelBatch", "zombieModelBatch", true, true),
+    ZOMBIE_FRAME_PALETTE("ZombieFramePalette", "zombieFramePalette", false),
     RESIDENT_PUDDLES("ResidentPuddles", "residentPuddles", false),
     HALF_RESOLUTION_FOG("HalfResolutionFog", "halfResolutionFog", false),
     // Takes over from HalfResolutionFog when both are on
@@ -41,8 +42,13 @@ enum LaunchOptimization {
     NO_LOAD_FADE("NoLoadFade", "noLoadFade", false),
     NO_INTRO_WAIT("NoIntroWait", "noIntroWait", false),
     OFFSCREEN_ZOMBIE_TIER("OffscreenZombieTier", "offscreenZombieTier", false),
+    ZOMBIE_BAKED_POSE("ZombieBakedPose", "zombieBakedPose", false),
+    LUA_NUMERIC_TIER("LuaNumericTier", "luaNumericTier", false),
+    ZOMBIE_ANIMATION_LOD("ZombieAnimationLod", "zombieAnimationLod", false),
     ZOMBIE_IMPOSTORS("ZombieImpostors", "zombieImpostors", false),
     SPRITE_QUAD_WRITER("SpriteQuadWriter", "spriteQuadWriter", false),
+    SPRITE_OPENGL_BACKEND("SpriteOpenGLBackend", "spriteOpenGLBackend", false),
+    CHUNK_OPENGL_BACKEND("ChunkOpenGLBackend", "chunkOpenGLBackend", false),
     // Written into ProjectZomboid64.json for the next launch, only on Java 25 or newer (JvmRuntime)
     COMPACT_HEADERS("CompactHeaders", "compactHeaders", false),
     MOD_LUA_PERFORMANCE("ModLuaPerformance", "modLuaPerformance", true, true),
@@ -76,6 +82,10 @@ enum LaunchOptimization {
             }
         }
         return false;
+    }
+
+    static boolean bakedPosesEnabled() {
+        return ZOMBIE_FRAME_PALETTE.enabled() && ZOMBIE_BAKED_POSE.enabled();
     }
 
     static void capture() {

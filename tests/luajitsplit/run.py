@@ -28,6 +28,7 @@ def main():
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--alife", type=Path)
     parser.add_argument("--speed", action="store_true")
+    parser.add_argument("--numeric-speed", action="store_true")
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     game_jar = args.game / "projectzomboid.jar"
@@ -67,6 +68,11 @@ def main():
                     print("    " + l.strip())
                 if bad:
                     failed += 1
+            if mode == ["numeric-speed"]:
+                fixture = next((line.partition(": ")[2] for line in lines if line.startswith("Numeric fixture class: ")), "")
+                c2 = [line for line in jit_lines if fixture and fixture in line
+                      and re.match(r"^\s*\d+\s+\d+\s+[%!sbn ]*4\s+", line)]
+                print("  C2: %d compilations for the optimized fixture" % len(c2))
             if r.returncode != 0:
                 failed += 1
 
@@ -75,6 +81,12 @@ def main():
         check("parity, call-only hook (Prototype loaded before PZO)", ["-Dpzo.luajit.callHook=true"], ["parity"], False)
         check("parity, pieces of 1500 bytes", ["-Dpzo.luajit.piece=1500"], ["parity"], True)
         check("parity, pieces of 200 bytes (loops cut too)", ["-Dpzo.luajit.piece=200"], ["parity"], False)
+        numeric = ["-Dpzo.luaNumericTier=true", "-Dpzo.luajit.numericDiagnostics=true", "-Xverify:all"]
+        check("numeric tier, deterministic promotion", numeric, ["numeric"], True)
+        check("numeric tier, split regions", [*numeric, "-Dpzo.luajit.piece=1500"], ["numeric"], True)
+        check("numeric tier, full parity", ["-Dpzo.luaNumericTier=true", "-Dpzo.luajit.piece=1500"], ["parity"], True)
+        if args.numeric_speed:
+            check("synthetic numeric tier timing", [], ["numeric-speed"], True)
         if args.alife:
             check("A-Life functions", [], ["alife", str(args.alife.resolve())], False)
         if args.speed:

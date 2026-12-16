@@ -110,6 +110,10 @@ final class LuaSource {
         return origin == null ? readStatic(Api.CURRENT_PATH) : read(Api.ORIGIN_PATH, origin);
     }
 
+    static String prototypeModId(Prototype prototype) {
+        return modId(read(Api.ORIGIN, prototype));
+    }
+
     static String modId(Object origin) {
         return read(Api.ORIGIN_MOD, origin);
     }

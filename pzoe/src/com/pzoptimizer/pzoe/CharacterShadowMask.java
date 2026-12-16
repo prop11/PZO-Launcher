@@ -12,12 +12,12 @@ import org.lwjgl.opengl.GL30;
 final class CharacterShadowMask {
     static final int SQUARES_PER_CHUNK = 8;
     static final int CHUNKS = 10;
-    static final int TEXELS_PER_SQUARE = 4;
+    // The chunk shader uses normalized UVs based on these coordinates at either physical resolution.
+    static final int SHADER_COORDS_PER_SQUARE = 4;
     static final int BASE_LEVEL = -32, WORLD_LEVELS = 64;
-    private static final int PAGE = SQUARES_PER_CHUNK * TEXELS_PER_SQUARE;
-    private static final int SIDE = CHUNKS * PAGE;
     private static final int COLS = 4;
     private static final int ROWS = (CharShadows.MAX + COLS - 1) / COLS;
+    private static final int HIGH_RESOLUTION = 8;
     private static int textureUnit;
 
     static int textureUnit() {
@@ -29,10 +29,20 @@ final class CharacterShadowMask {
     private final int[] slots = new int[WORLD_LEVELS];
     private final int[] minX = new int[WORLD_LEVELS], minY = new int[WORLD_LEVELS];
     private final int[] maxX = new int[WORLD_LEVELS], maxY = new int[WORLD_LEVELS];
-    private final byte[] pixels = new byte[SIDE * SIDE * 2];
-    private final ByteBuffer upload = BufferUtils.createByteBuffer(pixels.length);
+    private final int texelsPerSquare, page, side;
+    private final byte[] pixels;
+    private final ByteBuffer upload;
     private CharShadows.Snapshot current;
     private int texture;
+
+    CharacterShadowMask(int maxTextureSize) {
+        int highSide = HIGH_RESOLUTION * SQUARES_PER_CHUNK * CHUNKS;
+        texelsPerSquare = maxTextureSize >= highSide * Math.max(COLS, ROWS) ? HIGH_RESOLUTION : SHADER_COORDS_PER_SQUARE;
+        page = texelsPerSquare * SQUARES_PER_CHUNK;
+        side = page * CHUNKS;
+        pixels = new byte[side * side * 2];
+        upload = BufferUtils.createByteBuffer(pixels.length);
+    }
 
     int texture() {
         return texture;
@@ -87,19 +97,20 @@ final class CharacterShadowMask {
                 int z = Long.numberOfTrailingZeros(levels);
                 slots[z] = slot;
                 // Pad for bilinear filtering and keep RG8 rows aligned even with eight-byte unpack alignment.
-                int x0 = Math.max(0, minX[z] * PAGE - 4), y0 = Math.max(0, minY[z] * PAGE - 4);
-                int x1 = Math.min(SIDE, (maxX[z] + 1) * PAGE + 4);
-                int y1 = Math.min(SIDE, (maxY[z] + 1) * PAGE + 4);
+                int x0 = Math.max(0, minX[z] * page - texelsPerSquare), y0 = Math.max(0, minY[z] * page - texelsPerSquare);
+                int x1 = Math.min(side, (maxX[z] + 1) * page + texelsPerSquare);
+                int y1 = Math.min(side, (maxY[z] + 1) * page + texelsPerSquare);
                 int width = x1 - x0, bytes = width * (y1 - y0) * 2;
                 Arrays.fill(pixels, 0, bytes, (byte) 0);
                 for (int i = 0; i < snapshot.count() * stride; i += stride) {
                     if ((int) data[i + 2] - BASE_LEVEL != z) continue;
                     if (data[i + 7] < 0f) stampBox(data, i, x0, y0, x1, y1);
-                    else stamp(data, i, x0, y0, x1, y1);
+                    else if (data[i + 10] == CharShadows.ANIMAL) stampAnimal(data, i, x0, y0, x1, y1);
+                    else stampHumanoid(data, i, x0, y0, x1, y1);
                 }
                 upload.clear();
                 upload.put(pixels, 0, bytes).flip();
-                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, (slot % COLS) * SIDE + x0, (slot / COLS) * SIDE + y0,
+                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, (slot % COLS) * side + x0, (slot / COLS) * side + y0,
                     width, y1 - y0, GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, upload);
                 slot++;
             }
@@ -114,14 +125,78 @@ final class CharacterShadowMask {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
-        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RG8, COLS * SIDE, ROWS * SIDE, 0, GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_RG8, COLS * side, ROWS * side, 0, GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, (ByteBuffer) null);
     }
 
     private static int chunk(float offset) {
         return Math.min(CHUNKS - 1, Math.max(0, (int) Math.floor(offset / SQUARES_PER_CHUNK)));
     }
 
-    private void stamp(float[] data, int i, int x0, int y0, int x1, int y1) {
+    private void stampHumanoid(float[] data, int i, int x0, int y0, int x1, int y1) {
+        float fx = data[i + 8], fy = data[i + 9];
+        float sideX = -fy, sideY = fx;
+        boolean prone = data[i + 10] == CharShadows.PRONE;
+        boolean crouched = data[i + 10] == CharShadows.CROUCHED;
+        float feet = prone ? -0.31f : 0f;
+        float lean = prone ? 0.70f : crouched ? 0.18f : 0.04f;
+        float footX = fx * feet, footY = fy * feet;
+        float reachX = data[i + 4] * data[i + 11] + fx * lean;
+        float reachY = data[i + 5] * data[i + 11] + fy * lean;
+        float hipX = footX + reachX * 0.43f, hipY = footY + reachY * 0.43f;
+        float shoulderX = footX + reachX * 0.71f, shoulderY = footY + reachY * 0.71f;
+        float headX = footX + reachX * 0.91f, headY = footY + reachY * 0.91f;
+        for (int limbSide = -1; limbSide <= 1; limbSide += 2) {
+            float sx = sideX * limbSide, sy = sideY * limbSide;
+            stampCapsule(data, i, x0, y0, x1, y1, footX + sx * 0.16f, footY + sy * 0.16f,
+                hipX + sx * 0.07f, hipY + sy * 0.07f, 0.095f);
+            stampCapsule(data, i, x0, y0, x1, y1, shoulderX + sx * 0.14f, shoulderY + sy * 0.14f,
+                hipX + sx * 0.22f, hipY + sy * 0.22f, 0.075f);
+        }
+        stampCapsule(data, i, x0, y0, x1, y1, hipX, hipY, shoulderX, shoulderY, 0.175f);
+        stampCapsule(data, i, x0, y0, x1, y1, shoulderX, shoulderY, headX, headY, 0.075f);
+        stampCapsule(data, i, x0, y0, x1, y1, headX, headY, headX, headY, 0.11f);
+    }
+
+    private void stampCapsule(float[] data, int i, int x0, int y0, int x1, int y1,
+            float ax, float ay, float bx, float by, float radius) {
+        float x = data[i], y = data[i + 1], limit = data[i + 3];
+        float dx = data[i + 4], dy = data[i + 5];
+        boolean local = data[i + 6] < 0f;
+        float darkness = Math.abs(data[i + 6]) * 255f;
+        float edge = 0.5f / texelsPerSquare;
+        float outer = radius + edge, inner = Math.max(0f, radius - edge);
+        float outerSq = outer * outer, innerSq = inner * inner;
+        int left = Math.max(x0, (int) Math.floor((x + Math.min(ax, bx) - outer) * texelsPerSquare));
+        int right = Math.min(x1, (int) Math.ceil((x + Math.max(ax, bx) + outer) * texelsPerSquare));
+        int top = Math.max(y0, (int) Math.floor((y + Math.min(ay, by) - outer) * texelsPerSquare));
+        int bottom = Math.min(y1, (int) Math.ceil((y + Math.max(ay, by) + outer) * texelsPerSquare));
+        float ux = bx - ax, uy = by - ay;
+        float inverseLengthSq = 1f / Math.max(1e-5f, ux * ux + uy * uy);
+        float maxTipFade = local ? 0.14f : 0.37f;
+        float tipFade = maxTipFade / Math.max(0.1f, data[i + 11]);
+        for (int py = top; py < bottom; py++) {
+            float oy = (py + 0.5f) / texelsPerSquare - y;
+            int at = ((py - y0) * (x1 - x0) + left - x0) * 2 + (local ? 1 : 0);
+            for (int px = left; px < right; px++, at += 2) {
+                float ox = (px + 0.5f) / texelsPerSquare - x;
+                float along = ox * dx + oy * dy;
+                if (along >= limit) continue;
+                float vx = ox - ax, vy = oy - ay;
+                float fraction = Math.max(0f, Math.min(1f, (vx * ux + vy * uy) * inverseLengthSq));
+                vx -= fraction * ux;
+                vy -= fraction * uy;
+                float distanceSq = vx * vx + vy * vy;
+                if (distanceSq >= outerSq) continue;
+                float opacity = (1f - Math.min(maxTipFade, Math.max(0f, along) * tipFade))
+                    * smooth(0f, edge * 2f, limit - along);
+                float coverage = 1f - smooth(innerSq, outerSq, distanceSq);
+                int value = Math.round(darkness * opacity * coverage);
+                if (value > Byte.toUnsignedInt(pixels[at])) pixels[at] = (byte) value;
+            }
+        }
+    }
+
+    private void stampAnimal(float[] data, int i, int x0, int y0, int x1, int y1) {
         float x = data[i], y = data[i + 1], length = data[i + 3];
         float dx = data[i + 4], dy = data[i + 5], width = data[i + 7];
         float darkness = Math.abs(data[i + 6]) * 255f;
@@ -130,15 +205,15 @@ final class CharacterShadowMask {
         float startY = y - 0.3f * dy, endY = y + (length + 0.4f) * dy;
         float padX = Math.abs(dy) * (width * 1.25f + 0.14f);
         float padY = Math.abs(dx) * (width * 1.25f + 0.14f);
-        int left = Math.max(x0, (int) Math.floor((Math.min(startX, endX) - padX) * TEXELS_PER_SQUARE));
-        int right = Math.min(x1, (int) Math.ceil((Math.max(startX, endX) + padX) * TEXELS_PER_SQUARE));
-        int top = Math.max(y0, (int) Math.floor((Math.min(startY, endY) - padY) * TEXELS_PER_SQUARE));
-        int bottom = Math.min(y1, (int) Math.ceil((Math.max(startY, endY) + padY) * TEXELS_PER_SQUARE));
+        int left = Math.max(x0, (int) Math.floor((Math.min(startX, endX) - padX) * texelsPerSquare));
+        int right = Math.min(x1, (int) Math.ceil((Math.max(startX, endX) + padX) * texelsPerSquare));
+        int top = Math.max(y0, (int) Math.floor((Math.min(startY, endY) - padY) * texelsPerSquare));
+        int bottom = Math.min(y1, (int) Math.ceil((Math.max(startY, endY) + padY) * texelsPerSquare));
         for (int py = top; py < bottom; py++) {
-            float oy = (py + 0.5f) / TEXELS_PER_SQUARE - y;
+            float oy = (py + 0.5f) / texelsPerSquare - y;
             int at = ((py - y0) * (x1 - x0) + left - x0) * 2 + channel;
             for (int px = left; px < right; px++, at += 2) {
-                float ox = (px + 0.5f) / TEXELS_PER_SQUARE - x;
+                float ox = (px + 0.5f) / texelsPerSquare - x;
                 float along = ox * dx + oy * dy;
                 if (along <= -0.3f || along >= length + 0.4f) continue;
                 float across = Math.abs(ox * dy - oy * dx);
@@ -162,17 +237,17 @@ final class CharacterShadowMask {
         float darkness = Math.abs(data[i + 6]) * 255f;
         int channel = data[i + 6] < 0f ? 1 : 0;
         float reach = Math.max(hl, hw) + 0.3f;
-        int left = Math.max(x0, (int) Math.floor((Math.min(x, x + dx * length) - reach) * TEXELS_PER_SQUARE));
-        int right = Math.min(x1, (int) Math.ceil((Math.max(x, x + dx * length) + reach) * TEXELS_PER_SQUARE));
-        int top = Math.max(y0, (int) Math.floor((Math.min(y, y + dy * length) - reach) * TEXELS_PER_SQUARE));
-        int bottom = Math.min(y1, (int) Math.ceil((Math.max(y, y + dy * length) + reach) * TEXELS_PER_SQUARE));
+        int left = Math.max(x0, (int) Math.floor((Math.min(x, x + dx * length) - reach) * texelsPerSquare));
+        int right = Math.min(x1, (int) Math.ceil((Math.max(x, x + dx * length) + reach) * texelsPerSquare));
+        int top = Math.max(y0, (int) Math.floor((Math.min(y, y + dy * length) - reach) * texelsPerSquare));
+        int bottom = Math.min(y1, (int) Math.ceil((Math.max(y, y + dy * length) + reach) * texelsPerSquare));
         // Light direction in the box's own axes
         float df = dx * fx + dy * fy, ds = dy * fx - dx * fy;
         for (int py = top; py < bottom; py++) {
-            float oy = (py + 0.5f) / TEXELS_PER_SQUARE - y;
+            float oy = (py + 0.5f) / texelsPerSquare - y;
             int at = ((py - y0) * (x1 - x0) + left - x0) * 2 + channel;
             for (int px = left; px < right; px++, at += 2) {
-                float ox = (px + 0.5f) / TEXELS_PER_SQUARE - x;
+                float ox = (px + 0.5f) / texelsPerSquare - x;
                 float a = ox * fx + oy * fy, b = oy * fx - ox * fy;
                 float cover = 0f, first = length;
                 for (int k = 0; k < 4; k++) {

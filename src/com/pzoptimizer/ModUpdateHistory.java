@@ -39,6 +39,8 @@ final class ModUpdateHistory {
     private CompletableFuture<String> scanResult;
     private CompletableFuture<Boolean> readResult;
     private static ModUpdateHistory instance;
+    // Last update set the menu toasted; kept here so a Lua reload on returning to the menu doesn't toast it again
+    private static String announced = "";
 
     ModUpdateHistory(Path file) {
         this.file = file;
@@ -52,7 +54,12 @@ final class ModUpdateHistory {
                     && SteamUtils.isSteamModeEnabled() && instance.beginScan(text);
                 case "step" -> instance.step(SteamWorkshop.instance::GetItemInstallTimeStamp);
                 case "read" -> input instanceof String text && text.length() <= 131072 && instance.queueRead(text);
+                case "readAll" -> instance.queueReadAll();
                 case "readResult" -> instance.pollRead();
+                case "announced" -> {
+                    if (input instanceof String text && text.length() <= 131072) announced = text;
+                    yield announced;
+                }
                 default -> null;
             };
         } catch (RuntimeException | LinkageError e) {
@@ -116,6 +123,19 @@ final class ModUpdateHistory {
         return true;
     }
 
+    boolean queueReadAll() {
+        if (readResult != null) return false;
+        readResult = CompletableFuture.supplyAsync(() -> {
+            try {
+                return markAllRead();
+            } catch (IOException | RuntimeException e) {
+                PZOLogger.warn("[ModUpdates] Workshop read status: " + e);
+                return false;
+            }
+        }, IO);
+        return true;
+    }
+
     Boolean pollRead() {
         if (readResult == null || !readResult.isDone()) return null;
         var result = readResult;
@@ -161,6 +181,14 @@ final class ModUpdateHistory {
                 next.put(id, new Revision(stamp, stamp, true));
             }
         }
+        save(next);
+        return true;
+    }
+
+    boolean markAllRead() throws IOException {
+        load();
+        Map<Long, Revision> next = new LinkedHashMap<>(history);
+        next.replaceAll((id, r) -> r.updated && r.read != r.installed ? new Revision(r.installed, r.installed, true) : r);
         save(next);
         return true;
     }

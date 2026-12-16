@@ -13,6 +13,7 @@ import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoLightSource;
 import zombie.iso.IsoMovingObject;
 import zombie.iso.IsoWorld;
+import zombie.iso.LosUtil;
 import zombie.iso.areas.IsoRoom;
 import zombie.iso.fboRenderChunk.FBORenderCutaways;
 
@@ -23,6 +24,7 @@ public final class CharShadows {
     // Vehicles on top of the characters, and floats per caster (a vehicle carries its box in the last four)
     static final int CARS = 8;
     static final int STRIDE = 12;
+    static final int ANIMAL = 0, STANDING = 1, CROUCHED = 2, PRONE = 3;
     private static final int CHUNK = CharacterShadowMask.SQUARES_PER_CHUNK;
     private static final int HALF_CHUNKS = CharacterShadowMask.CHUNKS / 2;
     private static final float RANGE = 25f;
@@ -41,14 +43,14 @@ public final class CharShadows {
     private static final View[] views = {new View(), new View(), new View(), new View()};
 
     // Shadow position is relative to this viewport's atlas origin. Negative darkness denotes local light. Width < 0
-    // marks a vehicle: then forward x, y, half length and half width of its body box follow.
+    // marks a vehicle. The last four fields hold facing and either body-box extents or character pose and full reach.
     record Snapshot(int originX, int originY, int count, float[] casters) {}
 
     private static final class View {
         final IsoGameCharacter[] who = new IsoGameCharacter[MAX];
         final float[] distance = new float[MAX];
         final float[] sun = new float[4];
-        final float[] work = new float[(MAX + CARS) * STRIDE];
+        final float[] work = new float[(2 * MAX + CARS) * STRIDE];
         final zombie.vehicles.BaseVehicle[] cars = new zombie.vehicles.BaseVehicle[CARS];
         final float[] carDistance = new float[CARS];
         int carCount;
@@ -136,18 +138,26 @@ public final class CharShadows {
                 if (rx * rx + ry * ry > RANGE_SQ) continue;
                 int z = square.getZ();
                 boolean animal = c instanceof zombie.characters.animals.IsoAnimal;
-                float body = animal ? BODY * 0.55f : c.isOnFloor() ? 0.12f : BODY;
-                float dx = 0f, dy = 0f, length = 0f, darkness = 0f;
+                boolean prone = c.isOnFloor() || c instanceof zombie.characters.IsoZombie zombie && zombie.isCrawling();
+                int pose = animal ? ANIMAL : prone ? PRONE : c.isSneaking() ? CROUCHED : STANDING;
+                float body = switch (pose) {
+                    case ANIMAL -> BODY * 0.55f;
+                    case PRONE -> 0.12f;
+                    case CROUCHED -> 0.42f;
+                    default -> BODY;
+                };
+                float width = animal ? 0.3f : 0.2f;
+                float facingX = c.getForwardDirectionX(), facingY = c.getForwardDirectionY();
                 if (square.isOutside() && sun[3] > 0.05f) {
-                    dx = -sun[0];
-                    dy = -sun[1];
-                    length = Math.min(4.5f, body / Math.max(0.05f, sun[2]));
-                    darkness = 0.42f * sun[3];
+                    float length = Math.min(4.5f, body / Math.max(0.05f, sun[2]));
+                    n = stampCharacter(out, n, map, square, originX, originY, x, y,
+                        -sun[0], -sun[1], length, 0.42f * sun[3] * opacity, width, pose, facingX, facingY);
                 }
                 if (square != view.lastSquare[i]) {
                     view.lastSquare[i] = square;
-                    view.lamp[i] = strongestLamp(view, x, y, z, square.getRoom());
+                    view.lamp[i] = strongestLamp(view, x, y, z, square.getRoom(), cell, square);
                 }
+                float dx = 0f, dy = 0f, length = 0f, darkness = 0f;
                 int lamp = view.lamp[i];
                 if (lamp >= 0) {
                     float[] lights = view.lamps;
@@ -155,41 +165,27 @@ public final class CharShadows {
                     float dist = (float) Math.sqrt(lx * lx + ly * ly);
                     float strength = lights[lamp + 4] * (1f - dist / lights[lamp + 3]);
                     if (dist >= 0.35f && strength > 0.08f) {
-                        float local = Math.min(0.45f, 0.25f + 0.4f * strength) * (square.isOutside() ? 1f - 0.85f * day : 1f);
-                        if (local > darkness) {
-                            dx = lx / dist;
-                            dy = ly / dist;
-                            darkness = -local;
-                            length = Math.min(3f, 0.25f + dist * 0.45f) * body / BODY;
-                            float seed = lights[lamp + 5];
-                            if (seed > 0f) {
-                                float flicker = 0.6f * (float) Math.sin(t * 9.1 + seed) + 0.4f * (float) Math.sin(t * 23.3 + seed * 2.7);
-                                darkness *= 0.85f + 0.15f * flicker;
-                                length *= 1f + 0.08f * (float) Math.sin(t * 6.3 + seed * 1.7);
-                            }
+                        dx = lx / dist;
+                        dy = ly / dist;
+                        darkness = Math.min(0.73f, 0.14f + 0.78f * strength);
+                        length = Math.min(3f, 0.25f + dist * 0.45f);
+                        float seed = lights[lamp + 5];
+                        if (seed > 0f) {
+                            float flicker = 0.6f * (float) Math.sin(t * 9.1 + seed) + 0.4f * (float) Math.sin(t * 23.3 + seed * 2.7);
+                            darkness *= 0.85f + 0.15f * flicker;
+                            length *= 1f + 0.08f * (float) Math.sin(t * 6.3 + seed * 1.7);
                         }
                     }
                 }
-                if (!torches.isEmpty() && torch(c, day) && torchHit[3] > Math.abs(darkness)) {
+                if (torch(cell, square, x, y, c.getZ(), darkness)) {
                     dx = torchHit[0];
                     dy = torchHit[1];
-                    length = torchHit[2] * body / BODY;
-                    darkness = -torchHit[3];
+                    length = torchHit[2];
+                    darkness = torchHit[3];
                 }
-                int strength = Math.round(Math.abs(darkness) * opacity * 255f);
-                if (strength == 0 || length < 0.1f) continue;
-                length = clip(map, square, x, y, dx, dy, length);
-                if (length < 0.1f) continue;
-                int d = n * STRIDE;
-                out[d] = x - originX * CHUNK;
-                out[d + 1] = y - originY * CHUNK;
-                out[d + 2] = z;
-                out[d + 3] = Math.round(length * 128f) / 128f;
-                out[d + 4] = Math.round(dx * 512f) / 512f;
-                out[d + 5] = Math.round(dy * 512f) / 512f;
-                out[d + 6] = Math.copySign(strength / 255f, darkness);
-                out[d + 7] = animal ? 0.3f : 0.2f;
-                n++;
+                float ambientFade = square.isOutside() ? 1f - 0.5f * day : 1f;
+                n = stampCharacter(out, n, map, square, originX, originY, x, y,
+                    dx, dy, length * body / BODY, -darkness * opacity * ambientFade, width, pose, facingX, facingY);
             }
             for (int i = 0; i < view.carCount; i++) {
                 if (car(view, view.cars[i], playerIndex, originX, originY, sun, day, out, n * STRIDE)) n++;
@@ -207,18 +203,43 @@ public final class CharShadows {
         }
     }
 
-    private static float clip(IsoChunkMap map, IsoGridSquare start, float x, float y, float dx, float dy, float length) {
+    private static int stampCharacter(float[] out, int count, IsoChunkMap map, IsoGridSquare square,
+            int originX, int originY, float x, float y, float dx, float dy, float length, float darkness, float width,
+            int pose, float facingX, float facingY) {
+        int strength = Math.round(Math.abs(darkness) * 255f);
+        if (strength == 0 || length < 0.1f) return count;
+        float overhang = pose == PRONE ? 0.55f : 0.25f;
+        float visibleReach = pose == ANIMAL ? clip(map, square, x, y, dx, dy, length, 0.4f)
+            : clip(map, square, x, y, dx, dy, length + overhang, 0f);
+        if (visibleReach < 0.1f) return count;
+        int d = count * STRIDE;
+        out[d] = x - originX * CHUNK;
+        out[d + 1] = y - originY * CHUNK;
+        out[d + 2] = square.getZ();
+        out[d + 3] = (float) Math.floor(visibleReach * 128f) / 128f;
+        out[d + 4] = Math.round(dx * 512f) / 512f;
+        out[d + 5] = Math.round(dy * 512f) / 512f;
+        out[d + 6] = Math.copySign(strength / 255f, darkness);
+        out[d + 7] = width;
+        out[d + 8] = Math.round(facingX * 128f) / 128f;
+        out[d + 9] = Math.round(facingY * 128f) / 128f;
+        out[d + 10] = pose;
+        out[d + 11] = Math.round(length * 128f) / 128f;
+        return count + 1;
+    }
+
+    private static float clip(IsoChunkMap map, IsoGridSquare start, float x, float y, float dx, float dy, float length, float margin) {
         IsoGridSquare square = start;
         int sx = dx < 0f ? -1 : 1, sy = dy < 0f ? -1 : 1;
         float stepX = dx == 0f ? Float.POSITIVE_INFINITY : 1f / Math.abs(dx);
         float stepY = dy == 0f ? Float.POSITIVE_INFINITY : 1f / Math.abs(dy);
         float tx = dx == 0f ? stepX : Math.max(0f, sx < 0 ? x - square.x : square.x + 1 - x) * stepX;
         float ty = dy == 0f ? stepY : Math.max(0f, sy < 0 ? y - square.y : square.y + 1 - y) * stepY;
-        while (Math.min(tx, ty) < length + 0.4f) {
+        while (Math.min(tx, ty) < length + margin) {
             boolean crossX = tx <= ty;
             float distance = crossX ? tx : ty;
             IsoGridSquare next = map.getGridSquare(square.x + (crossX ? sx : 0), square.y + (crossX ? 0 : sy), start.z);
-            if (next == null || square.isBlockedTo(next)) return Math.min(length, distance - 0.4f);
+            if (next == null || square.isBlockedTo(next)) return Math.min(length, distance - margin);
             square = next;
             if (crossX) tx += stepX;
             else ty += stepY;
@@ -276,8 +297,9 @@ public final class CharShadows {
         java.util.Stack<IsoLightSource> lights = cell.getLamppostPositions();
         for (int i = 0, n = lights.size(); i < n; i++) {
             IsoLightSource l = lights.get(i);
-            if (l == null || !l.isActive() || l.getRadius() < 3 || l.startlife > 0) continue;
-            addLamp(view, px, py, l.x + 0.5f, l.y + 0.5f, l.z, l.getRadius(), Math.max(l.r, Math.max(l.g, l.b)), 0f, null);
+            if (l == null || !l.isActive() || l.getRadius() <= 0 || l.life == 0 || l.startlife > 0) continue;
+            float brightness = Math.min(1f, 2f * Math.max(l.r, Math.max(l.g, l.b)));
+            addLamp(view, px, py, l.x + 0.5f, l.y + 0.5f, l.z, Math.min(20, l.getRadius()), brightness, 0f, null);
         }
         java.util.ArrayList<zombie.iso.IsoRoomLight> rooms = cell.roomLights;
         for (int i = 0, n = rooms == null ? 0 : rooms.size(); i < n; i++) {
@@ -357,7 +379,7 @@ public final class CharShadows {
             length = Math.min(5f, height / Math.max(0.05f, sun[2]));
             darkness = 0.5f * sun[3];
         }
-        int lamp = strongestLamp(view, x, y, z, null);
+        int lamp = strongestLamp(view, x, y, z, null, null, null);
         if (lamp >= 0) {
             float[] lights = view.lamps;
             float lx = x - lights[lamp], ly = y - lights[lamp + 1];
@@ -395,36 +417,36 @@ public final class CharShadows {
     // direction x, y, length, darkness of the strongest torch on the last character asked
     private static final float[] torchHit = new float[4];
 
-    // Torches and headlights (the game's cone lights) shining on c: true with the strongest in torchHit. A light held
-    // low throws a long shadow that grows with distance. Faint by day outdoors, where the sun drowns it.
-    private static boolean torch(IsoGameCharacter c, float day) {
-        IsoGridSquare sq = c.getCurrentSquare();
-        float dark = sq != null && sq.isOutside() ? Math.max(0f, Math.min(1f, 1f - day * 1.25f)) : Math.max(0.6f, 1f - day * 0.4f);
-        if (dark < 0.05f) return false;
-        float best = 0f;
+    private static boolean torch(IsoCell cell, IsoGridSquare square, float x, float y, float z, float lampDarkness) {
+        float best = Math.max(0.03f, lampDarkness);
+        boolean found = false;
         for (int i = 0, n = torches.size(); i < n; i++) {
             IsoGameCharacter.TorchInfo t = torches.get(i);
-            if (t == null || !t.cone || t.strength <= 0.05f || Math.abs(t.z - c.getZ()) > 0.8f) continue;
-            float vx = c.getX() - t.x, vy = c.getY() - t.y, d = (float) Math.sqrt(vx * vx + vy * vy);
+            if (t == null || t.strength <= 0.05f || t.dist <= 0f || Math.abs(t.z - z) > 0.8f) continue;
+            float vx = x - t.x, vy = y - t.y, distanceSq = vx * vx + vy * vy;
             // Whoever holds it stands on the light
-            if (d < 0.6f) continue;
-            float reach = Math.max(4f, Math.min(20f, t.dist > 0f ? t.dist * 1.2f : 12f));
-            if (d > reach) continue;
-            float al = (float) Math.sqrt(t.angleX * t.angleX + t.angleY * t.angleY);
-            if (al < 1e-4f) continue;
-            float inCone = (vx * t.angleX + vy * t.angleY) / (d * al);
-            float edge = Math.min(0.97f, Math.max(0.5f, t.dot));
-            if (inCone < edge) continue;
-            float cone = Math.min(1f, (inCone - edge) / Math.max(0.02f, 1f - edge) * 2.5f);
-            float k = 0.5f * cone * Math.min(1f, t.strength) * (1f - d / reach) * dark;
-            if (k <= best) continue;
+            if (distanceSq < 0.36f || distanceSq >= t.dist * t.dist) continue;
+            float d = (float) Math.sqrt(distanceSq);
+            float cone = 1f;
+            if (t.cone) {
+                float axisLength = (float) Math.sqrt(t.angleX * t.angleX + t.angleY * t.angleY);
+                if (axisLength < 1e-4f) continue;
+                float inCone = (vx * t.angleX + vy * t.angleY) / (d * axisLength);
+                if (inCone <= t.dot) continue;
+                cone = Math.min(1f, (inCone - t.dot) / Math.max(0.02f, (1f - t.dot) * 0.35f));
+                cone *= cone * (3f - 2f * cone);
+            }
+            float falloff = 1f - d / t.dist;
+            float k = 0.88f * cone * Math.min(1f, t.strength * falloff * (1.65f - 0.65f * falloff));
+            if (k <= best || !lightReaches(cell, square, t.x, t.y)) continue;
             best = k;
+            found = true;
             torchHit[0] = vx / d;
             torchHit[1] = vy / d;
             torchHit[2] = Math.min(4f, 0.8f + 0.5f * d);
-            torchHit[3] = Math.min(0.5f, k);
+            torchHit[3] = k;
         }
-        return best > 0.03f;
+        return found;
     }
 
     private static void addLamp(View view, float px, float py, float x, float y, int z, float radius, float bright, float fire, IsoRoom room) {
@@ -445,7 +467,7 @@ public final class CharShadows {
         lamps[o + 5] = fire;
     }
 
-    private static int strongestLamp(View view, float x, float y, int z, IsoRoom room) {
+    private static int strongestLamp(View view, float x, float y, int z, IsoRoom room, IsoCell cell, IsoGridSquare square) {
         float[] lamps = view.lamps;
         int best = -1;
         float bestK = 0.08f;
@@ -456,12 +478,18 @@ public final class CharShadows {
             float r = lamps[o + 3];
             if (distanceSq < 0.35f * 0.35f || distanceSq >= r * r) continue;
             float k = lamps[o + 4] * (1f - (float) Math.sqrt(distanceSq) / r);
-            if (k > bestK) {
+            if (k > bestK && (square == null || lightReaches(cell, square, lamps[o], lamps[o + 1]))) {
                 bestK = k;
                 best = o;
             }
         }
         return best;
+    }
+
+    private static boolean lightReaches(IsoCell cell, IsoGridSquare square, float lightX, float lightY) {
+        int x = (int) Math.floor(lightX), y = (int) Math.floor(lightY);
+        LosUtil.TestResults result = LosUtil.lineClear(cell, x, y, square.z, square.x, square.y, square.z, false);
+        return result != LosUtil.TestResults.Blocked && result != LosUtil.TestResults.ClearThroughClosedDoor;
     }
 
     /** Returns the packed floor slots for this chunk and writes atlas offsets for affected chunks. */
@@ -473,15 +501,15 @@ public final class CharShadows {
         if (x < 0 || x >= CharacterShadowMask.CHUNKS || y < 0 || y >= CharacterShadowMask.CHUNKS) return 0;
         try {
             CharacterShadowMask mask = masks[player];
-            if (mask == null) masks[player] = mask = new CharacterShadowMask();
+            if (mask == null) masks[player] = mask = new CharacterShadowMask(GlGet.integer(GL11.GL_MAX_TEXTURE_SIZE));
             mask.update(snapshot);
             int slots = mask.chunkSlots(x, y, minLevel);
             if (slots == 0) return 0;
             GL13.glActiveTexture(GL13.GL_TEXTURE0 + CharacterShadowMask.textureUnit());
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, mask.texture());
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
-            offset[0] = x * CHUNK * CharacterShadowMask.TEXELS_PER_SQUARE;
-            offset[1] = y * CHUNK * CharacterShadowMask.TEXELS_PER_SQUARE;
+            offset[0] = x * CHUNK * CharacterShadowMask.SHADER_COORDS_PER_SQUARE;
+            offset[1] = y * CHUNK * CharacterShadowMask.SHADER_COORDS_PER_SQUARE;
             return slots;
         } catch (RuntimeException error) {
             if (lastError == null) com.pzoptimizer.PZOLogger.warn("[CharShadows] " + error);

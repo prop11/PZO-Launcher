@@ -6,6 +6,7 @@ import com.pzoptimizer.shaded.asm.tree.ClassNode;
 import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.MethodNode;
 import java.util.Arrays;
+import org.lwjglx.opengl.Display;
 import zombie.core.SpriteRenderer;
 import zombie.core.opengl.RenderThread;
 
@@ -18,10 +19,18 @@ import zombie.core.opengl.RenderThread;
 public final class GpuFrameTimer {
 
     private static volatile boolean recording;
-    private static long submitStart;
     private static int frames;
     private static long waitNs, submitNs, presentNs;
     private static long[] presentSamples = new long[4096];
+    private static long[] realIntervals = new long[4096];
+    private static long[] realToExtra = new long[4096];
+    private static long[] extraToReal = new long[4096];
+    private static long[] realSubmitIntervals = new long[4096];
+    private static long[] realToExtraSubmit = new long[4096];
+    private static long[] extraToRealSubmit = new long[4096];
+    private static long previousReal, previousExtra;
+    private static long previousRealSubmit, previousExtraSubmit;
+    private static int extraFrames, skippedExtraFrames;
     // Present time for LiveProfiler, kept while it measures
     static volatile long presentTotalNs, presentCount;
 
@@ -32,38 +41,73 @@ public final class GpuFrameTimer {
             renderer.postRender();
             return;
         }
-        submitStart = System.nanoTime();
+        long submitStart = System.nanoTime();
         renderer.postRender();
+        recordSubmission(System.nanoTime() - submitStart, RenderThread.getWaitTime());
+    }
+
+    private static synchronized void recordSubmission(long submit, long wait) {
         if (recording) {
-            submitNs += System.nanoTime() - submitStart;
-            waitNs += RenderThread.getWaitTime();
+            submitNs += submit;
+            waitNs += wait;
         }
     }
 
     public static void displayUpdate(boolean processMessages) {
-        // Installed for everyone; with no benchmark or profiler running it's just the stock call
-        if (!recording && !LiveProfiler.on) {
-            org.lwjglx.opengl.Display.update(processMessages);
+        boolean copied = FramePresentationProbe.capture();
+        if (!copied && !recording && !LiveProfiler.on) {
+            Display.update(processMessages);
             return;
         }
         long t = System.nanoTime();
-        org.lwjglx.opengl.Display.update(processMessages);
+        Display.update(false);
+        long real = System.nanoTime();
+        if (processMessages) Display.processMessages();
+        long extraStart = copied ? FramePresentationProbe.present(t) : 0;
+        long extra = extraStart == 0 ? 0 : System.nanoTime();
         if (LiveProfiler.on) {
             // Only the render thread writes; the profiler reads the pair on the game thread
-            presentTotalNs += System.nanoTime() - t;
+            presentTotalNs += real - t;
             presentCount++;
         }
-        if (recording) {
-            long d = System.nanoTime() - t;
-            presentNs += d;
-            if (frames == presentSamples.length) presentSamples = Arrays.copyOf(presentSamples, frames * 2);
-            presentSamples[frames++] = d;
-        }
+        if (recording) recordPresent(t, real, extraStart, extra, copied);
     }
 
-    // Main thread calls this; the render thread only reads the flag, and the totals are read after it's cleared
+    private static synchronized void recordPresent(long start, long real, long extraStart, long extra, boolean copied) {
+        if (!recording) return;
+        if (frames == presentSamples.length) {
+            int capacity = frames * 2;
+            presentSamples = Arrays.copyOf(presentSamples, capacity);
+            realIntervals = Arrays.copyOf(realIntervals, capacity);
+            realToExtra = Arrays.copyOf(realToExtra, capacity);
+            extraToReal = Arrays.copyOf(extraToReal, capacity);
+            realSubmitIntervals = Arrays.copyOf(realSubmitIntervals, capacity);
+            realToExtraSubmit = Arrays.copyOf(realToExtraSubmit, capacity);
+            extraToRealSubmit = Arrays.copyOf(extraToRealSubmit, capacity);
+        }
+        presentSamples[frames] = real - start;
+        realIntervals[frames] = previousReal == 0 ? 0 : real - previousReal;
+        realToExtra[frames] = extra == 0 ? 0 : extra - real;
+        extraToReal[frames] = previousExtra == 0 ? 0 : real - previousExtra;
+        realSubmitIntervals[frames] = previousRealSubmit == 0 ? 0 : start - previousRealSubmit;
+        realToExtraSubmit[frames] = extraStart == 0 ? 0 : extraStart - start;
+        extraToRealSubmit[frames] = previousExtraSubmit == 0 ? 0 : start - previousExtraSubmit;
+        presentNs += real - start;
+        previousReal = real;
+        previousExtra = extra;
+        previousRealSubmit = start;
+        previousExtraSubmit = extraStart;
+        if (extra != 0) extraFrames++;
+        else if (copied) skippedExtraFrames++;
+        frames++;
+    }
+
+    // The benchmark thread opens and closes each sample window.
     public static synchronized void start() {
         frames = 0;
+        extraFrames = skippedExtraFrames = 0;
+        previousReal = previousExtra = 0;
+        previousRealSubmit = previousExtraSubmit = 0;
         waitNs = submitNs = presentNs = 0;
         recording = true;
     }
@@ -71,17 +115,38 @@ public final class GpuFrameTimer {
     /** Stops recording and returns per-frame averages as JSON, or null if no frames came in. */
     public static synchronized String stopJson() {
         recording = false;
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException ignored) {
-        }
         int n = frames;
         if (n == 0) return null;
-        long[] p = Arrays.copyOf(presentSamples, n);
-        Arrays.sort(p);
         return String.format(java.util.Locale.ROOT,
-            "{\"frames\": %d, \"wait_ms\": %.3f, \"submit_ms\": %.3f, \"present_ms\": %.3f, \"present_p99_ms\": %.3f}",
-            n, waitNs / 1e6 / n, submitNs / 1e6 / n, presentNs / 1e6 / n, p[Math.min(n - 1, (int) (n * 0.99))] / 1e6);
+            "{\"frames\": %d, \"wait_ms\": %.3f, \"submit_ms\": %.3f, \"present_ms\": %.3f, \"present_p99_ms\": %.3f,"
+                + " \"swap_return_timing\": {\"extra_frames\": %d, \"real_to_real\": %s,"
+                + " \"real_to_extra\": %s, \"extra_to_real\": %s},"
+                + " \"swap_submit_timing\": {\"skipped_extra_frames\": %d, \"real_to_real\": %s,"
+                + " \"real_to_extra\": %s, \"extra_to_real\": %s}}",
+            n, waitNs / 1e6 / n, submitNs / 1e6 / n, presentNs / 1e6 / n,
+            percentileMs(sortedSamples(presentSamples), 0, 0.99), extraFrames,
+            intervalJson(realIntervals), intervalJson(realToExtra), intervalJson(extraToReal), skippedExtraFrames,
+            intervalJson(realSubmitIntervals), intervalJson(realToExtraSubmit), intervalJson(extraToRealSubmit));
+    }
+
+    private static long[] sortedSamples(long[] source) {
+        long[] samples = Arrays.copyOf(source, frames);
+        Arrays.sort(samples);
+        return samples;
+    }
+
+    private static String intervalJson(long[] source) {
+        long[] samples = sortedSamples(source);
+        int first = 0;
+        while (first < samples.length && samples[first] == 0) first++;
+        if (first == samples.length) return "null";
+        return String.format(java.util.Locale.ROOT, "{\"p50_ms\": %.3f, \"p99_ms\": %.3f}",
+            percentileMs(samples, first, 0.50), percentileMs(samples, first, 0.99));
+    }
+
+    private static double percentileMs(long[] samples, int first, double fraction) {
+        int index = first + Math.min(samples.length - first - 1, (int) ((samples.length - first) * fraction));
+        return samples[index] / 1e6;
     }
 
     static boolean patch(ClassNode node) {

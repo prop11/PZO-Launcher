@@ -15,7 +15,7 @@ import java.util.HexFormat;
 final class SourcePins {
     static final int PERCEPTION = 0, APPROACH = 1, HANDLERS = 2, FENCE = 3, HORDE = 4, SEATS = 5, SPEED = 6,
         SQUARE_LOAD = 7, ANIMATION_CLIENT = 8, FOOTSTEPS = 9, EXPERIMENTS = 10, ANIM_TEST = 11, INVESTIGATION = 12,
-        EDGE_STUCK = 13, HORDE_RETREAT = 14;
+        AIM_WATCH = 13, RELATIONS = 14, TARGET_POLICY = 15, STANCES = 16, EDGE_STUCK = 17, HORDE_RETREAT = 18;
 
     static final String[] FILES = {
         "media/lua/server/projectalife/senses/alifeperception.lua",
@@ -31,6 +31,10 @@ final class SourcePins {
         "media/lua/shared/projectalife/core/alifeexperiments.lua",
         "media/lua/shared/projectalife/experimental/alifeanimtest.lua",
         "media/lua/server/projectalife/senses/alifeinvestigation.lua",
+        "media/lua/server/projectalife/fear/alifeaimwatch.lua",
+        "media/lua/server/projectalife/decisions/aliferelations.lua",
+        "media/lua/server/projectalife/decisions/alifetargetpolicy.lua",
+        "media/lua/server/projectalife/behaviours/alifemodulestances.lua",
         "media/lua/server/projectalife/combat/alifeedgestuck.lua",
         "media/lua/server/projectalife/fear/alifemodulehorderetreat.lua",
     };
@@ -50,6 +54,10 @@ final class SourcePins {
         "7cdebb1cab0a4268519204aa47c38485e9b25f77c83cd32d89b2a8e34adae046",
         "2a3cc6d846f224f9232e0f08d01c46048d79f9b4361c574fa6be9a15902d9eba",
         "d4700c926bfe56541d53331e6094a5420bfb8e50745c33e099f0799c467ec842",
+        "7194dea5909d74431acb8ac88a9667d8af6c34b71f7629bbfa37fb92eced504b",
+        "1b61e586a919c27fe98477ee3f8deeb4063a498f7c84832893c86246ce88aed5",
+        "34c35d5e7ded39821e1ed543652c585c226ac52f7b17bf1b1f732d2d9ceef6d3",
+        "b2921dc6400d1e0aff35e8ca02bf82d64c1ace91030a069a3812d8ba910145fd",
         "f268666862610b19c6061e21bac83574ffb477d3e8cd9788e6cfc3405cc23774",
         "69ca4b8e7e4927e2f5509e51bc0792804dcccdaf72e726234b77070ec84e0de4",
     };

@@ -129,6 +129,8 @@ public final class LuaCost {
     private static final LinkedHashMap<String, LuaError> errors = new LinkedHashMap<>();
     private static int errorsSeen;
     private static long errorAlertEpoch;
+    // Error groups the alert UI has shown and the player has opened, per epoch; Lua forgets them on every reload
+    private static int errorAlertSeen, errorAlertAnnounced;
     static long recErrors;
 
     // Network commands: received (handler time) and sent (count), by module and command
@@ -697,6 +699,7 @@ public final class LuaCost {
             errorsSeen = 0;
             pendFirst = null;
             errorAlertEpoch++;
+            errorAlertSeen = errorAlertAnnounced = 0;
         }
     }
 
@@ -829,7 +832,19 @@ public final class LuaCost {
     static String errorAlertState() {
         synchronized (errors) {
             if (pendFirst != null && System.nanoTime() - pendAt >= 1_000_000_000L) commitPending();
-            return errorAlertEpoch + "\t" + errors.size();
+            return errorAlertEpoch + "\t" + errors.size() + "\t" + errorAlertSeen + "\t" + errorAlertAnnounced;
+        }
+    }
+
+    static Boolean markErrorAlerts(Object kind, Object epoch, Object count) {
+        if (!(epoch instanceof Number e) || !(count instanceof Number n)) return Boolean.FALSE;
+        synchronized (errors) {
+            if (e.longValue() != errorAlertEpoch) return Boolean.FALSE;
+            int value = Math.max(0, Math.min(errors.size(), n.intValue()));
+            if ("seen".equals(kind)) errorAlertSeen = Math.max(errorAlertSeen, value);
+            else if ("announced".equals(kind)) errorAlertAnnounced = Math.max(errorAlertAnnounced, value);
+            else return Boolean.FALSE;
+            return Boolean.TRUE;
         }
     }
 

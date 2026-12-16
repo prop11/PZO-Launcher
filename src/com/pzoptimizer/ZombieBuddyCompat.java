@@ -37,7 +37,7 @@ import java.util.zip.ZipFile;
  *
  * Advice patches (@Patch isAdvice, ZombieBuddy's default) wrap a method with enter/exit code and leave its body alone.
  * PZO patches in ADVICE_SAFE only time things or have their own runtime stand-down, so they stay next to advice. Every
- * other PZO patch stands down for advice too, as before.
+ * other PZO patch stands down for advice unless it has a specific compatibility rule.
  */
 public final class ZombieBuddyCompat {
 
@@ -248,6 +248,9 @@ public final class ZombieBuddyCompat {
                 String mod = e.getKey();
                 if (OWN_MOD.equals(mod) || !isActive(mod)) continue;
                 if (adviceSafe && e.getValue()) continue;
+                // Keep PZOE's source hook on the result of ClothingJava1993's advised loadShaderFile call.
+                if (e.getValue() && "ClothingJava1993".equals(mod) && "ShaderUnit early depth".equals(what)
+                        && "zombie/core/opengl/ShaderUnit".equals(internalName) && "compile".equals(m)) continue;
                 // PZO keeps its own version here, see SharedPatchTakeover
                 if (SharedPatchTakeover.covers(mod, internalName, m)) continue;
                 mods.add(mod + " (" + internalName.substring(internalName.lastIndexOf('/') + 1) + "." + m + ")");

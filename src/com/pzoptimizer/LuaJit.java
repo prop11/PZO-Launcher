@@ -4,9 +4,10 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import se.krka.kahlua.vm.KahluaThread;
 import se.krka.kahlua.vm.LuaCallFrame;
@@ -17,9 +18,8 @@ import se.krka.kahlua.vm.Prototype;
  * Compiles hot Lua functions to JVM code (JVM_LuaJit). See LuaJitCompiler for what a compiled function does and why it
  * stays exact.
  *
- * luaMainloop calls enter() right before it fetches each instruction. For a function that isn't compiled that only
- * counts; once a function has run HOT_INSTRUCTIONS instructions it's compiled on a background thread, and from then on
- * enter() runs the compiled code from the frame's pc until the next instruction the interpreter has to do itself.
+ * The sampler finds hot prototypes for the compiler. luaMainloop enters generated code at the frame's current pc
+ * and continues interpreting when it hands back. Numeric promotion keeps the same Kahlua frame layout.
  * Nothing runs compiled in debug mode (the debugger steps the interpreter), and mods on the exclusion list (settings
  * screen) are never compiled.
  */
@@ -57,6 +57,36 @@ public final class LuaJit {
     public static final LongAdder failed = new LongAdder();
     public static final LongAdder excluded = new LongAdder();
     public static final LongAdder entries = new LongAdder();
+    static final LongAdder promoted = new LongAdder();
+    static final LongAdder numericBlocks = new LongAdder();
+    static final LongAdder promotionEntries = new LongAdder();
+    static final LongAdder promotionFailed = new LongAdder();
+    static final LongAdder numericHits = new LongAdder(), numericMisses = new LongAdder();
+
+    public static void recordNumericBlock(boolean hit) {
+        if (hit) numericHits.increment();
+        else numericMisses.increment();
+    }
+    private static final int MAX_OPTIMIZED_PROTOTYPES = 128;
+    private static final int MAX_OPTIMIZED_BYTES = 8 << 20;
+    private static final java.util.Map<Prototype, Integer> optimizedSizes = new java.util.WeakHashMap<>();
+    private static final int PROMOTION_ENTRIES = Math.max(1, Integer.getInteger("pzo.luajit.numericEntries", 32));
+
+    private static final class Baseline implements Fn {
+        final Fn code;
+        private volatile int entries;
+        private volatile boolean promotionRequested;
+
+        Baseline(Fn code) {
+            this.code = code;
+        }
+
+        @Override
+        public int run(KahluaThread thread, LuaCallFrame frame, boolean direct) {
+            if (frame.pc == 0 && entries < PROMOTION_ENTRIES) entries++;
+            return code.run(thread, frame, direct);
+        }
+    }
     // Functions too big for one JIT-compilable method, cut into pieces; and the pieces they went into
     public static final LongAdder split = new LongAdder();
     public static final LongAdder pieces = new LongAdder();
@@ -85,15 +115,16 @@ public final class LuaJit {
             }
         }
     }
-    private static final ExecutorService compiler = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "PZO-LuaJit");
-        t.setDaemon(true);
-        t.setPriority(Thread.NORM_PRIORITY - 1);
-        return t;
-    });
+    private static final ThreadPoolExecutor compiler =
+        new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(32), r -> {
+            Thread t = new Thread(r, "PZO-LuaJit");
+            t.setDaemon(true);
+            t.setPriority(Thread.NORM_PRIORITY - 1);
+            return t;
+        });
 
     // Lower-case path tokens ("/mods/<folder>/") of mods the player excluded
-    private static final Set<String> excludedPaths = ConcurrentHashMap.newKeySet();
+    private static volatile Set<String> excludedPaths = Set.of();
     // Functions that are compiled or excluded, so a change to the list can take them back or let them compile
     private static final java.util.Map<Prototype, Boolean> tracked = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
@@ -143,51 +174,99 @@ public final class LuaJit {
         if (state instanceof Fn fn) fn.run(thread, callFrame, false);
     }
 
-    /** A function has a state (compiled, pending, rejected or excluded): the sampler leaves it alone. */
+    /** Baseline code stays installed while its promotion is being built. */
     static boolean decided(Prototype p) {
-        return Fields.JIT.getVolatile(p) != null;
+        Object state = Fields.JIT.getVolatile(p);
+        return state != null && (!(state instanceof Baseline tier) || tier.promotionRequested);
     }
 
-    /** From LuaJitHot's thread: compile p unless something already decided about it. True when a compile was queued. */
     static boolean requestHot(Prototype p) {
+        return requestHot(p, false);
+    }
+
+    /** A tight interpreted loop may have only a few dispatch entries but sustained self time. */
+    static synchronized boolean requestHot(Prototype p, boolean sustained) {
         if (!active || broken || !bound) return false;
+        Object state = Fields.JIT.getVolatile(p);
         if (isExcluded(p)) {
-            if (Fields.JIT.compareAndSet(p, null, EXCLUDED)) {
+            if (state != EXCLUDED && Fields.JIT.compareAndSet(p, state, EXCLUDED)) {
                 tracked.put(p, Boolean.TRUE);
                 excluded.increment();
             }
             return false;
         }
-        if (!Fields.JIT.compareAndSet(p, null, PENDING)) return false;
-        compiler.execute(() -> {
-            try {
-                LuaJitCompiler.Result result = LuaJitCompiler.compile(p.code, sourceName(p));
-                if (result == null) {
-                    Fields.JIT.setVolatile(p, FAILED);
+        Baseline baseline = state instanceof Baseline candidate ? candidate : null;
+        if (baseline != null) {
+            if (baseline.promotionRequested || (!sustained && baseline.entries < PROMOTION_ENTRIES)) return false;
+            baseline.promotionRequested = true;
+        } else {
+            if (state != null || !Fields.JIT.compareAndSet(p, null, PENDING)) return false;
+            tracked.put(p, Boolean.TRUE);
+        }
+        Object expected = baseline != null ? baseline : PENDING;
+        try {
+            compiler.execute(() -> compile(p, baseline, expected));
+            return true;
+        } catch (RejectedExecutionException full) {
+            if (baseline != null) baseline.promotionRequested = false;
+            else Fields.JIT.compareAndSet(p, expected, null);
+            return false;
+        }
+    }
+
+    private static void compile(Prototype p, Baseline baseline, Object expected) {
+        boolean numeric = baseline != null;
+        if (Fields.JIT.getVolatile(p) != expected) return;
+        try {
+            LuaJitCompiler.Result result = LuaJitCompiler.compile(p.code, sourceName(p), numeric);
+            if (result == null || (numeric && result.numericBlocks() == 0)) {
+                if (!numeric) Fields.JIT.compareAndSet(p, expected, FAILED);
+                return;
+            }
+            if (numeric && !fitsOptimizedBudget(result.bytes().length)) return;
+            MethodHandles.Lookup hidden = hostLookup.defineHiddenClass(result.bytes(), false, MethodHandles.Lookup.ClassOption.NESTMATE);
+            Fn fn = (Fn) hidden.findConstructor(hidden.lookupClass(), java.lang.invoke.MethodType.methodType(void.class)).invoke();
+            if (!numeric && LaunchOptimization.LUA_NUMERIC_TIER.enabled() && LuaJitCompiler.hasNumericBlocks(p.code)) {
+                fn = new Baseline(fn);
+            }
+            synchronized (LuaJit.class) {
+                if (!active || isExcluded(p)) {
+                    if (numeric) baseline.promotionRequested = false;
+                    else Fields.JIT.compareAndSet(p, expected, null);
                     return;
                 }
-                MethodHandles.Lookup hidden = hostLookup.defineHiddenClass(result.bytes(), false, MethodHandles.Lookup.ClassOption.NESTMATE);
-                Fn fn = (Fn) hidden.findConstructor(hidden.lookupClass(), java.lang.invoke.MethodType.methodType(void.class)).invoke();
-                Fields.JIT.setVolatile(p, fn);
-                tracked.put(p, Boolean.TRUE);
+                if (!Fields.JIT.compareAndSet(p, expected, fn)) return;
+                if (numeric) optimizedSizes.put(p, result.bytes().length);
+            }
+            if (numeric) {
+                promoted.increment();
+                numericBlocks.add(result.numericBlocks());
+                promotionEntries.add(baseline.entries);
+            } else {
                 compiled.increment();
                 if (result.pieces() > 1) {
                     split.increment();
                     pieces.add(result.pieces());
                 }
-                largestPiece.accumulate(result.largest());
-            } catch (LuaJitCompiler.TooBig tooBig) {
-                Fields.JIT.setVolatile(p, FAILED);
-                failed.increment();
-                tooBigCount.increment();
-                if (tooBigCount.sum() <= 5) PZOLogger.warn("[LuaJit] " + sourceName(p) + " stays interpreted: " + tooBig.getMessage());
-            } catch (Throwable t) {
-                Fields.JIT.setVolatile(p, FAILED);
-                failed.increment();
-                if (failed.sum() <= 5) PZOLogger.warn("[LuaJit] " + sourceName(p) + " stays interpreted: " + t);
             }
-        });
-        return true;
+            largestPiece.accumulate(result.largest());
+        } catch (Throwable error) {
+            if (numeric) {
+                promotionFailed.increment();
+                return;
+            }
+            if (!Fields.JIT.compareAndSet(p, expected, FAILED)) return;
+            failed.increment();
+            if (error instanceof LuaJitCompiler.TooBig) tooBigCount.increment();
+            if (failed.sum() <= 5) PZOLogger.warn("[LuaJit] " + sourceName(p) + " stays interpreted: " + error);
+        }
+    }
+
+    private static synchronized boolean fitsOptimizedBudget(int size) {
+        if (optimizedSizes.size() >= MAX_OPTIMIZED_PROTOTYPES) return false;
+        int used = 0;
+        for (int bytes : optimizedSizes.values()) used += bytes;
+        return size <= MAX_OPTIMIZED_BYTES - used;
     }
 
     private static String sourceName(Prototype p) {
@@ -199,10 +278,10 @@ public final class LuaJit {
     private static boolean isExcluded(Prototype p) {
         if (excludedPaths.isEmpty()) return false;
         String f = LuaSource.originPath(p);
-        if (f == null) return false;
-        String lower = f.replace('\\', '/').toLowerCase(Locale.ROOT);
+        String mod = LuaSource.prototypeModId(p);
+        String lower = f == null ? "" : f.replace('\\', '/').toLowerCase(Locale.ROOT);
         for (String token : excludedPaths) {
-            if (lower.contains(token)) return true;
+            if (token.equalsIgnoreCase(mod) || lower.contains(token)) return true;
         }
         return false;
     }
@@ -212,10 +291,11 @@ public final class LuaJit {
      * interpreter at once, and functions of a mod taken off the list can be picked up by the sampler again.
      */
     public static synchronized void setExcludedPaths(java.util.Collection<String> tokens) {
-        excludedPaths.clear();
+        var next = new java.util.HashSet<String>();
         for (String t : tokens) {
-            if (t != null && !t.isBlank()) excludedPaths.add(t.trim().toLowerCase(Locale.ROOT));
+            if (t != null && !t.isBlank()) next.add(t.trim().replace('\\', '/').toLowerCase(Locale.ROOT));
         }
+        excludedPaths = Set.copyOf(next);
         if (!bound || broken) return;
         Prototype[] list;
         synchronized (tracked) {
@@ -224,8 +304,11 @@ public final class LuaJit {
         for (Prototype p : list) {
             boolean exclude = isExcluded(p);
             Object state = Fields.JIT.getVolatile(p);
-            if (exclude && state instanceof Fn) {
-                Fields.JIT.setVolatile(p, EXCLUDED);
+            if (exclude && (state instanceof Fn || state == PENDING)) {
+                if (Fields.JIT.compareAndSet(p, state, EXCLUDED)) {
+                    optimizedSizes.remove(p);
+                    excluded.increment();
+                }
             } else if (!exclude && state == EXCLUDED) {
                 Fields.JIT.setVolatile(p, null);
                 tracked.remove(p);
@@ -236,7 +319,9 @@ public final class LuaJit {
     public static String stats() {
         return "compiled " + compiled.sum() + " (" + split.sum() + " in " + pieces.sum() + " pieces, largest method "
             + largestPiece.get() + " bytes), stayed interpreted " + failed.sum() + " (" + tooBigCount.sum() + " too big)"
-            + ", excluded " + excluded.sum() + "; " + LuaJitHot.stats();
+            + ", excluded " + excluded.sum() + ", promoted " + promoted.sum() + " (" + numericBlocks.sum()
+            + " numeric blocks, " + promotionEntries.sum() + " baseline entries), promotion failures " + promotionFailed.sum()
+            + ", numeric hits " + numericHits.sum() + ", numeric misses " + numericMisses.sum() + "; " + LuaJitHot.stats();
     }
 
     // Error reporting. With direct calls an error can pass more than one luaMainloop catch (or calleeFailed) on its way

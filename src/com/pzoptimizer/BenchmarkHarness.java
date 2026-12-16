@@ -102,6 +102,8 @@ public final class BenchmarkHarness {
 
     private BenchmarkHarness() {}
 
+    private static boolean presentationTest;
+
     /** Called from PZOEntrypoint.main. Activates when the bench config file exists (or -pzo_bench=<dir> is passed). */
     public static void checkLaunchParams(String[] args) {
         Map<String, String> cfg = readConfig();
@@ -117,6 +119,7 @@ public final class BenchmarkHarness {
         outDir = new File(out);
         outDir.mkdirs();
         label = cfg.getOrDefault("label", outDir.getName());
+        presentationTest = "1".equals(cfg.get("presentation_test"));
         try {
             if (cfg.containsKey("zooms")) {
                 String[] parts = cfg.get("zooms").split(",");
@@ -754,8 +757,12 @@ public final class BenchmarkHarness {
                 case WARMUP:
                     GameCompat.teleport(IsoPlayer.players[0], startX, startY, startZ);
                     if (now - phaseStart > WARMUP_NS) {
-                        PerformanceSettings.instance.setFramerateUncapped(true);
-                        RenderThread.invokeOnRenderContext(() -> org.lwjglx.opengl.Display.setVSyncEnabled(false));
+                        if (presentationTest) {
+                            PerformanceSettings.instance.setFramerate(60);
+                            notes.add("Presentation test: 60 FPS real-frame cap, VSync enabled");
+                        }
+                        PerformanceSettings.instance.setFramerateUncapped(!presentationTest);
+                        RenderThread.invokeOnRenderContext(() -> org.lwjglx.opengl.Display.setVSyncEnabled(presentationTest));
                         zoomIndex = 0;
                         applyZoom();
                         enter(Phase.SETTLE);
@@ -1000,6 +1007,11 @@ public final class BenchmarkHarness {
             w.println("  \"luajit_active\": " + LuaJit.active + ",");
             w.println("  \"luajit_direct_calls\": " + LuaJit.directCalls + ",");
             w.println("  \"luajit_compiled\": " + LuaJit.compiled.sum() + ",");
+            w.println("  \"luajit_promoted\": " + LuaJit.promoted.sum() + ",");
+            w.println("  \"luajit_numeric_blocks\": " + LuaJit.numericBlocks.sum() + ",");
+            w.println("  \"luajit_promotion_failures\": " + LuaJit.promotionFailed.sum() + ",");
+            w.println("  \"luajit_numeric_hits\": " + LuaJit.numericHits.sum() + ",");
+            w.println("  \"luajit_numeric_misses\": " + LuaJit.numericMisses.sum() + ",");
             w.println("  \"luajit_interpreted\": " + LuaJit.failed.sum() + ",");
             w.println("  \"luajit_split\": " + LuaJit.split.sum() + ",");
             w.println("  \"luajit_pieces\": " + LuaJit.pieces.sum() + ",");
@@ -1015,6 +1027,10 @@ public final class BenchmarkHarness {
             w.println("  \"lua_method_cache\": \"" + esc(LuaLookupCache.report()) + "\",");
             w.println("  \"lua_inline_cache\": \"" + esc(LuaInlineCache.report()) + "\",");
             w.println("  \"zombie_impostors\": \"" + esc(LaunchOptimization.ZOMBIE_IMPOSTORS.enabled() ? ZombieImpostor.report() : "off") + "\",");
+            w.println("  \"zombie_frame_palettes\": \"" + esc(LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()
+                ? ZombieFramePalette.report() : "off") + "\",");
+            w.println("  \"zombie_baked_poses\": \"" + esc(ZombieBakedPose.enabled() ? ZombieBakedPose.report() : "off") + "\",");
+            w.println("  \"zombie_bone_updates_held\": " + ZombieAnimationLod.heldUpdates() + ",");
             w.println("  \"translucent_draws_by_reason\": " + TranslucentStats.reasonsJson() + ",");
             w.println("  \"translucent_draws_by_sprite\": " + TranslucentStats.spritesJson() + ",");
             w.println("  \"script_lookup_fills\": " + ScriptLookupCache.fills.sum() + ",");

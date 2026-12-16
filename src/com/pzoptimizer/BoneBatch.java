@@ -92,6 +92,10 @@ public final class BoneBatch {
         active = value;
     }
 
+    static boolean gameThreadNow() {
+        return gameThread == Thread.currentThread();
+    }
+
     public static boolean isActive() {
         return active;
     }
@@ -102,6 +106,7 @@ public final class BoneBatch {
         if (!active || SharedPatchTakeover.modPosing()) return;
         if (gameThread == null) gameThread = Thread.currentThread();
         collecting = Thread.currentThread() == gameThread;
+        if (collecting && LaunchOptimization.ZOMBIE_ANIMATION_LOD.enabled()) ZombieAnimationLod.begin();
     }
 
     /** Prefix of updateAnimation_StandardAnimation: true when the bone work was queued and stock must return. */
@@ -120,6 +125,8 @@ public final class BoneBatch {
         Steps.BLEND.invokeExact(player);
         Steps.ANGLES.invokeExact(player, deltaT);
         Steps.DEFERRED_MOVEMENT.invokeExact(player);
+        if (ZombieBakedPose.enabled() && ZombieBakedPose.bypass(p, z, deltaT)) return true;
+        if (LaunchOptimization.ZOMBIE_ANIMATION_LOD.enabled() && ZombieAnimationLod.hold(p, z, deltaT)) return true;
         if (count == queue.length) {
             queue = java.util.Arrays.copyOf(queue, count * 2);
             deltas = java.util.Arrays.copyOf(deltas, count * 2);
@@ -135,6 +142,8 @@ public final class BoneBatch {
 
     // Prefix of AnimationPlayer.reset/onReleased/setModel: the player is being reused, its queued work is void
     public static void cancel(Object player) {
+        if (LaunchOptimization.ZOMBIE_ANIMATION_LOD.enabled()) ZombieAnimationLod.reset(player);
+        if (ZombieBakedPose.enabled()) ZombieBakedPose.forget(player);
         if (count == 0) return;
         Integer slot = queued.remove(player);
         if (slot != null) live[slot] = false;
@@ -144,6 +153,27 @@ public final class BoneBatch {
     public static void blendWeightings(Object player) throws Throwable {
         if (SKIP_BLEND.get()[0]) return;
         Steps.BLEND.invokeExact(player);
+    }
+
+    public static void beginAnimationUpdate(Object player) {
+        if (gameThreadNow()) ZombieBakedPose.newUpdate((zombie.core.skinnedmodel.animation.AnimationPlayer) player);
+    }
+
+    public static void refreshHeldPose(Object player) {
+        if (active && gameThreadNow()) {
+            var animation = (zombie.core.skinnedmodel.animation.AnimationPlayer) player;
+            if (ZombieBakedPose.enabled()) ZombieBakedPose.refresh(animation);
+            if (LaunchOptimization.ZOMBIE_ANIMATION_LOD.enabled()) ZombieAnimationLod.refresh(animation);
+        }
+    }
+
+    static void finishHeldPose(Object player, float deltaT) {
+        try {
+            deferBones(player, deltaT);
+        } catch (Throwable failure) {
+            active = false;
+            PZOLogger.warn("[BoneBatch] Held pose refresh failed: " + failure);
+        }
     }
 
     // The bone half of updateAnimation_StandardAnimation: bones without the blend call, twist, reparent, model, skin

@@ -115,8 +115,14 @@ public final class ModApi {
                 return ModUpdateHistory.workshop("read", a);
             case "workshopModUpdatesReadResult":
                 return ModUpdateHistory.workshop("readResult", null);
+            case "workshopModUpdatesReadAll":
+                return ModUpdateHistory.workshop("readAll", null);
+            case "workshopModUpdatesAnnounced":
+                return ModUpdateHistory.workshop("announced", a);
             case "modErrorAlerts":
                 return LuaCost.errorAlertState();
+            case "modErrorAlertsMark":
+                return LuaCost.markErrorAlerts(a, b, c);
             case "worldSaveRepair":
                 return a instanceof String action ? WorldSaveRepair.menu(action, b) : Boolean.FALSE;
             case "viewpoint":

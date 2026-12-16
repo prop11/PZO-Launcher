@@ -59,9 +59,9 @@ public final class ALifeGate {
     }
 
     /** Event.trigger after PZO's patch: replaces its call to LuaEventPatches.call. */
-    public static void callPzo(LuaCaller caller, KahluaThread thread, Object closure, Object[] params) {
+    public static void callPzo(LuaCaller caller, KahluaThread thread, Object closure, Object[] params, String event) {
         Object run = route(closure, params);
-        if (run != null) com.pzoptimizer.LuaEventPatches.call(caller, thread, run, params);
+        if (run != null) com.pzoptimizer.LuaEventPatches.call(caller, thread, run, params, event);
     }
 
     /** Event.trigger without PZO's patch: replaces caller.protectedCallVoid. */

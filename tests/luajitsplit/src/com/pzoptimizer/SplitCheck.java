@@ -27,6 +27,8 @@ public final class SplitCheck {
         try {
             System.exit(switch (args[0]) {
                 case "parity" -> parity();
+                case "numeric" -> numeric();
+                case "numeric-speed" -> numericSpeed();
                 case "alife" -> alife(Path.of(args[1]));
                 case "speed" -> speed();
                 default -> throw new IllegalArgumentException(args[0]);
@@ -158,6 +160,156 @@ public final class SplitCheck {
             out.add(Boolean.TRUE.equals(r[0]) ? String.valueOf(r[1]) : "ERROR " + java.util.Arrays.toString(r));
         }
         return out;
+    }
+
+    private static int numericSpeed() throws Throwable {
+        String source = """
+            return function(seed)
+                local v = seed
+                for i = 1, 150 do
+                    v = v * 1.002
+                    v = v + 1.2345
+                    v = v / 1.003
+                    v = v - 0.4567
+                end
+                return v
+            end
+            """;
+        Object[] baseline = load(source);
+        Object[] numeric = load(source);
+        installFixture((LuaClosure) baseline[1], false);
+        System.out.println("Numeric fixture class: " + installFixture((LuaClosure) numeric[1], true));
+        LuaJit.active = true;
+        for (int i = 0; i < 10000; i++) {
+            Object a = numericCall(baseline, i);
+            Object b = numericCall(numeric, i);
+            if (!sameResult(a, b)) throw new AssertionError("Numeric loop result changed");
+        }
+        long[] first = new long[6], second = new long[6];
+        for (int pair = 0; pair < first.length; pair++) {
+            if (pair % 2 == 0) {
+                first[pair] = numericSample(baseline);
+                second[pair] = numericSample(numeric);
+            } else {
+                second[pair] = numericSample(numeric);
+                first[pair] = numericSample(baseline);
+            }
+        }
+        java.util.Arrays.sort(first);
+        java.util.Arrays.sort(second);
+        int middle = first.length / 2;
+        double base = (first[middle - 1] + first[middle]) / 2_000.0;
+        double opt = (second[middle - 1] + second[middle]) / 2_000.0;
+        System.out.println(String.format(java.util.Locale.ROOT,
+            "synthetic numeric loop median: baseline %.0f ns/call, numeric %.0f ns/call (%.2fx)", base, opt, base / opt));
+        return 0;
+    }
+
+    private static String installFixture(LuaClosure function, boolean numeric) throws Throwable {
+        var compiled = LuaJitCompiler.compile(function.prototype.code, "numeric-speed", numeric);
+        if (compiled == null || (numeric && compiled.numericBlocks() == 0)) throw new AssertionError("Missing compiled fixture");
+        MethodHandles.Lookup host = MethodHandles.privateLookupIn(KahluaThread.class, MethodHandles.lookup());
+        var generated = host.defineHiddenClass(compiled.bytes(), false, MethodHandles.Lookup.ClassOption.NESTMATE);
+        Object body = generated.findConstructor(generated.lookupClass(), java.lang.invoke.MethodType.methodType(void.class)).invoke();
+        Prototype.class.getField("pzoJit").set(function.prototype, body);
+        return body.getClass().getName();
+    }
+
+    private static long numericSample(Object[] function) {
+        long begin = System.nanoTime();
+        for (int i = 0; i < 1000; i++) numericCall(function, i);
+        return System.nanoTime() - begin;
+    }
+
+    private static Object numericCall(Object[] function, int seed) {
+        Object[] result = ((KahluaThread) function[0]).pcall(function[1], new Object[]{seed + 0.789});
+        if (!Boolean.TRUE.equals(result[0])) throw new AssertionError(java.util.Arrays.toString(result));
+        return result[1];
+    }
+
+    private static int numeric() throws Throwable {
+        String source = """
+            local seen = {calls = 0}
+            return function(a, b, c, d)
+                seen.calls = seen.calls + 1
+                local q = a * b
+                q = q + c
+                q = q / d
+                %s
+                return q, 1 / q, a %% b, nil, seen.calls
+            end, seen
+            """;
+        source = source.formatted("q = q + 0.125\nq = q - 0.125\nq = q * 1\n".repeat(48));
+        Object[][] inputs = {
+            {1.25, 5.5, -3.25, 2.0}, {-5.0, 3.0, 0.0, 2.0},
+            {-0.0, 2.0, -0.0, 1.0}, {-1.0, 2.0, 0.0, Double.POSITIVE_INFINITY},
+            {1.0, 2.0, 3.0, 0.0}, {Double.NaN, 2.0, 3.0, 1.0}, {3.0e20, 0.75, 0.0, 1.0},
+            {"5", 2.0, 1.0, 3.0}, {Boolean.TRUE, 1.0, 3.0, 1.0},
+            {2.0, 3.0, Boolean.FALSE, 1.0}, {1.0, 2.0, 3.0, null}
+        };
+        LuaJit.active = false;
+        Object[] stock = load(source);
+        Object[] candidate = load(source);
+        LuaJit.active = true;
+        if (!LuaJit.ready()) throw new AssertionError("LuaJit is unavailable");
+        Prototype p = ((LuaClosure) candidate[1]).prototype;
+        LuaSource.ensureDebugSource(p, "splitcheck");
+        LuaSource.ensureDebugSource(((LuaClosure) stock[1]).prototype, "splitcheck");
+        long split = LuaJit.split.sum();
+        long compiled = LuaJit.compiled.sum(), promoted = LuaJit.promoted.sum();
+        if (!LuaJit.requestHot(p)) throw new AssertionError("Baseline compile was not queued");
+        awaitCounter(LuaJit.compiled, compiled);
+        if (!LuaJit.requestHot(p, true)) throw new AssertionError("Numeric promotion was not queued");
+        awaitCounter(LuaJit.promoted, promoted);
+        if (LuaJit.numericBlocks.sum() == 0) throw new AssertionError("No optimized arithmetic blocks");
+        if (LuaJitCompiler.PIECE_BYTES <= 1500 && LuaJit.split.sum() == split)
+            throw new AssertionError("Expected split numeric fixture");
+        var slot = Prototype.class.getField("pzoJit");
+        for (int i = 0; i < 3500; i++) {
+            ((KahluaThread) stock[0]).pcall(stock[1], inputs[0]);
+            ((KahluaThread) candidate[0]).pcall(candidate[1], inputs[0]);
+        }
+
+        for (int pass = 0; pass < 5; pass++) {
+            if (pass == 3) {
+                LuaJit.setExcludedPaths(List.of("splitcheck"));
+                if (slot.get(p) instanceof LuaJit.Fn) throw new AssertionError("Excluded code is still installed");
+            }
+            for (Object[] args : inputs) {
+                Object[] expected = ((KahluaThread) stock[0]).pcall(stock[1], args);
+                Object[] actual = ((KahluaThread) candidate[0]).pcall(candidate[1], args);
+                if (expected.length != actual.length) throw new AssertionError("Result arity changed");
+                for (int i = 0; i < expected.length; i++) {
+                    if (!sameResult(expected[i], actual[i])) {
+                        throw new AssertionError("Different result at " + i + " for " + java.util.Arrays.toString(args)
+                            + ": " + expected[i] + " vs " + actual[i]);
+                    }
+                }
+                KahluaTable a = (KahluaTable) stock[2], b = (KahluaTable) candidate[2];
+                if (!sameResult(a.rawget("calls"), b.rawget("calls"))) throw new AssertionError("Side effect repeated or lost");
+            }
+        }
+        if (LuaJit.numericHits.sum() == 0 || LuaJit.numericMisses.sum() == 0)
+            throw new AssertionError("Expected both numeric code and guard exits to run");
+        System.out.println("PASS numeric tier, guard exits, modulo, protected errors and table effects ("
+            + LuaJit.numericHits.sum() + " hits, " + LuaJit.numericMisses.sum() + " misses)");
+        return 0;
+    }
+
+    private static void awaitCounter(java.util.concurrent.atomic.LongAdder counter, long previous) throws InterruptedException {
+        long limit = System.nanoTime() + 5_000_000_000L;
+        while (counter.sum() == previous && System.nanoTime() < limit) Thread.sleep(2L);
+        if (counter.sum() == previous) throw new AssertionError("Compiler work did not complete");
+    }
+
+    private static boolean sameResult(Object expected, Object actual) {
+        if (expected instanceof Double a && actual instanceof Double b) {
+            return Double.doubleToLongBits(a) == Double.doubleToLongBits(b);
+        }
+        if (expected instanceof Throwable a && actual instanceof Throwable b) {
+            return a.getClass() == b.getClass() && java.util.Objects.equals(a.getMessage(), b.getMessage());
+        }
+        return java.util.Objects.equals(expected, actual);
     }
 
     private static int parity() throws Exception {

@@ -82,7 +82,31 @@ final class AnimationThreadingPatches {
         }
         if (cancels < 2) return false;
 
+        if (LaunchOptimization.bakedPosesEnabled()) {
+            MethodNode update = AsmSupport.findMethod(node, "Update", "(F)V");
+            if (update == null) return false;
+            InsnList begin = new InsnList();
+            begin.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            begin.add(new MethodInsnNode(Opcodes.INVOKESTATIC, ME, "beginAnimationUpdate", "(Ljava/lang/Object;)V", false));
+            update.instructions.insert(begin);
+        }
+        if (LaunchOptimization.ZOMBIE_ANIMATION_LOD.enabled() || LaunchOptimization.bakedPosesEnabled()) patchPoseReaders(node);
+
         return redirectScratch(node, AP + "$L_");
+    }
+
+    // The material palette can use the held pose. Other main-thread readers include combat hit tests.
+    private static void patchPoseReaders(ClassNode node) {
+        for (MethodNode method : node.methods) {
+            if (!method.name.equals("getModelTransformAt") && !method.name.equals("getBoneTransformAt")
+                    && !method.name.equals("getBoneModelTransform") && !method.name.equals("getBoneTransform")
+                    && !method.name.equals("getBone") && !method.name.equals("getSkinTransforms")) continue;
+            if ((method.access & Opcodes.ACC_STATIC) != 0) continue;
+            InsnList refresh = new InsnList();
+            refresh.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            refresh.add(new MethodInsnNode(Opcodes.INVOKESTATIC, ME, "refreshHeldPose", "(Ljava/lang/Object;)V", false));
+            method.instructions.insert(refresh);
+        }
     }
 
     /** MovingObjectUpdateScheduler.postupdate: begin() first, flush() before every return. */

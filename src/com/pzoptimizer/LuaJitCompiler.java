@@ -60,7 +60,7 @@ final class LuaJitCompiler {
 
     // Kahlua 5.1 opcodes
     private static final int MOVE = 0, LOADK = 1, LOADBOOL = 2, LOADNIL = 3, GETUPVAL = 4, GETGLOBAL = 5, GETTABLE = 6,
-        SETGLOBAL = 7, SETUPVAL = 8, SETTABLE = 9, NEWTABLE = 10, SELF = 11, ADD = 12, POW = 17, UNM = 18, NOT = 19,
+        SETGLOBAL = 7, SETUPVAL = 8, SETTABLE = 9, NEWTABLE = 10, SELF = 11, ADD = 12, DIV = 15, POW = 17, UNM = 18, NOT = 19,
         LEN = 20, CONCAT = 21, JMP = 22, EQ = 23, LT = 24, LE = 25, TEST = 26, TESTSET = 27, CALL = 28, TAILCALL = 29,
         RETURN = 30, FORLOOP = 31, FORPREP = 32, TFORLOOP = 33, SETLIST = 34, CLOSE = 35, CLOSURE = 36, VARARG = 37;
 
@@ -69,7 +69,7 @@ final class LuaJitCompiler {
     }
 
     /** A compiled function: class bytes, how many methods its instructions went into, and the largest one's size. */
-    record Result(byte[] bytes, int pieces, int largest) {}
+    record Result(byte[] bytes, int pieces, int largest, int numericBlocks) {}
 
     private static final String OWN = "se/krka/kahlua/vm/PzoLuaFn";
     private static final String RUN = "(L" + HOST + ";L" + FRAME + ";Z)I";
@@ -90,6 +90,11 @@ final class LuaJitCompiler {
 
     private final int[] code;
     private final int n;
+    private final boolean numeric;
+    private int numericBlocks;
+    private static final int MAX_NUMERIC_OPS = 8;
+    private static final boolean NUMERIC_DIAGNOSTICS = Boolean.getBoolean("pzo.luajit.numericDiagnostics");
+    private static final int FIRST_NUMERIC_LOCAL = D3 + 2;
     private ClassWriter cw;
     private MethodVisitor mv;
     private Label[] at;
@@ -100,31 +105,36 @@ final class LuaJitCompiler {
     private int largest;
     int compiledOps, handedBackOps;
 
-    private LuaJitCompiler(int[] code) {
+    private LuaJitCompiler(int[] code, boolean numeric) {
         this.code = code;
+        this.numeric = numeric;
         this.n = code.length;
     }
 
     /** The compiled function, or null if there's nothing worth compiling. */
     static Result compile(int[] code, String debugName) {
+        return compile(code, debugName, false);
+    }
+
+    static Result compile(int[] code, String debugName, boolean numeric) {
         if (code == null || code.length == 0) return null;
         // Big one-off functions (data tables, file bodies) aren't hot
         if (code.length > 4000) throw new TooBig("too many instructions: " + code.length);
-        LuaJitCompiler probe = new LuaJitCompiler(code);
+        LuaJitCompiler probe = new LuaJitCompiler(code, numeric);
         int[] sizes = probe.measure(debugName);
         if (probe.compiledOps == 0) return null;
         int limit = PIECE_BYTES;
         for (int attempt = 0; attempt < 4; attempt++) {
             // C1 runs out of registers before JIT_LIMIT in dense code, so one method only up to the piece target
             int[] starts = probe.largest <= limit ? new int[] {0} : cuts(code, sizes, limit);
-            LuaJitCompiler c = new LuaJitCompiler(code);
+            LuaJitCompiler c = new LuaJitCompiler(code, numeric);
             byte[] bytes;
             try {
                 bytes = c.generate(debugName, starts, false);
             } catch (com.pzoptimizer.shaded.asm.MethodTooLargeException e) {
                 throw new TooBig("over the JVM's 64 KB method limit: " + code.length + " instructions");
             }
-            if (c.largest <= JIT_LIMIT) return new Result(bytes, starts.length, c.largest);
+            if (c.largest <= JIT_LIMIT) return new Result(bytes, starts.length, c.largest, c.numericBlocks);
             // An estimate was off (cross-piece jumps are longer than gotos): cut finer
             probe.largest = Integer.MAX_VALUE;
             limit = limit * 2 / 3;
@@ -290,8 +300,16 @@ final class LuaJitCompiler {
         mv.visitFieldInsn(Opcodes.GETFIELD, FRAME, "pc", "I");
         mv.visitTableSwitchInsn(from, to - 1, end, java.util.Arrays.copyOfRange(at, from, to));
 
+        int numericEnd = from;
         for (int i = from; i < to; i++) {
             mv.visitLabel(at[i]);
+            if (numeric && i >= numericEnd) {
+                int length = numericLength(code, i, to);
+                if (length != 0) {
+                    numericEnd = i + length;
+                    emitNumericBlock(i, numericEnd);
+                }
+            }
             emit(i, code[i]);
         }
         // Falling off the last instruction: pc is already `to`, the next piece's first instruction
@@ -307,6 +325,111 @@ final class LuaJitCompiler {
         largest = Math.max(largest, size.getOffset());
         mv.visitMaxs(0, 0);
         mv.visitEnd();
+    }
+
+    static boolean hasNumericBlocks(int[] code) {
+        for (int i = 0; i + 2 < code.length; i++) {
+            if (numericLength(code, i, code.length) != 0) return true;
+        }
+        return false;
+    }
+
+    private static int numericLength(int[] code, int start, int limit) {
+        int end = start;
+        while (end < limit && end - start < MAX_NUMERIC_OPS) {
+            int opcode = code[end] & 63;
+            if (opcode < ADD || opcode > DIV) break;
+            end++;
+        }
+        if (end - start < 3) return 0;
+        for (int i = start + 1; i < end; i++) {
+            int op = code[i], left = op >>> 23 & 511, right = op >>> 14 & 511;
+            for (int j = start; j < i; j++) {
+                int previous = code[j];
+                int dest = previous >>> 6 & 255;
+                if (dest == left || dest == right || dest == (op >>> 6 & 255)
+                        || left == (previous >>> 23 & 511) || right == (previous >>> 14 & 511)) return end - start;
+            }
+        }
+        return 0;
+    }
+
+    private void emitNumericBlock(int start, int stop) {
+        int[] locals = new int[512];
+        var inputs = new java.util.BitSet();
+        var outputs = new java.util.BitSet();
+        int next = FIRST_NUMERIC_LOCAL;
+        for (int i = start; i < stop; i++) {
+            int op = code[i], left = op >>> 23 & 511, right = op >>> 14 & 511, dest = op >>> 6 & 255;
+            if (locals[left] == 0) {
+                inputs.set(left);
+                locals[left] = next;
+                next += 2;
+            }
+            if (locals[right] == 0) {
+                inputs.set(right);
+                locals[right] = next;
+                next += 2;
+            }
+            if (locals[dest] == 0) {
+                locals[dest] = next;
+                next += 2;
+            }
+            outputs.set(dest);
+        }
+
+        Label baseline = new Label();
+        for (int r = inputs.nextSetBit(0); r >= 0; r = inputs.nextSetBit(r + 1)) {
+            rk(r);
+            mv.visitVarInsn(Opcodes.ASTORE, X);
+            mv.visitVarInsn(Opcodes.ALOAD, X);
+            mv.visitTypeInsn(Opcodes.INSTANCEOF, DBL);
+            mv.visitJumpInsn(Opcodes.IFEQ, baseline);
+            mv.visitVarInsn(Opcodes.ALOAD, X);
+            mv.visitTypeInsn(Opcodes.CHECKCAST, DBL);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, DBL, "doubleValue", "()D", false);
+            mv.visitVarInsn(Opcodes.DSTORE, locals[r]);
+        }
+        for (int i = start; i < stop; i++) {
+            int op = code[i], dest = op >>> 6 & 255;
+            mv.visitVarInsn(Opcodes.DLOAD, locals[op >>> 23 & 511]);
+            mv.visitVarInsn(Opcodes.DLOAD, locals[op >>> 14 & 511]);
+            mv.visitInsn(switch (op & 63) {
+                case ADD -> Opcodes.DADD;
+                case ADD + 1 -> Opcodes.DSUB;
+                case ADD + 2 -> Opcodes.DMUL;
+                case DIV -> Opcodes.DDIV;
+                default -> throw new AssertionError(op);
+            });
+            // Stock boxing canonicalizes negative zero before the next Lua opcode sees it.
+            Label nonZero = new Label();
+            mv.visitVarInsn(Opcodes.DSTORE, locals[dest]);
+            mv.visitVarInsn(Opcodes.DLOAD, locals[dest]);
+            mv.visitInsn(Opcodes.DCONST_0);
+            mv.visitInsn(Opcodes.DCMPL);
+            mv.visitJumpInsn(Opcodes.IFNE, nonZero);
+            mv.visitInsn(Opcodes.DCONST_0);
+            mv.visitVarInsn(Opcodes.DSTORE, locals[dest]);
+            mv.visitLabel(nonZero);
+        }
+        setPc(stop);
+        for (int r = outputs.nextSetBit(0); r >= 0; r = outputs.nextSetBit(r + 1)) {
+            int local = locals[r];
+            set(r, () -> {
+                mv.visitVarInsn(Opcodes.DLOAD, local);
+                toDouble();
+            });
+        }
+        if (NUMERIC_DIAGNOSTICS) numericDiagnostic(true);
+        jumpTo(start, stop);
+        mv.visitLabel(baseline);
+        if (NUMERIC_DIAGNOSTICS) numericDiagnostic(false);
+        numericBlocks++;
+    }
+
+    private void numericDiagnostic(boolean hit) {
+        mv.visitInsn(hit ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "com/pzoptimizer/LuaJit", "recordNumericBlock", "(Z)V", false);
     }
 
     private void emit(int i, int op) {

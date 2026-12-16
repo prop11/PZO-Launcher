@@ -89,7 +89,7 @@ public final class LuaInlineCache {
 
     /** table[key] when this site can answer it exactly as tableget would; null means "ask tableget". */
     public static Object get(Object table, Object key, Site s) {
-        if (!active || table == null || table.getClass() != KahluaTableImpl.class || zombie.core.Core.debug || !Access.READY) return null;
+        if (!active || table == null || table.getClass() != KahluaTableImpl.class || key == null || zombie.core.Core.debug || !Access.READY) return null;
         KahluaTableImpl t = (KahluaTableImpl) table;
         Map<Object, Object> d = t.delegate;
         try {
@@ -104,7 +104,11 @@ public final class LuaInlineCache {
                 }
             }
             // A site over many tables: the one map read rawget would do, so it costs no more than stock
-            if (s.off) return d.get(key);
+            if (s.off) {
+                Class<?> type = d.getClass();
+                return type == HashMap.class || (type == LinkedHashMap.class && !(boolean) Access.ACCESS_ORDER.get(d))
+                    ? d.get(key) : null;
+            }
             return fill(d, key, s);
         } catch (Throwable x) {
             return null;

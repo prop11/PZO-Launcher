@@ -19,8 +19,6 @@ import sys
 PINS = Path(__file__).resolve().parent.parent / "src/com/pzoptimizer/alife/SourcePins.java"
 
 USES = {
-    "alifeedgestuck.lua": "Stuck.zombiesNear radius and floor filters",
-    "alifemodulehorderetreat.lua": "Horde.count radius and floor filters",
     "alifeperception.lua": "Perception.nearbyActors shortlist loop, zombieSnapshot, cellOrder/buildCells",
     "alifecombatapproach.lua": "Combat.openingWithin",
     "alifehandlers.lua": "Handlers.add/put/runnerOne (slot.simple, list, count, entry fn/raw/safe/name)",
@@ -34,6 +32,12 @@ USES = {
     "alifeexperiments.lua": "Experiments.animBlocked and Experiments.enabled (only these two are hashed)",
     "alifeanimtest.lua": "T.allows, T.installGate, T.scope, data.global",
     "alifeinvestigation.lua": "onWorldSound echo loop, the clean-up loop of Investigation.note",
+    "alifeaimwatch.lua": "Aim.scan before sampling aim, and the fight guard in Aim.apply",
+    "aliferelations.lua": "Relations.hostileToPlayer",
+    "alifetargetpolicy.lua": "TargetPolicy.canAttack player and actor checks",
+    "alifemodulestances.lua": "holdoutStep damage escalation and the holdout warning handler",
+    "alifeedgestuck.lua": "Stuck.zombiesNear radius and floor filters",
+    "alifemodulehorderetreat.lua": "Horde.count radius and floor filters",
     "alifenpcfootsteps.lua": "Foot.byUid, human step ownership and the human footstep cue",
 }
 

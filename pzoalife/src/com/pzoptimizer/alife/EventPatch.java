@@ -19,6 +19,7 @@ final class EventPatch {
     private static final String STOCK_CALL =
         "(Lse/krka/kahlua/vm/KahluaThread;Ljava/lang/Object;[Ljava/lang/Object;)V";
     private static final String GATE_CALL = "(L" + CALLER + ";" + STOCK_CALL.substring(1);
+    private static final String PZO_CALL = GATE_CALL.substring(0, GATE_CALL.length() - 2) + "Ljava/lang/String;)V";
 
     private EventPatch() {}
 
@@ -41,7 +42,7 @@ final class EventPatch {
             if (!(insn instanceof MethodInsnNode call)) continue;
             boolean pzo = call.getOpcode() == Opcodes.INVOKESTATIC
                 && call.owner.equals("com/pzoptimizer/LuaEventPatches") && call.name.equals("call")
-                && call.desc.equals(GATE_CALL);
+                && call.desc.equals(PZO_CALL);
             boolean stock = call.getOpcode() == Opcodes.INVOKEVIRTUAL && call.owner.equals(CALLER)
                 && call.name.equals("protectedCallVoid") && call.desc.equals(STOCK_CALL);
             if (!pzo && !stock) continue;
@@ -51,7 +52,8 @@ final class EventPatch {
             InsnList branch = new InsnList();
             branch.add(new VarInsnNode(Opcodes.ILOAD, enabled));
             branch.add(new JumpInsnNode(Opcodes.IFEQ, original));
-            branch.add(new MethodInsnNode(Opcodes.INVOKESTATIC, GATE, pzo ? "callPzo" : "callStock", GATE_CALL, false));
+            branch.add(new MethodInsnNode(Opcodes.INVOKESTATIC, GATE, pzo ? "callPzo" : "callStock",
+                pzo ? PZO_CALL : GATE_CALL, false));
             branch.add(new JumpInsnNode(Opcodes.GOTO, done));
             branch.add(original);
             trigger.instructions.insertBefore(call, branch);

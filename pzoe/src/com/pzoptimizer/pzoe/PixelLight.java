@@ -1446,6 +1446,7 @@ public final class PixelLight {
                     if (o == null || o.sprite == null) continue;
                     zombie.core.properties.PropertyContainer pr = o.getProperties();
                     if (pr == null) continue;
+                    if (isManholeCover(o.sprite.getName())) continue;
                     if (pr.has(zombie.iso.SpriteDetails.IsoFlagType.solidfloor)) {
                         if (z > hContent[i]) {
                             hContent[i] = z;
@@ -1514,6 +1515,12 @@ public final class PixelLight {
         }
         b.flip();
         return b;
+    }
+
+    private static boolean isManholeCover(String spriteName) {
+        return "street_decoration_01_13".equals(spriteName) || "street_decoration_01_14".equals(spriteName)
+            || "street_decoration_01_15".equals(spriteName) || "street_decoration_01_30".equals(spriteName)
+            || "street_decoration_01_31".equals(spriteName);
     }
 
     private static int outdoorShadowProp(String tileset, zombie.core.properties.PropertyContainer properties) {

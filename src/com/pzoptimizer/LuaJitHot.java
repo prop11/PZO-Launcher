@@ -1,5 +1,6 @@
 package com.pzoptimizer;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.locks.LockSupport;
@@ -26,6 +27,7 @@ final class LuaJitHot {
     static final int HOT_PERMILLE = Integer.getInteger("pzo.luajit.hotPermille", 3);
     static final int HOT_MIN = Integer.getInteger("pzo.luajit.hotMin", 3);
     static final int WINDOWS = Integer.getInteger("pzo.luajit.windows", 2);
+    private static final int MAX_ADMISSIONS = 8;
 
     private static volatile Thread thread;
     // Thread the sampler watches; LuaManager.thread unless a test sets another
@@ -47,6 +49,7 @@ final class LuaJitHot {
     private static void loop() {
         // per function: {hits this window, windows in a row it was hot}
         Map<Prototype, int[]> seen = new IdentityHashMap<>();
+        var candidates = new ArrayList<Map.Entry<Prototype, int[]>>();
         int inWindow = 0;
         long period = Math.max(50, PERIOD_US) * 1000L, window = Math.max(1, WINDOW_MS) * 1_000_000L;
         long windowEnd = 0;
@@ -75,19 +78,26 @@ final class LuaJitHot {
             windowEnd = now + window;
             int hot = Math.max(HOT_MIN, (int) ((long) inWindow * HOT_PERMILLE / 1000));
             inWindow = 0;
-            var it = seen.entrySet().iterator();
-            while (it.hasNext()) {
-                var e = it.next();
-                int[] row = e.getValue();
-                if (row[0] >= hot) {
-                    if (++row[1] >= WINDOWS && LuaJit.requestHot(e.getKey())) requested++;
-                } else {
-                    row[1] = 0;
+            for (var it = seen.entrySet().iterator(); it.hasNext();) {
+                var entry = it.next();
+                int[] row = entry.getValue();
+                if (row[0] < hot || LuaJit.decided(entry.getKey())) {
+                    it.remove();
+                } else if (++row[1] >= WINDOWS) {
+                    candidates.add(Map.entry(entry.getKey(), row));
                 }
-                row[0] = 0;
-                // Dropped once it's compiled, rejected or cold, so the map holds only candidates
-                if (row[1] == 0 || LuaJit.decided(e.getKey())) it.remove();
             }
+            candidates.sort((left, right) -> Integer.compare(right.getValue()[0], left.getValue()[0]));
+            int admitted = 0;
+            for (var entry : candidates) {
+                if (admitted == MAX_ADMISSIONS) break;
+                if (LuaJit.requestHot(entry.getKey(), entry.getValue()[1] >= WINDOWS * 2)) {
+                    requested++;
+                    admitted++;
+                }
+            }
+            candidates.clear();
+            for (int[] row : seen.values()) row[0] = 0;
         }
     }
 

@@ -4,7 +4,6 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import zombie.ai.states.PathFindState;
 import zombie.ai.states.WalkTowardState;
-import zombie.ai.states.ZombieIdleState;
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoZombie;
 import zombie.core.skinnedmodel.DeadBodyAtlas;
@@ -24,14 +23,13 @@ import zombie.network.GameServer;
  * game thread (camera data, light update, drawModel) and the skinned draw on the render thread. Its outfit isn't shown:
  * exact outfits would need a picture set per zombie (the atlas key has every item's blood level), about 1.8 MB each.
  *
- * Far means more than 30 / zoom tiles away, never under 10: 30 tiles at zoom 1, 15 at 2, 10 at 3 and wider. Only plain
+ * The distance and zoom thresholds are shared with ZombieAnimationLod. Only plain
  * walking (walk toward, path find) and idle zombies; anything else (lunging, attacking, thumping, eating, hit, falling,
  * crawling, on the floor, on fire, sprinters, skeletons, outlined, a mod's own zombie class) keeps its model, and so does
  * a zombie whose picture isn't in the atlas yet. Viewpoint's own 3D view always gets models. Shadows are drawn
  * elsewhere and stay. Bones still update, so hits and animation events are unchanged.
  */
 public final class ZombieImpostor {
-    private static final float REACH = 30f, MIN_REACH = 10f;
     private static final ColorInfo light = new ColorInfo();
 
     // Game thread only
@@ -63,7 +61,9 @@ public final class ZombieImpostor {
     public static void renderModel(IsoSprite legs, IsoGameCharacter chr, float x, float y, float z) {
         if (live && !failed && chr instanceof IsoZombie zombie && zombie.getClass() == IsoZombie.class) {
             try {
-                if (drawFlat(zombie, x, y, z)) {
+                boolean drawn = drawFlat(zombie, x, y, z);
+                ZombieAnimationLod.setImpostor(zombie, IsoCamera.frameState.playerIndex, drawn);
+                if (drawn) {
                     flat++;
                     return;
                 }
@@ -80,15 +80,10 @@ public final class ZombieImpostor {
         if (GameServer.server || ViewpointStanddownGovernor.ownViewNow()) return false;
         int p = IsoCamera.frameState.playerIndex;
         float zoom = IsoCamera.frameState.zoom;
-        float reach = Math.max(MIN_REACH, REACH / Math.max(zoom, 0.01f));
         float dx = x - IsoCamera.frameState.camCharacterX, dy = y - IsoCamera.frameState.camCharacterY;
-        if (dx * dx + dy * dy < reach * reach) return false;
+        if (!ZombieAnimationLod.allowImpostor(zombie, p, dx, dy, zoom)) return false;
 
         boolean moving = zombie.isCurrentState(WalkTowardState.instance()) || zombie.isCurrentState(PathFindState.instance());
-        if (!moving && !zombie.isCurrentState(ZombieIdleState.instance())) return false;
-        if (zombie.isOnFire() || zombie.isCrawling() || zombie.isOnFloor() || zombie.isSkeleton() || zombie.isOutlineHighlight(p)) return false;
-        String walk = zombie.getWalkType();
-        if (walk != null && walk.startsWith("sprint")) return false;
         float alpha = zombie.getAlpha(p);
         if (alpha <= 0f) return false;
 

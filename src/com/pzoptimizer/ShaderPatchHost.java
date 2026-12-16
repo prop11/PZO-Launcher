@@ -77,6 +77,8 @@ public final class ShaderPatchHost {
     // Patch ids in each program's current build, and programs that build without patches because a patched build
     // failed to link. A failed program is never rebuilt by the game, so without this whatever it draws is gone.
     private static final Map<ShaderProgram, Set<String>> patchedBuild = new WeakHashMap<>();
+    private static final Set<ShaderProgram> paletteDisabled = Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<ShaderProgram> palettePrograms = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<ShaderProgram> stockOnly = Collections.newSetFromMap(new WeakHashMap<>());
 
     private static final class H {
@@ -231,7 +233,10 @@ public final class ShaderPatchHost {
         InstancedModelShader.Result r = instancedBuild;
         if (r == null || !sig.equals(instancedSig)) {
             List<Patch> ignored = new ArrayList<>();
-            r = InstancedModelShader.generate(patch(s, MODEL_VERT, v, ignored), patch(s, MODEL_FRAG, f, ignored));
+            String vertex = patch(s, MODEL_VERT, v, ignored);
+            if (LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled() && !ZombiePaletteShader.compatible(vertex)) return code;
+            r = InstancedModelShader.generate(vertex, patch(s, MODEL_FRAG, f, ignored),
+                LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled());
             if (r.failure != null) {
                 failedSig = sig;
                 PZOLogger.warn("[ShaderPatch] instanced characters keep the game's shader: " + r.failure);
@@ -288,6 +293,7 @@ public final class ShaderPatchHost {
             // A new mix of patches gets another try
             synchronized (stockOnly) {
                 stockOnly.clear();
+                if (changedFiles.contains(MODEL_VERT) || changedFiles.contains(MODEL_FRAG)) paletteDisabled.clear();
             }
         }
         boolean live = false;
@@ -391,7 +397,6 @@ public final class ShaderPatchHost {
         else if (base.equals(MODEL_FRAG)) stockModelFrag = code;
         else if (base.equals(INST_VERT) || base.equals(INST_FRAG)) return instancedSource(unit, prog, base, code);
         State s = committed;
-        if (s.patches.isEmpty()) return code;
         if (prog != null) {
             synchronized (stockOnly) {
                 if (stockOnly.contains(prog)) return code;
@@ -399,32 +404,53 @@ public final class ShaderPatchHost {
         }
 
         List<Patch> applied = new ArrayList<>(2);
-        String out = patch(s, base, code, applied);
-        if (applied.isEmpty()) return code;
-
-        String err = testCompile(unit, out);
-        if (err != null) {
-            for (Patch p : applied) status.put(p.id, COMPILE_FAILED);
-            PZOLogger.warn("[ShaderPatch] " + base + " didn't compile with " + ids(applied) + ", using the game's shader: " + err.trim());
-            return code;
+        String out = s.patches.isEmpty() ? code : patch(s, base, code, applied);
+        if (!applied.isEmpty()) {
+            String err = testCompile(unit, out);
+            if (err != null) {
+                for (Patch p : applied) status.put(p.id, COMPILE_FAILED);
+                PZOLogger.warn("[ShaderPatch] " + base + " didn't compile with " + ids(applied) + ", using the game's shader: " + err.trim());
+                return code;
+            }
         }
         for (Patch p : applied) status.put(p.id, APPLIED);
-        if (prog != null) {
+        if (prog != null && !applied.isEmpty()) {
             synchronized (stockOnly) {
                 Set<String> set = patchedBuild.computeIfAbsent(prog, k -> new LinkedHashSet<>());
                 for (Patch p : applied) set.add(p.id);
             }
         }
-        PZOLogger.info("[ShaderPatch] " + base + ": " + ids(applied));
+        if (!applied.isEmpty()) PZOLogger.info("[ShaderPatch] " + base + ": " + ids(applied));
+
+        if (prog == null || !base.equals(MODEL_VERT) || !LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()
+                || !ZombieFramePalettePatch.installed) return out;
+        synchronized (stockOnly) {
+            if (paletteDisabled.contains(prog)) return out;
+        }
+        String paletteSource = ZombieFramePalette.shaderSource(out, ZombieFramePalette.storageAvailable());
+        if (!paletteSource.equals(out) && testCompile(unit, paletteSource) == null) {
+            synchronized (stockOnly) {
+                palettePrograms.add(prog);
+            }
+            return paletteSource;
+        }
         return out;
     }
 
     /** Render thread, after ShaderProgram.compile's link. A patched program that didn't link is rebuilt stock. */
     static void linked(Object owner, boolean ok) {
         if (!(owner instanceof ShaderProgram prog)) return;
-        boolean generated;
+        if (LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()) ZombieFramePalette.invalidateProgram(prog);
+        boolean generated, retryPalette;
         synchronized (stockOnly) {
             generated = generatedPrograms.remove(prog);
+            retryPalette = palettePrograms.remove(prog) && !ok && paletteDisabled.add(prog);
+            if (retryPalette) patchedBuild.remove(prog);
+        }
+        if (retryPalette) {
+            PZOLogger.warn("[ZombieFramePalette] Program link failed, retrying the character shader with its patches");
+            rebuild(prog);
+            return;
         }
         if (generated) {
             if (ok) {

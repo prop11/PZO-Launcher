@@ -456,6 +456,10 @@ public class PZOptimAgent {
                 return base;
             }
             if (classfileBuffer != null) {
+                if ("zombie/core/SpriteRenderer$RingBuffer$StateRun".equals(className) && LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()) {
+                    byte[] runs = AsmSupport.transform(classfileBuffer, loader, "ordered zombie draw runs", ZombieFramePalettePatch::patchRun);
+                    if (runs != null || !LaunchOptimization.ATLAS_SPRITE_BATCH.enabled()) return runs;
+                }
                 if ("zombie/core/SpriteRenderer$RingBuffer$StateRun".equals(className) && LaunchOptimization.ATLAS_SPRITE_BATCH.enabled())
                     return AsmSupport.transform(classfileBuffer, loader, "ordered depth atlas runs", AtlasSpriteBatch::patchRun);
                 if (AtlasSpriteBatch.DRAWER.equals(className) && LaunchOptimization.ATLAS_SPRITE_BATCH.enabled())
@@ -485,13 +489,41 @@ public class PZOptimAgent {
                     return AsmSupport.transform(classfileBuffer, loader, "one-pass quarter-size fog", OnePassFogPatch::patch);
                 if ("zombie/iso/weather/fog/ImprovedFogDrawer".equals(className) && LaunchOptimization.HALF_RESOLUTION_FOG.enabled())
                     return AsmSupport.transform(classfileBuffer, loader, "half-resolution fog", HalfResolutionFog::patch);
-                if ("zombie/core/skinnedmodel/model/Model".equals(className) && LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled()) {
-                    return AsmSupport.transform(classfileBuffer, loader, "zombie model batching", ZombieModelBatch::patchModel);
+                if ("zombie/core/skinnedmodel/shader/Shader".equals(className) && LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()) {
+                    byte[] palette = AsmSupport.transform(classfileBuffer, loader, "ordered zombie frame palettes", ZombieFramePalettePatch::patch);
+                    ZombieFramePalettePatch.installed = palette != null;
+                    return palette;
+                }
+                if (ZombieFramePalettePatch.PALETTE_OWNER.equals(className) && LaunchOptimization.bakedPosesEnabled()) {
+                    byte[] baked = AsmSupport.transform(classfileBuffer, loader, "lazy baked pose palettes", ZombieFramePalettePatch::patchPaletteInit);
+                    ZombieFramePalettePatch.paletteInitInstalled = baked != null;
+                    return baked;
+                }
+                if ("zombie/core/skinnedmodel/model/Model".equals(className)) {
+                    if (LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()) {
+                        byte[] draw = AsmSupport.transform(classfileBuffer, loader, "ordered zombie instancing",
+                            ZombieFramePalettePatch::patchOrderedDraw);
+                        ZombieFramePalettePatch.drawInstalled = draw != null;
+                        byte[] runs = AsmSupport.transform(draw != null ? draw : classfileBuffer, loader,
+                            "ordered cross-character zombie draws", ZombieModelBatch::patchModel);
+                        ZombieModelBatch.orderedModelHooked = runs != null;
+                        if (runs != null) draw = runs;
+                        if (LaunchOptimization.bakedPosesEnabled()) {
+                            byte[] readers = AsmSupport.transform(draw != null ? draw : classfileBuffer, loader,
+                                "stock baked-pose fallback readers", ZombieFramePalettePatch::patchPaletteReaders);
+                            ZombieFramePalettePatch.paletteReadersInstalled = readers != null;
+                            if (readers != null) draw = readers;
+                        }
+                        return draw;
+                    }
+                    if (ZombieModelBatch.legacyEnabled()) {
+                        return AsmSupport.transform(classfileBuffer, loader, "zombie model batching", ZombieModelBatch::patchModel);
+                    }
                 }
                 if (CharDrawPatch.DRAW.equals(className)
-                        && (LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled() || LaunchOptimization.CHAR_DRAW_PREP.enabled())) {
+                        && (ZombieModelBatch.passHookEnabled() || LaunchOptimization.CHAR_DRAW_PREP.enabled())) {
                     byte[] draw = null;
-                    if (LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled()) {
+                    if (ZombieModelBatch.passHookEnabled()) {
                         draw = AsmSupport.transform(classfileBuffer, loader, "instanced zombie queue flush", ZombieModelBatch::patchTextureDraw);
                         if (draw != null) ZombieModelBatch.flushHooked = true;
                     }
@@ -504,7 +536,7 @@ public class PZOptimAgent {
                 if (CharDrawPatch.MODEL.equals(className) && LaunchOptimization.CHAR_DRAW_PREP.enabled()) {
                     return CharDrawPatch.transform(className, classfileBuffer, classfileBuffer, loader);
                 }
-                if ("zombie/core/rendering/RenderList$QueuedModelList".equals(className) && LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled()) {
+                if ("zombie/core/rendering/RenderList$QueuedModelList".equals(className) && ZombieModelBatch.passHookEnabled()) {
                     byte[] queue = AsmSupport.transform(classfileBuffer, loader, "instanced zombie shader selection", ZombieModelBatch::patchQueue);
                     if (queue != null) ZombieModelBatch.queueHooked = true;
                     return queue;
@@ -682,7 +714,7 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched FBORenderCell.checkNewlyOnScreenChunks: chunk textures kept off screen and reused when the chunk comes back");
                     fc = kt;
                 }
-                if (LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled()) {
+                if (ZombieModelBatch.passHookEnabled()) {
                     byte[] batch = AsmSupport.transform(fc != null ? fc : classfileBuffer, loader,
                         "zombie model moving-object pass", ZombieModelBatch::patchCell);
                     if (batch != null) {
@@ -928,9 +960,13 @@ public class PZOptimAgent {
                 return vb;
             }
             if ("zombie/core/SpriteRenderer$RingBuffer".equals(className) && classfileBuffer != null) {
-                byte[] rb = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer ring persistent", PersistentSpriteVboAsm::patchRingBuffer);
-                if (rb != null) {
-                    PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.create: ring buffers registered for persistent mapping");
+                byte[] rb = LaunchOptimization.SPRITE_OPENGL_BACKEND.enabled()
+                    ? SpriteOpenGLBackendPatch.transform(classfileBuffer, loader) : null;
+                if (rb == null) {
+                    rb = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer ring persistent", PersistentSpriteVboAsm::patchRingBuffer);
+                    if (rb != null) {
+                        PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.create: ring buffers registered for persistent mapping");
+                    }
                 }
                 if (LaunchOptimization.SPRITE_QUAD_WRITER.enabled()) {
                     byte[] quad = AsmSupport.transform(rb != null ? rb : classfileBuffer, loader, "SpriteRenderer quad writes", SpriteQuadWriterPatch::patch);
@@ -1264,7 +1300,17 @@ public class PZOptimAgent {
                 byte[] culled = patchModelAttachments(classfileBuffer, loader);
                 if (LaunchOptimization.CHAR_DRAW_PREP.enabled()) {
                     byte[] prep = CharDrawPatch.transform(className, classfileBuffer, culled != null ? culled : classfileBuffer, loader);
-                    if (prep != null) return prep;
+                    if (prep != null) culled = prep;
+                }
+                if (LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()) {
+                    byte[] ordered = AsmSupport.transform(culled != null ? culled : classfileBuffer, loader,
+                        "adjacent zombie draw runs", ZombieFramePalettePatch::patchOrderedSlot);
+                    if (ordered != null) culled = ordered;
+                    if (LaunchOptimization.ZOMBIE_BAKED_POSE.enabled()) {
+                        byte[] baked = AsmSupport.transform(culled != null ? culled : classfileBuffer, loader,
+                            "zombie baked pose snapshots", ZombieFramePalettePatch::patchSnapshot);
+                        if (baked != null) culled = baked;
+                    }
                 }
                 return culled;
             }
@@ -1327,15 +1373,28 @@ public class PZOptimAgent {
             }
             if ("zombie/iso/WorldStreamer".equals(className) && classfileBuffer != null) {
                 byte[] streamer = patchWorldStreamer(classfileBuffer);
+                if (ChunkStagePatch.ENABLED) {
+                    byte[] timed = AsmSupport.transform(streamer != null ? streamer : classfileBuffer, loader,
+                        "WorldStreamer chunk stage JFR", ChunkStagePatch::patchStreamer);
+                    if (timed != null) streamer = timed;
+                }
                 if (!LaunchOptimization.PARALLEL_CHUNK_RECALC.enabled()) return streamer;
                 byte[] ordered = AsmSupport.transform(streamer != null ? streamer : classfileBuffer, loader,
                     "WorldStreamer ordered chunk hand-over", ChunkRecalcPoolPatch::patchStreamer);
                 ChunkRecalcPoolPatch.streamerReady = ordered != null;
                 return ordered != null ? ordered : streamer;
             }
-            if ("zombie/iso/IsoChunk".equals(className) && classfileBuffer != null && LaunchOptimization.PARALLEL_CHUNK_RECALC.enabled()) {
-                byte[] chunk = AsmSupport.transform(classfileBuffer, loader, "IsoChunk streamer recalc on workers", ChunkRecalcPoolPatch::patchChunk);
-                if (chunk != null) PZOLogger.success("[PZO Agent] ASM-patched IsoChunk.loadInWorldStreamerThread: chunk recalcs can run on FrameWorkers");
+            if ("zombie/iso/IsoChunk".equals(className) && classfileBuffer != null) {
+                byte[] chunk = null;
+                if (LaunchOptimization.PARALLEL_CHUNK_RECALC.enabled()) {
+                    chunk = AsmSupport.transform(classfileBuffer, loader, "IsoChunk streamer recalc on workers", ChunkRecalcPoolPatch::patchChunk);
+                    if (chunk != null) PZOLogger.success("[PZO Agent] ASM-patched IsoChunk.loadInWorldStreamerThread: chunk recalcs can run on FrameWorkers");
+                }
+                if (ChunkStagePatch.ENABLED) {
+                    byte[] timed = AsmSupport.transform(chunk != null ? chunk : classfileBuffer, loader,
+                        "IsoChunk chunk stages JFR", ChunkStagePatch::patchChunk);
+                    if (timed != null) chunk = timed;
+                }
                 return chunk;
             }
             if ("zombie/core/physics/WorldSimulation".equals(className) && classfileBuffer != null) {
@@ -1432,6 +1491,9 @@ public class PZOptimAgent {
                 }
                 byte[] lists = AsmSupport.transform(gw != null ? gw : classfileBuffer, loader, "GameWindow mod drawing lists", ModDrawListsPatch::patchWindow);
                 if (lists != null) gw = lists;
+                byte[] prewarm = AsmSupport.transform(gw != null ? gw : classfileBuffer, loader,
+                    "GameWindow body atlas prewarm", BodyAtlasPrewarmPatch::patchWindow);
+                if (prewarm != null) gw = prewarm;
                 return gw != null ? gw : classfileBuffer;
             }
             if ("zombie/iso/PlayerCamera".equals(className) && classfileBuffer != null) {
@@ -1589,6 +1651,10 @@ public class PZOptimAgent {
                 }
                 return cutaway != null ? cutaway : tr;
             }
+            if (ChunkOpenGLBackendPatch.COMMAND.equals(className) && classfileBuffer != null
+                    && LaunchOptimization.CHUNK_OPENGL_BACKEND.enabled()) {
+                return ChunkOpenGLBackendPatch.transformCommand(classfileBuffer, loader);
+            }
             if ("zombie/iso/fboRenderChunk/FBORenderChunk".equals(className) && classfileBuffer != null) {
                 byte[] mip = AsmSupport.transform(classfileBuffer, loader, "FBORenderChunk mip levels", ChunkMipLimit::patchRenderChunk);
                 if (mip != null) {
@@ -1598,6 +1664,10 @@ public class PZOptimAgent {
                     byte[] mask = AsmSupport.transform(mip != null ? mip : classfileBuffer, loader,
                         "chunk coverage mask invalidation", ChunkCoverageMask::patchBake);
                     if (mask != null) mip = mask;
+                }
+                if (LaunchOptimization.CHUNK_OPENGL_BACKEND.enabled()) {
+                    byte[] chunks = ChunkOpenGLBackendPatch.transformChunk(mip != null ? mip : classfileBuffer, loader);
+                    if (chunks != null) mip = chunks;
                 }
                 if (LaunchOptimization.FAR_CHUNK_TARGETS.enabled()) {
                     byte[] far = AsmSupport.transform(mip != null ? mip : classfileBuffer, loader,

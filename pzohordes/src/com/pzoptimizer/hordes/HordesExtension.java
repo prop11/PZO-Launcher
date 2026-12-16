@@ -15,6 +15,8 @@ public final class HordesExtension implements Extension {
     @Override public Set<String> earlyTargets() { return Set.of(); }
     @Override public byte[] transform(ClassLoader loader, String internalName, byte[] bytes) { return null; }
     @Override public void commit() {}
+    // Nothing here reads or writes model draw data, so workers may prepare zombie models
+    @Override public boolean permitsWorkerModelPreparation() { return true; }
 
     @Override
     public void reset() {

@@ -15,6 +15,7 @@ compares the runs. Modelled on the PZ_Optimization harness (github.com/xD3I/PZ_O
 
 Usage:  python bench/fsr_compare.py [--source Mode/SaveName] [--refresh-template] [--zooms 1.0,2.0]
                                     [--route-tiles 40] [--route-speed 8] [--timeout SECONDS]
+        python bench/fsr_compare.py --presentation-probe [--presentmon PATH]
 Requires Steam to be running, the game to be closed, and the game window to keep focus (it pauses otherwise).
 """
 import argparse
@@ -33,6 +34,10 @@ from PIL import Image
 RUNS = [
     ("native", []),
     ("fsr", ["-pzo_fsr"]),
+]
+PRESENTATION_RUNS = [
+    ("fsr-baseline", ["-pzo_fsr"]),
+    ("fsr-present-probe", ["-pzo_fsr", "-pzo_frame_present_probe"]),
 ]
 
 ZOMBOID = os.path.join(os.path.expanduser("~"), "Zomboid")
@@ -160,6 +165,7 @@ def run_game(args, mode, template, label, run_dir, extra_args, extra_config=None
 
     work = os.path.join(SAVES, mode, WORK_NAME)
     backups = Backups()
+    capture = None
     try:
         if os.path.isdir(work):
             shutil.rmtree(work)
@@ -177,6 +183,16 @@ def run_game(args, mode, template, label, run_dir, extra_args, extra_config=None
         cmd = [exe] + extra_args
         print("  launching:", " ".join(cmd))
         proc = subprocess.Popen(cmd, cwd=args.game_dir)
+        presentmon = getattr(args, "presentmon", None)
+        if presentmon:
+            capture_cmd = [presentmon, "--process_id", str(proc.pid), "--v1_metrics", "--no_console_stats",
+                           "--output_file", os.path.join(run_dir, "presentmon.csv"),
+                           "--session_name", f"PZO-Presentation-{proc.pid}", "--terminate_on_proc_exit"]
+            try:
+                with open(os.path.join(run_dir, "presentmon.log"), "wb") as log:
+                    capture = subprocess.Popen(capture_cmd, stdout=log, stderr=subprocess.STDOUT)
+            except OSError as error:
+                print(f"  PresentMon did not start: {error}")
         limit_cores(proc, getattr(args, "cores", 0))
         start = time.time()
         keep_focus = not getattr(args, "no_focus", False)
@@ -196,6 +212,14 @@ def run_game(args, mode, template, label, run_dir, extra_args, extra_config=None
             subprocess.run(["taskkill", "/F", "/IM", "ProjectZomboid64.exe"], capture_output=True)
             time.sleep(3)
     finally:
+        if capture is not None:
+            try:
+                capture.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                capture.terminate()
+                capture.wait()
+            if capture.returncode != 0:
+                print("  PresentMon capture failed. See presentmon.log.")
         backups.restore()
         if os.path.isdir(work):
             shutil.rmtree(work, ignore_errors=True)
@@ -308,7 +332,15 @@ def main():
     ap.add_argument("--route-tiles", type=int, default=40)
     ap.add_argument("--route-speed", type=float, default=8.0)
     ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--presentation-probe", action="store_true",
+                    help="compare FSR 1 at a fixed scale with and without an extra marked swap on a 120 Hz display")
+    ap.add_argument("--presentmon", help="optional PresentMon executable for a display timing CSV per run")
     args = ap.parse_args()
+    args.out = os.path.abspath(args.out)
+    if args.presentmon:
+        args.presentmon = os.path.abspath(args.presentmon)
+        if not os.path.isfile(args.presentmon):
+            ap.error("--presentmon must point to the PresentMon executable")
 
     if game_running():
         sys.exit("Project Zomboid is already running - close it first.")
@@ -323,9 +355,14 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     runs = {}
-    for label, extra in RUNS:
+    conditions = PRESENTATION_RUNS if args.presentation_probe else RUNS
+    config = {"presentation_test": 1, "fsr": 1, "fsr_scale": 77, "fsr_dynamic": 0} if args.presentation_probe else None
+    if args.presentation_probe:
+        print("Use a fixed 120 Hz refresh rate. The probe targets an extra swap 8.33 ms after each real swap starts.")
+        print("The extra swap shows a magenta square in the lower-left corner.")
+    for label, extra in conditions:
         print("[%s]" % label)
-        data = run_game(args, mode, template, label, os.path.join(args.out, label), extra)
+        data = run_game(args, mode, template, label, os.path.join(args.out, label), extra, config)
         if data is None:
             sys.exit("  run '%s' produced no results.json (see %s)" % (label, os.path.join(args.out, label)))
         if not data.get("ok"):
@@ -334,7 +371,26 @@ def main():
         print("  ok=%s fsr_active=%s frames_upscaled=%s" % (data["ok"], data["fsr_active"], data["fsr_frames_upscaled"]))
         for z in data["zooms"]:
             print("  zoom %.2f: %.1f fps (1%% low %.1f, p99 %.2f ms)" % (z["zoom"], z["avg_fps"], z["low1_fps"], z["p99_ms"]))
+            if args.presentation_probe:
+                render = z.get("render_thread") or {}
+                timing = render.get("swap_return_timing")
+                expected_extra = label == "fsr-present-probe"
+                if not data["fsr_active"] or not timing or bool(timing["extra_frames"]) != expected_extra:
+                    sys.exit(f"  {label} did not produce the expected FSR and swap measurements. See results.json and the game logs.")
+                submit = render.get("swap_submit_timing")
+                skipped = f", skipped extras {submit['skipped_extra_frames']}" if submit else ""
+                print(f"    real swaps {render['frames']}, extra swaps {timing['extra_frames']}{skipped}")
+                for name, intervals in (("submit", submit), ("return", timing)):
+                    if intervals:
+                        for key in ("real_to_real", "real_to_extra", "extra_to_real"):
+                            interval = intervals[key]
+                            if interval:
+                                print(f"    {name} {key}: p50 {interval['p50_ms']:.2f} ms, p99 {interval['p99_ms']:.2f} ms")
         runs[label] = data
+
+    if args.presentation_probe:
+        print("Results:", args.out)
+        return
 
     comparisons = []
     for zn, zf in zip(runs["native"]["zooms"], runs["fsr"]["zooms"]):

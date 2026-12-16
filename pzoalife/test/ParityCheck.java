@@ -28,6 +28,9 @@ public final class ParityCheck {
         check.presentation(root);
         check.footsteps();
         check.binding(Path.of(args[1]));
+        check.aimHostility(root);
+        check.partyHostility(root);
+        check.holdoutHostility(root);
         try {
             GateCheck.run(root);
             OffloadCheck.run(root);
@@ -351,5 +354,234 @@ public final class ParityCheck {
         call(plugin);
         if (env.rawget("PZOAmodOptimBridge") != bridge) throw new AssertionError("Lua bridge did not bind");
         System.out.println("Both guarded files compiled and the companion dependency gate worked");
+    }
+
+    private void aimHostility(Path root) throws Exception {
+        String path = "media/lua/server/ProjectALife/Fear/ALifeAimWatch.lua";
+        String stock = Files.readString(root.resolve(path));
+        String fixed = patched(path, stock);
+        eval("ProjectALife = {}");
+        eval(Files.readString(root.resolve("media/lua/server/ProjectALife/Fear/ALifeThreatWatch.lua")));
+        eval(Files.readString(root.resolve("media/lua/server/ProjectALife/Decisions/ALifeHostileAct.lua")));
+        eval("""
+            local function body(x)
+                return { getX = function() return x end, getY = function() return 0 end,
+                    isDead = function() return false end }
+            end
+            testAimRecord = { uid = "npc", lifecycle = "active", memory = {} }
+            local player, shell = body(0), body(3)
+            ProjectALife.ActorRegistry = { each = function(fn) fn(testAimRecord) end }
+            ProjectALife.ModuleTalkPresence = { players = function() return {player} end }
+            ProjectALife.Speech = { authoritative = function() return true end, playerKey = function() return "player" end }
+            ProjectALife.Talk = { inFight = function(record) return record.memory.combatTargetKind ~= nil end }
+            local watch, act = ProjectALife.ThreatWatch, ProjectALife.HostileAct
+            watch.weaponOf = function() return "gun", true end
+            watch.aiming = function() return true end
+            watch.aimedAt = function() return true end
+            act.shellFor = function() return shell end
+            act.keyOf = function() return "player" end
+            act.scope = function() return "careful" end
+            act.sees = function() return true end
+            act.covered = function() return false end
+            act.turn = function(_, _, _, cause)
+                assert(cause == "aim")
+                testAimTurns = testAimTurns + 1
+                return true
+            end
+            """);
+        Object scenario = compile("""
+            local patched = ...
+            local pa = ProjectALife
+            local memory = testAimRecord.memory
+            pa.HostileAct.reset()
+            testAimTurns = 0
+            memory.combatTargetKind = nil
+            pa.AimWatch.tick(1000)
+            pa.AimWatch.tick(1200)
+            assert(pa.AimWatch.latched("npc", "player", 1200))
+
+            memory.combatTargetKind = "zombie"
+            pa.AimWatch.tick(1400)
+            pa.AimWatch.tick(1600)
+            if not patched then
+                assert(testAimTurns == 1, "stock Lua must reproduce the false turn")
+                return
+            end
+            assert(testAimTurns == 0, "ranged aim turned an NPC who was fighting zombies")
+            assert(not pa.AimWatch.latched("npc", "player", 1600))
+
+            memory.combatTargetKind, memory.combatTargetPlayerKey = "player", "other"
+            pa.AimWatch.tick(1800)
+            pa.AimWatch.tick(2200)
+            assert(testAimTurns == 0, "ranged aim turned an NPC who was fighting another player")
+
+            memory.combatTargetPlayerKey = "player"
+            pa.AimWatch.tick(2400)
+            pa.AimWatch.tick(2600)
+            assert(testAimTurns == 0, "aim carried over from the other fight")
+            pa.AimWatch.tick(3000)
+            assert(testAimTurns == 1, "sustained aim at the current opponent should still provoke")
+            """);
+        eval(stock);
+        call(scenario, false);
+        eval(fixed);
+        call(scenario, true);
+        System.out.println("A-Life aim hostility reproduced in stock Lua and verified with the fight guard");
+    }
+
+    private void partyHostility(Path root) throws Exception {
+        String directory = "media/lua/server/ProjectALife/";
+        String relations = directory + "Decisions/ALifeRelations.lua";
+        String targetPolicy = directory + "Decisions/ALifeTargetPolicy.lua";
+        String stockRelations = Files.readString(root.resolve(relations));
+        String stockPolicy = Files.readString(root.resolve(targetPolicy));
+        String fixedRelations = patched(relations, stockRelations);
+        String fixedPolicy = patched(targetPolicy, stockPolicy);
+        eval("""
+            local faction = { id = "faction" }
+            testPartyActor = { uid = "npc", factionId = "faction", memory = { groupId = "crew" } }
+            testPartyPlayer = {}
+            instanceof = function(value, class) return value == testPartyPlayer and class == "IsoPlayer" end
+            ProjectALife = {
+                Catalog = { faction = function() return faction end },
+                RelationLayers = { towardPlayer = function() return "friendly", "faction" end,
+                    professionOf = function() return nil end },
+                Reputation = { playerKey = function() return "player" end,
+                    recordedStatus = function() return testFactionStanding end },
+                Speech = { playerKey = function() return "player" end },
+                TalkOrders = { playerByKey = function() return nil end },
+                ActorRegistry = { peek = function(uid)
+                    if uid == testPartyActor.uid then return testPartyActor end
+                end },
+            }
+            """);
+        eval(Files.readString(root.resolve(directory + "Decisions/ALifeFairness.lua")));
+        eval(Files.readString(root.resolve(directory + "Talk/ALifeParty.lua")));
+        Object scenario = compile("""
+            local fixed = ...
+            local pa = ProjectALife
+            local actor, player = testPartyActor, testPartyPlayer
+            local party, relations, policy = pa.Party, pa.Relations, pa.TargetPolicy
+            party.store().byGroup.crew = { members = { player = true } }
+            party.store().byPlayer.player = "crew"
+            testFactionStanding = nil
+            assert(relations.playerStance(actor, player) == "friendly")
+            assert(relations.hostileToPlayer(actor, player) == false)
+
+            testFactionStanding = "hostile"
+            assert(party.friendly(actor, player) and relations.playerStance(actor, player) == "friendly")
+            if not fixed then
+                assert(relations.hostileToPlayer(actor, player) and policy.canAttack(player, nil, actor))
+                return
+            end
+            local hostile, why = relations.hostileToPlayer(actor, player)
+            assert(hostile == false and why == "party_ally")
+            local allowed, reason = policy.canAttack(player, nil, actor)
+            assert(allowed == false and reason == "target_party_ally")
+            assert(policy.canAttack(player, nil, actor.uid) == false)
+            assert(policy.canAttack(player, nil, "unknown-npc"))
+            assert(policy.canAttack({}, nil, actor))
+
+            assert(party.onOpinion("betrayal", actor, player) and not party.friendly(actor, player))
+            assert(relations.hostileToPlayer(actor, player) and policy.canAttack(player, nil, actor))
+            assert(policy.canAttack(player, nil, actor.uid))
+            """);
+        eval(stockRelations);
+        eval(stockPolicy);
+        call(scenario, false);
+        eval(fixedRelations);
+        eval(fixedPolicy);
+        call(scenario, true);
+        System.out.println("Party combat honors current membership and releases the guard after betrayal");
+    }
+
+    private void holdoutHostility(Path root) throws Exception {
+        String path = "media/lua/server/ProjectALife/Behaviours/ALifeModuleStances.lua";
+        String stock = Files.readString(root.resolve(path));
+        String fixed = patched(path, stock);
+        eval("""
+            ProjectALife = {
+                ModuleRegistry = { allows = function() return true end,
+                    register = function(module) testHoldoutModule = module end },
+                Speech = { playerKey = function() return "player" end,
+                    sayLine = function(_, line) testHoldoutLine = line end },
+            }
+            """);
+        Object scenario = compile("""
+            local fixed = ...
+            local pa, evaluate = ProjectALife, testHoldoutModule.evaluate
+            local aiming, x, broken = false, 6, 0
+            local anchor = { x = 0, y = 0, z = 0 }
+            local actor, mate, site
+            local function reset(tolerated)
+                pa.ModuleStances.holdoutIntact = {}
+                actor = { uid = "npc", lifecycle = "active", memory = {
+                    outpostId = "site", stance = "holdout", stanceAnchor = anchor, garrisonPost = anchor,
+                    tolerateUntil = tolerated and { player = 100000 } or nil,
+                } }
+                mate = { uid = "mate", lifecycle = "active", memory = { outpostId = "site" } }
+                site = { id = "site", bounds = { x1 = -3, x2 = 3, y1 = -3, y2 = 3 } }
+            end
+            reset(true)
+            local shell = { getX = function() return 0 end, getY = function() return 0 end,
+                getZ = function() return 0 end, getCurrentSquare = function()
+                    return { getBuilding = function() return {} end }
+                end }
+            local player = { isAiming = function() return aiming end, getForwardDirection = function()
+                return { getX = function() return -1 end, getY = function() return 0 end }
+            end }
+            pa.PlayerLocator = { list = function() return { player } end,
+                position = function() return { x = x, y = 0, z = 0 } end }
+            pa.OutpostBuilder = { probeBuilding = function() return {
+                doors = function() return {} end,
+                windows = function() return {
+                    { object = { isSmashed = function() return broken >= 1 end } },
+                    { object = { isSmashed = function() return broken >= 2 end } },
+                } end,
+            } end }
+            pa.ActorRegistry = { list = function() return { actor, mate } end,
+                update = function(uid, _, fn) fn(uid == actor.uid and actor or mate) end }
+            pa.OutpostRegistry = { read = function() return site end,
+                update = function(_, _, fn) fn(site) end }
+            local function tick(now)
+                testHoldoutLine = nil
+                evaluate(actor, shell, { now = now, setActivity = function() end,
+                    persistMemory = function(record, key, value) record.memory[key] = value end })
+            end
+            local function turned()
+                return actor.memory.hostileOverride == true and mate.memory.hostileOverride == true
+                    and site.hostileToPlayers == true
+            end
+            tick(1000)
+            broken = 1
+            tick(5000)
+            assert(testHoldoutLine ~= nil)
+            broken = 2
+            tick(9000)
+            if not fixed then
+                assert(turned(), "stock damage probe must reproduce the false turn")
+                return
+            end
+            assert(testHoldoutLine ~= nil and actor.memory.holdoutCue == "truce")
+            assert(not actor.memory.hostileOverride and not mate.memory.hostileOverride and not site.hostileToPlayers)
+
+            aiming = true
+            tick(10000)
+            assert(actor.memory.holdoutCue == "final" and not turned())
+            tick(13000)
+            assert(turned(), "continued aiming after a warning should still turn the holdout")
+
+            reset(false)
+            aiming, x = false, 2
+            tick(20000)
+            assert(not turned())
+            tick(40000)
+            assert(turned(), "ignoring the trespass warning should still turn the holdout")
+            """);
+        eval(stock);
+        call(scenario, false);
+        eval(fixed);
+        call(scenario, true);
+        System.out.println("Holdouts warn about unassigned damage and still respond to aiming and trespass");
     }
 }

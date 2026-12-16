@@ -189,7 +189,10 @@ public final class Precipitation {
                 if (program == 0 && !build()) return;
                 int tex = PixelLight.lightTexture(player), ring = PixelLight.lightRing(player);
                 boolean lit = lightMapLive && tex != 0 && ring > 0;
-                GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+                // The weather mask composites immediately after this draw using the sprite renderer's cached state.
+                int previousProgram = GlGet.integer(GL20.GL_CURRENT_PROGRAM);
+                int previousVao = GlGet.integer(GL30.GL_VERTEX_ARRAY_BINDING);
+                GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_TEXTURE_BIT);
                 try {
                     GL11.glDisable(GL11.GL_DEPTH_TEST);
                     GL11.glDisable(GL11.GL_ALPHA_TEST);
@@ -200,14 +203,12 @@ public final class Precipitation {
                     if (lit) {
                         GL13.glActiveTexture(GL13.GL_TEXTURE7);
                         GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex);
-                        GL13.glActiveTexture(GL13.GL_TEXTURE0);
                     }
                     int height = PixelLight.heightTexture(player);
                     float shelter = height != 0 && lit ? PixelLight.windShelterStrength() : 0f;
                     if (shelter > 0f) {
                         GL13.glActiveTexture(GL13.GL_TEXTURE4);
                         GL11.glBindTexture(GL11.GL_TEXTURE_2D, height);
-                        GL13.glActiveTexture(GL13.GL_TEXTURE0);
                     }
                     GL20.glUniform1i(locHeight, 4);
                     GL20.glUniform3f(locShelter, PixelLight.worldWindX, PixelLight.worldWindY, shelter);
@@ -223,12 +224,10 @@ public final class Precipitation {
                     GL20.glUniform2fv(locO, offsets);
                     GL30.glBindVertexArray(vao);
                     GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
-                    GL30.glBindVertexArray(0);
                     draws++;
                 } finally {
-                    GL20.glUseProgram(0);
-                    zombie.core.ShaderHelper.forgetCurrentlyBound();
-                    zombie.core.DefaultShader.isActive = false;
+                    GL30.glBindVertexArray(previousVao);
+                    GL20.glUseProgram(previousProgram);
                     GL11.glPopAttrib();
                 }
             } catch (Throwable t) {

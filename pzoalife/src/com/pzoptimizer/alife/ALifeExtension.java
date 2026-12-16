@@ -15,7 +15,7 @@ public final class ALifeExtension implements Extension {
     @Override public Set<String> earlyTargets() { return Set.of(); }
     @Override public void commit() {}
     @Override public void reset() { ALifeGate.reset(); }
-    // Event and footstep patches and Lua rewrites leave model draw data on its existing path.
+    // The Event and footstep patches and Lua rewrites never touch model draw data
     @Override public boolean permitsWorkerModelPreparation() { return true; }
 
     @Override
@@ -65,6 +65,10 @@ public final class ALifeExtension implements Extension {
             case SourcePins.ANIM_TEST -> patchAnimTest(normalized);
             case SourcePins.INVESTIGATION -> patchInvestigation(normalized);
             case SourcePins.SQUARE_LOAD -> patchSquareLoad(normalized);
+            case SourcePins.AIM_WATCH -> patchAimWatch(normalized);
+            case SourcePins.RELATIONS -> patchRelations(normalized);
+            case SourcePins.TARGET_POLICY -> patchTargetPolicy(normalized);
+            case SourcePins.STANCES -> patchStances(normalized);
             case SourcePins.EDGE_STUCK -> patchNearby(normalized,
                 "    local r2 = radius * radius\n    for index = 0, list:size() - 1 do\n        local zombie = list:get(index)",
                 "    local r2 = radius * radius", "r2", "0.5", "zombie", "    ");
@@ -82,6 +86,52 @@ public final class ALifeExtension implements Extension {
             + " and not api.disableNearbyZombies and api.nearbyZombies(list, sx, sy, sz, " + radius + ", " + height + ")\n"
             + indent + "for index = 0, (nearby and #nearby or list:size()) - 1 do\n"
             + indent + "    local " + variable + " = nearby and nearby[index + 1] or list:get(index)");
+    }
+
+    private static String patchRelations(String source) {
+        String start = "function Relations.hostileToPlayer(actor, player)";
+        return replaceOnce(source, start, start
+            + " local policy = ProjectALife.TargetPolicy;"
+            + " if policy and policy.pzoPartyAlly and policy.pzoPartyAlly(player, actor) then return false, \"party_ally\" end");
+    }
+
+    private static String patchTargetPolicy(String source) {
+        String start = "\n\nfunction TargetPolicy.canAttack(target, stamp, actor)";
+        String patched = replaceOnce(source, start,
+            "\nfunction TargetPolicy.pzoPartyAlly(target, actor)"
+            + " if not PZOAmodOptimBridge or actor == nil or not indexable(target)"
+            + " or type(instanceof) ~= \"function\" or not instanceof(target, \"IsoPlayer\") then return false end;"
+            + " local party = ProjectALife.Party; if not party or type(party.friendly) ~= \"function\" then return false end;"
+            + " if type(actor) == \"string\" then local registry = ProjectALife.ActorRegistry;"
+            + " local read = registry and (registry.peek or registry.read); actor = read and read(actor) or nil end;"
+            + " return party.friendly(actor, target) end"
+            + "\nfunction TargetPolicy.canAttack(target, stamp, actor)");
+        String ownerCheck = "    if TargetPolicy.ownerTarget(target, actor) then return false, \"target_owner\" end";
+        return replaceOnce(patched, ownerCheck, ownerCheck
+            + "; if TargetPolicy.pzoPartyAlly(target, actor) then return false, \"target_party_ally\" end");
+    }
+
+    private static String patchStances(String source) {
+        // The building probe detects damage without identifying who caused it.
+        String patched = replaceOnce(source, "    if conduct.aiming == true or conduct.damaged == true then",
+            "    if conduct.aiming == true or (not PZOAmodOptimBridge and conduct.damaged == true) then");
+        String warn = "        if action == \"warn\" then\n"
+            + "            pcall(function() Stances.holdoutSay(shell, Stances.holdoutLine(patch.holdoutCue)) end)";
+        return replaceOnce(patched, warn,
+            "        if action == \"warn\" or (PZOAmodOptimBridge and action == nil and conduct and conduct.damaged) then\n"
+            + "            pcall(function() Stances.holdoutSay(shell, Stances.holdoutLine(patch.holdoutCue)) end)");
+    }
+
+    private static String patchAimWatch(String source) {
+        String pointed = "        local pointed = Aim.pointed(player, shell, kind)";
+        // The ranged noteAim call in scan runs before Aim.apply checks the NPC's current fight.
+        return replaceOnce(source, pointed,
+            "        local watch = ProjectALife.ThreatWatch;"
+            + " if PZOAmodOptimBridge and watch and skey ~= nil and type(watch.fightingOther) == \"function\""
+            + " and watch.fightingOther(record, skey, now) == true then"
+            + " local key = tostring(record.uid) .. \"|\" .. tostring(rkey); Aim.rows[key] = nil;"
+            + " if type(act.aimSince) == \"table\" then act.aimSince[key] = nil end; return end; "
+            + pointed.stripLeading());
     }
 
     private static String patchAnimTest(String source) {

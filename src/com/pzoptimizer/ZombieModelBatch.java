@@ -11,6 +11,8 @@ import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
@@ -25,8 +27,10 @@ import zombie.core.opengl.GLStateRenderThread;
 import zombie.core.rendering.RenderList;
 import zombie.core.rendering.ShaderParameter;
 import zombie.core.rendering.ShaderPropertyBlock;
+import zombie.core.skinnedmodel.ModelCameraRenderData;
 import zombie.core.skinnedmodel.model.Model;
 import zombie.core.skinnedmodel.model.ModelInstanceRenderData;
+import zombie.core.skinnedmodel.model.ModelInstanceTextureCreator;
 import zombie.core.skinnedmodel.model.ModelSlotRenderData;
 import zombie.core.skinnedmodel.shader.Shader;
 import zombie.core.skinnedmodel.shader.ShaderManager;
@@ -50,7 +54,12 @@ public final class ZombieModelBatch {
     private static IdentityHashMap<Model, Integer> previous = new IdentityHashMap<>(), current = new IdentityHashMap<>();
     private static Shader instanced;
     private static boolean inPass, started, failed, logged;
-    static volatile boolean queueHooked, flushHooked;
+    static volatile boolean queueHooked, flushHooked, orderedModelHooked;
+    private static boolean orderedRun;
+    private static int orderedPage = -1;
+    private static long crossSlotRuns, crossSlotDraws;
+    private static int queuedOrdered;
+    private static ModelInstanceRenderData boundaryFirst, boundarySecond;
 
     private static final class PassMarker extends TextureDraw.GenericDrawer {
         static final PassMarker BEGIN = new PassMarker();
@@ -59,6 +68,26 @@ public final class ZombieModelBatch {
 
     private static final class SlotFields {
         static final VarHandle OUTLINE = outline();
+        static final VarHandle CREATOR = creator();
+        static final VarHandle OPAQUE = opaque();
+
+        private static VarHandle opaque() {
+            try {
+                return MethodHandles.privateLookupIn(RenderList.class, MethodHandles.lookup())
+                    .findStaticVarHandle(RenderList.class, "OpaqueLists", HashMap.class);
+            } catch (ReflectiveOperationException e) {
+                return null;
+            }
+        }
+
+        private static VarHandle creator() {
+            try {
+                return MethodHandles.privateLookupIn(ModelSlotRenderData.class, MethodHandles.lookup())
+                    .findVarHandle(ModelSlotRenderData.class, "textureCreator", ModelInstanceTextureCreator.class);
+            } catch (ReflectiveOperationException e) {
+                return null;
+            }
+        }
 
         private static VarHandle outline() {
             try {
@@ -73,6 +102,14 @@ public final class ZombieModelBatch {
 
     private ZombieModelBatch() {}
 
+    static boolean legacyEnabled() {
+        return LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled() && !LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled();
+    }
+
+    static boolean passHookEnabled() {
+        return legacyEnabled() || LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled();
+    }
+
     public static void queueBegin() {
         SpriteRenderer.instance.drawGeneric(PassMarker.BEGIN);
     }
@@ -82,7 +119,8 @@ public final class ZombieModelBatch {
             RenderList.Reset();
             queued.clear();
         }
-        inPass = !failed && flushHooked && !Core.debug && GL.getCapabilities().OpenGL44 && SlotFields.OUTLINE != null
+        if (LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled() && flushHooked) ZombieFramePalette.begin();
+        inPass = legacyEnabled() && !failed && flushHooked && !Core.debug && GL.getCapabilities().OpenGL44 && SlotFields.OUTLINE != null
             && !ViewpointStanddownGovernor.ownViewNow() && !Extensions.instancingBroken() && queueAvailable();
         started = inPass;
     }
@@ -99,11 +137,137 @@ public final class ZombieModelBatch {
     }
 
     static boolean ownsCharacterPreparation(IsoZombie zombie, int player) {
-        return LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled() && zombie.getAlpha(player) == 1.0f;
+        return legacyEnabled() && zombie.getAlpha(player) == 1.0f;
+    }
+
+    public static int renderOrderedRun(TextureDraw first, ArrayList<TextureDraw> ops, int index) {
+        if (!orderedModelHooked || !ZombieFramePalette.crossSlotAvailable() || failed
+                || SlotFields.OUTLINE == null || SlotFields.CREATOR == null || SlotFields.OPAQUE == null
+                || !((HashMap<?, ?>) SlotFields.OPAQUE.get()).isEmpty() || !queueAvailable() || Extensions.instancingBroken()) {
+            runOne(first, ops, index);
+            return index;
+        }
+        ModelInstanceRenderData layer = orderedLayer(ops, index);
+        if (layer == null) {
+            if (renderOrderedBoundary(ops, index)) return index + 3;
+            runOne(first, ops, index);
+            return index;
+        }
+        Texture material = orderedMaterial(layer);
+        int end = index + 2;
+        while (end < index + 256) {
+            ModelInstanceRenderData next = orderedLayer(ops, end);
+            if (next == null || next.model != layer.model || orderedMaterial(next) != material) break;
+            end += 2;
+        }
+        if (end == index + 2) {
+            if (renderOrderedBoundary(ops, index)) return index + 3;
+            runOne(first, ops, index);
+            return index;
+        }
+
+        orderedRun = true;
+        try {
+            for (int i = index; i < end; i++) ops.get(i).run();
+        } finally {
+            try {
+                finishOrdered();
+            } finally {
+                orderedRun = false;
+            }
+        }
+        return end - 1;
+    }
+
+    private static boolean renderOrderedBoundary(ArrayList<TextureDraw> ops, int index) {
+        ModelSlotRenderData before = orderedSlot(ops, index);
+        ModelSlotRenderData after = orderedSlot(ops, index + 2);
+        if (before == null || after == null) return false;
+        ModelInstanceRenderData a = validLayer(before.modelData.get(before.modelData.size() - 1));
+        ModelInstanceRenderData b = validLayer(after.modelData.get(0));
+        if (a == null || b == null || a.model != b.model || orderedMaterial(a) != orderedMaterial(b)) return false;
+
+        orderedRun = true;
+        boundaryFirst = a;
+        boundarySecond = b;
+        try {
+            for (int i = index; i < index + 4; i++) ops.get(i).run();
+        } finally {
+            try {
+                finishOrdered();
+            } finally {
+                boundaryFirst = null;
+                boundarySecond = null;
+                orderedRun = false;
+            }
+        }
+        return true;
+    }
+
+    private static void runOne(TextureDraw first, ArrayList<TextureDraw> ops, int index) {
+        if (LaunchOptimization.ATLAS_SPRITE_BATCH.enabled()) AtlasSpriteBatch.render(first, ops, index);
+        else first.run();
+    }
+
+    private static ModelInstanceRenderData orderedLayer(ArrayList<TextureDraw> ops, int index) {
+        ModelSlotRenderData slot = orderedSlot(ops, index);
+        return slot != null && slot.modelData.size() == 1 ? validLayer(slot.modelData.get(0)) : null;
+    }
+
+    private static ModelSlotRenderData orderedSlot(ArrayList<TextureDraw> ops, int index) {
+        if (index + 1 >= ops.size() || ops.get(index).type != TextureDraw.Type.DrawModel
+                || ops.get(index + 1).type != TextureDraw.Type.DrawModel
+                || !(ops.get(index).drawer instanceof ModelCameraRenderData)
+                || !(ops.get(index + 1).drawer instanceof ModelSlotRenderData slot)
+                || !(slot.character instanceof IsoZombie) || slot.alpha != 1f || slot.modelData.isEmpty()
+                || slot.getModelData() != slot.modelData || slot.inVehicle || slot.renderToTexture || slot.IsRenderingToCard()
+                || slot.debugChunkState || slot.finalScale != 1f || (boolean) SlotFields.OUTLINE.get(slot)) return null;
+        var creator = (ModelInstanceTextureCreator) SlotFields.CREATOR.get(slot);
+        if (creator != null && !creator.isRendered()) return null;
+        for (ModelInstanceRenderData item : slot.modelData) {
+            var textureInit = item.modelInstance == null ? null : item.modelInstance.getTextureInitializer();
+            if (textureInit != null && !textureInit.isRendered()) return null;
+        }
+        return slot;
+    }
+
+    private static ModelInstanceRenderData validLayer(ModelInstanceRenderData item) {
+        if (item.model == null || item.model.isStatic || item.model.effect == null || item.model.effect.isInstanced()
+                || !ZombieFramePalette.supports(item.model.effect) || item.modelInstance == null
+                || item.softwareMesh != null
+                || (ZombieBakedPose.enabled() && ZombieBakedPose.fastPose(item) != null)
+                || item.matrixPalette == null || item.matrixPalette.remaining() == 0
+                || item.matrixPalette.remaining() > 60 * 16) return null;
+        var script = item.modelInstance.modelScript;
+        if (script != null && script.cullFace != -1 && script.cullFace != GL11.GL_FRONT) return null;
+        Texture texture = orderedMaterial(item);
+        if (texture == null || texture instanceof SmartTexture || texture.getUseAlphaChannel()
+                || !texture.isReady() || texture.isDestroyed() || texture.getWidth() != texture.getWidthHW()
+                || texture.getHeight() != texture.getHeightHW()) return null;
+        return item;
+    }
+
+    private static Texture orderedMaterial(ModelInstanceRenderData item) {
+        return item.modelInstance.tex != null ? item.modelInstance.tex : item.model.tex;
     }
 
     public static boolean offer(Model model, ModelSlotRenderData slot, ModelInstanceRenderData item) {
-        if (!inPass || model.isStatic || model.effect == null || model.effect.isInstanced()
+        if (!orderedRun) return offerInternal(model, slot, item);
+        if (boundaryFirst != null && item != boundaryFirst && item != boundarySecond) {
+            if (queuedOrdered != 0) finishOrdered();
+            return false;
+        }
+        if (offerInternal(model, slot, item)) {
+            if (item == boundarySecond) finishOrdered();
+            return true;
+        }
+        finishOrdered();
+        orderedRun = false;
+        return false;
+    }
+
+    private static boolean offerInternal(Model model, ModelSlotRenderData slot, ModelInstanceRenderData item) {
+        if ((!inPass && !orderedRun) || failed || model.isStatic || model.effect == null || model.effect.isInstanced()
             || !BASIC.equals(model.effect.getName()) || (model.tex != null && model.tex.getUseAlphaChannel())
             || slot.alpha != 1f || !(slot.character instanceof IsoZombie)
             || slot.inVehicle || slot.renderToTexture || slot.IsRenderingToCard() || slot.finalScale != 1f
@@ -116,11 +280,14 @@ public final class ZombieModelBatch {
         if (material == null || !material.isReady() || material.isDestroyed()
                 || material.getWidth() != material.getWidthHW() || material.getHeight() != material.getHeightHW()) return false;
 
-        current.merge(model, 1, Integer::sum);
-        if (previous.getOrDefault(model, 0) < MIN_PREVIOUS) return false;
+        if (!orderedRun) {
+            current.merge(model, 1, Integer::sum);
+            if (previous.getOrDefault(model, 0) < MIN_PREVIOUS) return false;
+        }
         if (!prepare(slot, item)) return false;
         queued.put(model, instanced);
         RenderList.DrawQueued(slot, item);
+        if (orderedRun) queuedOrdered++;
         return true;
     }
 
@@ -147,7 +314,8 @@ public final class ZombieModelBatch {
             }
         }
         if (!instanced.getShaderProgram().isCompiled()) return false;
-        if (!matchesLiveShader()) return false;
+        if (!matchesLiveShader() || (orderedRun && (!ShaderPatchHost.instancedReady()
+                || !ZombieFramePalette.crossBlockReady(instanced.getID())))) return false;
 
         var properties = item.properties;
         setShaderKeeping(properties);
@@ -157,7 +325,16 @@ public final class ZombieModelBatch {
         properties.SetFloat("HueChange", item.hue);
         properties.SetFloat("HighResDepthMultiplier", 0f);
         properties.SetMatrix4("transform", IDENTITY);
-        properties.SetMatrix4Array("MatrixPalette", item.matrixPalette.duplicate());
+        if (orderedRun) {
+            int address = ZombieFramePalette.crossSlotPalette(item.matrixPalette);
+            if (address < 0) return false;
+            int page = ZombieFramePalette.crossPage(address);
+            if (orderedPage != -1 && orderedPage != page) finishOrdered();
+            orderedPage = page;
+            properties.SetInt("PzoPaletteBase", ZombieFramePalette.crossBase(address));
+        } else {
+            properties.SetMatrix4Array("MatrixPalette", item.matrixPalette.duplicate());
+        }
         var core = Core.getInstance();
         core.projectionMatrixStack.peek().mul(core.modelViewMatrixStack.peek(), mvp);
         properties.SetMatrix4("mvp", mvp).transpose();
@@ -236,6 +413,7 @@ public final class ZombieModelBatch {
             if (queued.isEmpty()) RenderList.RenderOpaque();
             else drawQueue();
         } finally {
+            if (LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled()) ZombieFramePalette.finish();
             queued.clear();
             if (started) {
                 var last = previous;
@@ -245,6 +423,27 @@ public final class ZombieModelBatch {
                 started = false;
             }
         }
+    }
+
+    private static void finishOrdered() {
+        if (queuedOrdered == 0) return;
+        int count = queuedOrdered;
+        try {
+            ZombieFramePalette.bindCrossPage(instanced.getID(), orderedPage);
+            drawQueue();
+            crossSlotRuns++;
+            crossSlotDraws += count;
+        } finally {
+            ZombieFramePalette.endCrossPage();
+            RenderList.ResetOpaque();
+            queued.clear();
+            orderedPage = -1;
+            queuedOrdered = 0;
+        }
+    }
+
+    static String orderedReport() {
+        return "cross-slot runs " + crossSlotRuns + ", cross-slot draw items " + crossSlotDraws;
     }
 
     private static void drawQueue() {
