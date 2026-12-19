@@ -43,7 +43,7 @@ public final class TextureFilterCache {
         if (offscreen != null && offscreen.getTexture() instanceof Texture target && target.getTextureId() == texture) {
             return -1;
         }
-        if ("loaded".equals(Extensions.pzoeStatus()) || JavaModLoader.hasLoadedExternalCode()
+        if (JavaModLoader.hasLoadedExternalCode()
                 || ZombieBuddyCompat.hasActiveExternalPatches()) return -1;
         return state == -1 ? 0 : state;
     }

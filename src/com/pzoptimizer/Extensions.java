@@ -32,6 +32,7 @@ public final class Extensions {
     private static final Set<String> early = new HashSet<>();
     // For the PZOE cards: loaded, off, missing, api=<n>, error
     private static volatile String pzoeStatus = "missing";
+    private static volatile Extension pzoe;
 
     private Extensions() {}
 
@@ -74,6 +75,7 @@ public final class Extensions {
             e.init();
             loaded.add(e);
             early.addAll(e.earlyTargets());
+            if ("PZO Enhancements".equals(name)) pzoe = e;
             active = loaded.toArray(new Extension[0]);
             PZOLogger.success("[Extensions] loaded " + e.name() + " from " + jar);
             return "loaded";
@@ -85,6 +87,24 @@ public final class Extensions {
 
     static String pzoeStatus() {
         return pzoeStatus;
+    }
+
+    static Extension ahriModelMaterials() {
+        Extension extension = pzoe;
+        return extension != null && extension.supportsAhriModelMaterials() ? extension : null;
+    }
+
+    private static boolean chunkKeptFailed;
+
+    static void ahriChunkKept(int program) {
+        Extension extension = pzoe;
+        if (extension == null || chunkKeptFailed) return;
+        try {
+            extension.ahriChunkKept(program);
+        } catch (Throwable t) {
+            chunkKeptFailed = true;
+            PZOLogger.warn("[Extensions] ahriChunkKept failed, chunk binds stay per chunk: " + t);
+        }
     }
 
     static Set<String> earlyTargets() {

@@ -1,11 +1,14 @@
 package com.pzoptimizer;
 
+import com.pzoptimizer.drawplan.DrawPlanPatch;
+import com.pzoptimizer.shaded.asm.ClassReader;
 import com.pzoptimizer.shaded.asm.Opcodes;
 import com.pzoptimizer.shaded.asm.tree.*;
 
 /** Bytecode side of SpriteQuadWriter, free of game types. */
 final class SpriteQuadWriterPatch {
     private static final String RING = "zombie/core/SpriteRenderer$RingBuffer";
+    private static final String ADD = "(Lzombie/core/textures/TextureDraw;Lzombie/core/textures/TextureDraw;Lzombie/core/Styles/Style;)V";
 
     private SpriteQuadWriterPatch() {}
 
@@ -18,9 +21,18 @@ final class SpriteQuadWriterPatch {
         return patch(node, "com/pzoptimizer/SpriteQuadWriter");
     }
 
+    static byte[] transformAhri(byte[] bytes, ClassLoader loader) {
+        var stock = new ClassNode();
+        new ClassReader(bytes).accept(stock, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        if (!"cac6b03340074175542f99a10d2d35fa297a36c4145b1d3e7cccfed9b6e3e4e5".equals(DrawPlanPatch.digest(stock, "add" + ADD))) {
+            PZOLogger.info("[Ahri] Sprite packing differs from the supported build");
+            return null;
+        }
+        return AsmSupport.transform(bytes, loader, "Ahri sprite packing", node -> patch(node, "com/pzoptimizer/AhriSpritePacker"));
+    }
+
     private static boolean patch(ClassNode node, String writer) {
-        MethodNode m = AsmSupport.findMethod(node, "add",
-            "(Lzombie/core/textures/TextureDraw;Lzombie/core/textures/TextureDraw;Lzombie/core/Styles/Style;)V");
+        MethodNode m = AsmSupport.findMethod(node, "add", ADD);
         if (m == null) return false;
         AbstractInsnNode start = null, end = null;
         int vertexReads = 0;

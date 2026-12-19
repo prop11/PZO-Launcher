@@ -47,8 +47,16 @@ enum LaunchOptimization {
     ZOMBIE_ANIMATION_LOD("ZombieAnimationLod", "zombieAnimationLod", false),
     ZOMBIE_IMPOSTORS("ZombieImpostors", "zombieImpostors", false),
     SPRITE_QUAD_WRITER("SpriteQuadWriter", "spriteQuadWriter", false),
+    AHRI_RENDERER("AhriRenderer", "ahriRenderer", false),
+    AHRI_FRAME_GENERATION("AhriFrameGeneration", "ahriFrameGeneration", false),
     SPRITE_OPENGL_BACKEND("SpriteOpenGLBackend", "spriteOpenGLBackend", false),
     CHUNK_OPENGL_BACKEND("ChunkOpenGLBackend", "chunkOpenGLBackend", false),
+    AHRI_VBO_SUBMISSION("AhriVboSubmission", "ahriVboSubmission", false),
+    AHRI_SPRITE_PACKING("AhriSpritePacking", "ahriSpritePacking", false),
+    AHRI_SHADER_UNIFORMS("AhriShaderUniforms", "ahriShaderUniforms", false),
+    AHRI_OPAQUE_MODELS("AhriOpaqueModels", "ahriOpaqueModels", false),
+    AHRI_TREE_BATCHING("AhriTreeBatching", "ahriTreeBatching", false),
+    AHRI_GAME("AhriGame", "ahriGame", false),
     // Written into ProjectZomboid64.json for the next launch, only on Java 25 or newer (JvmRuntime)
     COMPACT_HEADERS("CompactHeaders", "compactHeaders", false),
     MOD_LUA_PERFORMANCE("ModLuaPerformance", "modLuaPerformance", true, true),
@@ -97,16 +105,49 @@ enum LaunchOptimization {
         return Active.ENABLED.contains(this);
     }
 
+    private boolean ahriRendererPass() {
+        return switch (this) {
+            case SPRITE_OPENGL_BACKEND, CHUNK_OPENGL_BACKEND, AHRI_VBO_SUBMISSION, AHRI_SPRITE_PACKING,
+                 AHRI_SHADER_UNIFORMS, AHRI_OPAQUE_MODELS, AHRI_TREE_BATCHING, AHRI_GAME -> true;
+            default -> false;
+        };
+    }
+
+    // Ahri Game's launch options with no card of their own: same result, less work
+    private boolean followsAhriGame() {
+        return switch (this) {
+            case PLAYER_SIGHT_BATCH, ANIMAL_LOS_INDEX, DRAW_PLAN, CHAR_DRAW_PREP, BONE_INDEX_LOOKUP, ECS_COMPONENT_LOOKUP,
+                 LIGHT_MEMO, SIGHT_MEMO -> true;
+            default -> false;
+        };
+    }
+
+    // A player can notice these, so they keep their card and it needs Ahri
+    private boolean needsAhriGame() {
+        return switch (this) {
+            case FIXED_SIMULATION, OFFSCREEN_ZOMBIE_TIER, ZOMBIE_ANIMATION_LOD -> true;
+            default -> false;
+        };
+    }
+
+    private boolean active(boolean saved) {
+        String override = System.getProperty(property);
+        return override == null ? saved : Boolean.parseBoolean(override) == propertyEnables;
+    }
+
     private static final class Active {
         private static final EnumSet<LaunchOptimization> ENABLED = resolve();
 
         private static EnumSet<LaunchOptimization> resolve() {
             var enabled = EnumSet.noneOf(LaunchOptimization.class);
+            boolean ahri = AHRI_RENDERER.active(PZOConfig.launchOptimization(AHRI_RENDERER));
+            boolean game = AHRI_GAME.active(ahri);
             for (LaunchOptimization option : values()) {
-                String override = System.getProperty(option.property);
-                boolean active = override == null ? PZOConfig.launchOptimization(option)
-                    : Boolean.parseBoolean(override) == option.propertyEnables;
-                if (active) enabled.add(option);
+                if (option == AHRI_FRAME_GENERATION && !ahri) continue;
+                // The Ahri card alone turns its passes on or off; only a launch property overrides one for testing
+                boolean saved = option.ahriRendererPass() ? ahri : option.followsAhriGame() ? game
+                    : PZOConfig.launchOptimization(option) && (game || !option.needsAhriGame());
+                if (option.active(saved)) enabled.add(option);
             }
             return enabled;
         }

@@ -8,6 +8,7 @@ import zombie.core.textures.TextureDraw;
 import zombie.viewCone.ChunkRenderShader;
 
 public final class ChunkOpenGLBackend {
+    private static final String PZOE_CHUNK_LIGHT_DATA = "com.pzoptimizer.pzoe.PixelLight$ChunkLightData";
     private static ChunkEnd lastProgram;
     private static ChunkEnd sameProgram;
     private static boolean announced;
@@ -29,7 +30,9 @@ public final class ChunkOpenGLBackend {
         TextureDraw start = state.sprite[first];
         TextureDraw end = state.sprite[state.numSprites - 1];
         if (start.type != TextureDraw.Type.StartShader || start.a <= 0 || start.tex1 == null
-                || start.drawer != null || start.future != null || !isEnd(end) || end.drawer != null) return;
+                || start.future != null || !isEnd(end) || end.drawer != null) return;
+        // PZOE stores lighting coordinates on the shader command and reads them in the unchanged start callback.
+        if (start.drawer != null && !start.drawer.getClass().getName().equals(PZOE_CHUNK_LIGHT_DATA)) return;
 
         if (lastProgram == null || lastProgram.program != start.a) {
             lastProgram = new ChunkEnd(start.a, false);
@@ -50,9 +53,12 @@ public final class ChunkOpenGLBackend {
         if (program != 0 || !(command.drawer instanceof ChunkEnd end) || !end.continues
                 || !knownChunkProgram(end.program) || Shader.ShaderMap.containsKey(0)) {
             ShaderHelper.glUseProgramObjectARB(program);
-        } else if (!announced) {
-            announced = true;
-            PZOLogger.info("[ChunkOpenGLBackend] Keeping the chunk shader bound across adjacent chunk draws");
+        } else {
+            Extensions.ahriChunkKept(end.program);
+            if (!announced) {
+                announced = true;
+                PZOLogger.info("[ChunkOpenGLBackend] Keeping the chunk shader bound across adjacent chunk draws");
+            }
         }
     }
 

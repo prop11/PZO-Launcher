@@ -37,6 +37,7 @@ public class JavaModLoader {
     ));
     private static int successCount = 0;
     private static int errorCount = 0;
+    private static volatile boolean unverifiedStandaloneEntrypoint;
     private static volatile boolean conflictingFpsModDetected = false;
 
     public static boolean isZombieBuddyPresent() {
@@ -85,6 +86,10 @@ public class JavaModLoader {
 
     static boolean hasLoadedExternalCode() {
         return successCount > 0;
+    }
+
+    static boolean hasUnverifiedStandaloneEntrypoint() {
+        return unverifiedStandaloneEntrypoint;
     }
 
     public static void loadMods(Instrumentation inst) {
@@ -581,6 +586,11 @@ public class JavaModLoader {
     }
 
     private static boolean invokeEntrypoint(File jarFile, String className, Instrumentation inst) {
+        // The approved loader test only logs its invocation. Other entrypoints can modify model rendering.
+        if (!unverifiedStandaloneEntrypoint && (!"pzojavamodtest.TestAgent".equals(className)
+                || !"0609fb22acfbc5ff67072d4001cde901fbce8513e3bd1b53d89510e5c6cb8f5a".equals(sha256Hex(jarFile)))) {
+            unverifiedStandaloneEntrypoint = true;
+        }
         try {
             ClassLoader cl = ClassLoader.getSystemClassLoader();
             Class<?> clazz;

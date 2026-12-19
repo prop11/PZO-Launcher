@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.zip.ZipFile;
 
-// Offline check for SpriteQuadWriter: the game's own RingBuffer.add, stock and patched, each in its own loader with the
+// Offline check for SpriteQuadWriter and AhriSpritePacker: each RingBuffer.add runs in its own loader with the
 // whole game, fed the same random sprites (missing textures, flips, single colour, matching and different corner
 // colours, style changes) into native-order direct buffers: the vertex bytes, index bytes, cursors and runs must match.
 public class SpriteQuadTest {
@@ -40,27 +40,52 @@ public class SpriteQuadTest {
         }
         byte[] patched = AsmSupport.transform(stock.clone(), SpriteQuadTest.class.getClassLoader(), "test", SpriteQuadWriterPatch::patch);
         if (patched == null) throw new AssertionError("patch did not apply to " + jar);
+        byte[] ahri = Boolean.getBoolean("pzo.test.ahriSpritePacker") ? patchAhri(stock, jar) : null;
         List<URL> urls = new ArrayList<>();
         for (int i = 1; i < a.length; i++) urls.add(new File(a[i]).toURI().toURL());
         urls.add(new File(jar).toURI().toURL());
         URL[] u = urls.toArray(new URL[0]);
-        try (Loader ls = new Loader(u, stock); Loader lp = new Loader(u, patched)) {
-            Side s = new Side(ls), p = new Side(lp);
+        try (Loader ls = new Loader(u, stock); Loader lp = new Loader(u, patched);
+                Loader la = ahri == null ? null : new Loader(u, ahri)) {
+            Side s = new Side(ls), p = new Side(lp), nativePacker = la == null ? null : new Side(la);
             Random r = new Random(5);
             long sprites = 0;
             for (int round = 0; round < 400; round++) {
-                s.reset();
-                p.reset();
+                ByteOrder order = round % 10 == 1 ? otherOrder() : ByteOrder.nativeOrder();
+                int offset = round % 10 == 2 ? 1 : 0;
+                boolean direct = round % 10 != 3;
+                s.reset(order, offset, direct);
+                p.reset(order, offset, direct);
                 long seed = r.nextLong();
                 int n = 1 + r.nextInt(1500);
                 s.feed(new Random(seed), n);
                 p.feed(new Random(seed), n);
                 String why = s.diff(p);
-                if (why != null) throw new AssertionError("round " + round + " (" + n + " sprites): " + why);
+                if (why != null) throw new AssertionError("SpriteQuadWriter round " + round + ": " + why);
+                if (nativePacker != null) {
+                    nativePacker.reset(order, offset, direct);
+                    nativePacker.feed(new Random(seed), n);
+                    why = s.diff(nativePacker);
+                    if (why != null) throw new AssertionError("Ahri round " + round + ": " + why);
+                }
                 sprites += n;
             }
-            System.out.println("spritequad OK: " + sprites + " sprites, same bytes, cursors and runs on " + jar);
+            System.out.println("spritequad OK: " + sprites + " sprites per writer, same bytes, cursors and runs"
+                + (nativePacker == null ? "" : " including Ahri") + " on " + jar);
         }
+    }
+
+    private static byte[] patchAhri(byte[] stock, String jar) {
+        ClassLoader loader = SpriteQuadTest.class.getClassLoader();
+        byte[] backend = SpriteOpenGLBackendPatch.transform(stock, loader);
+        if (backend == null) throw new AssertionError("Ahri sprite backend did not apply to " + jar);
+        byte[] packed = SpriteQuadWriterPatch.transformAhri(backend, loader);
+        if (packed == null) throw new AssertionError("Ahri sprite packer did not apply to " + jar);
+        return packed;
+    }
+
+    private static ByteOrder otherOrder() {
+        return ByteOrder.nativeOrder() == ByteOrder.BIG_ENDIAN ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
     }
 
     static final class Side {
@@ -118,9 +143,9 @@ public class SpriteQuadTest {
             return x;
         }
 
-        void reset() throws Throwable {
-            vb = ByteBuffer.allocateDirect(1 << 20).order(ByteOrder.nativeOrder());
-            ib = ByteBuffer.allocateDirect(1 << 19).order(ByteOrder.nativeOrder());
+        void reset(ByteOrder order, int offset, boolean direct) throws Throwable {
+            vb = allocate(1 << 20, order, offset, direct);
+            ib = allocate(1 << 19, order, offset, direct);
             vertices.set(ring, vb.asFloatBuffer());
             indices.set(ring, ib.asShortBuffer());
             vertexCursor.setInt(ring, 0);
@@ -135,6 +160,11 @@ public class SpriteQuadTest {
             Object[] runs = (Object[]) java.lang.reflect.Array.newInstance(runCls, 5000);
             for (int i = 0; i < runs.length; i++) runs[i] = c.newInstance(ring);
             stateRun.set(ring, runs);
+        }
+
+        private static ByteBuffer allocate(int size, ByteOrder order, int offset, boolean direct) {
+            ByteBuffer bytes = direct ? ByteBuffer.allocateDirect(size + offset) : ByteBuffer.allocate(size + offset);
+            return bytes.position(offset).slice().order(order);
         }
 
         void feed(Random r, int n) throws Throwable {

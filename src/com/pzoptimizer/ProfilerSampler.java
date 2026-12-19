@@ -224,13 +224,15 @@ final class ProfilerSampler {
         } catch (Throwable t) {
             return;
         }
-        if (st.length == 0) return;
-        String top = frameName(st[0]);
+        int from = afterAhri(st);
+        if (from >= st.length) return;
+        String top = frameName(st[from]);
         // The first game method from the top; Lua when the interpreter (or compiled Lua) comes first
         String game = null;
         boolean logic = false, render = false;
         seenJava.clear();
-        for (StackTraceElement e : st) {
+        for (int i = from; i < st.length; i++) {
+            StackTraceElement e = st[i];
             String c = e.getClassName();
             if (game == null) {
                 if (c.startsWith("se.krka.kahlua.") || c.startsWith("com.pzoptimizer.LuaJit") || c.startsWith("com.pzoptimizer.LuaInlineCache")) game = "Lua";
@@ -245,6 +247,14 @@ final class ProfilerSampler {
         if (game == null) game = top;
         if ((m & RECORDING) != 0) addJava(recording, top, game, seenJava, logic, render);
         if ((m & WINDOW) != 0) addJava(window, top, game, seenJava, logic, render);
+    }
+
+    // Ahri is left out: its frames, and anything it called, count as the game method that called into it
+    static int afterAhri(StackTraceElement[] st) {
+        for (int i = st.length - 1; i >= 0; i--) {
+            if (st[i].getClassName().startsWith("com.pzoptimizer.Ahri")) return i + 1;
+        }
+        return 0;
     }
 
     private static void addJava(Data d, String top, String game, Map<String, Boolean> incl, boolean logic, boolean render) {

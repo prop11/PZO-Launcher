@@ -279,6 +279,12 @@ public class PZOptimAgent {
             byte[] specific;
             try {
                 specific = transformSpecific(loader, className, classfileBuffer);
+                if (AhriOpaqueModelPatch.OWNER.equals(className) && classfileBuffer != null
+                        && LaunchOptimization.AHRI_OPAQUE_MODELS.enabled()) {
+                    byte[] opaque = AhriOpaqueModelPatch.transform(classfileBuffer,
+                        specific != null ? specific : classfileBuffer, loader);
+                    if (opaque != null) specific = opaque;
+                }
                 if (className != null && classfileBuffer != null && ScriptSplit.TARGETS.contains(className)) {
                     byte[] split = AsmSupport.transform(specific != null ? specific : classfileBuffer, loader,
                         "script delimiter split", ScriptSplit::patch);
@@ -289,6 +295,12 @@ public class PZOptimAgent {
             }
             byte[] ext = Extensions.postTransform(loader, className, specific != null ? specific : classfileBuffer);
             if (ext != null) specific = ext;
+            // PZOE's filter writes go through the cache too: its bloom changes the game's world texture filter
+            if (CACHE_TEXTURE_FILTERS && className != null && classfileBuffer != null
+                    && className.startsWith("com/pzoptimizer/pzoe/")) {
+                byte[] filters = redirectTextureFilterWrites(specific != null ? specific : classfileBuffer);
+                if (filters != null) specific = filters;
+            }
             if (className != null && classfileBuffer != null && className.startsWith("zombie/")) {
                 if (CACHE_TEXTURE_FILTERS) {
                     byte[] filters = redirectTextureFilterWrites(specific != null ? specific : classfileBuffer);
@@ -520,8 +532,7 @@ public class PZOptimAgent {
                         return AsmSupport.transform(classfileBuffer, loader, "zombie model batching", ZombieModelBatch::patchModel);
                     }
                 }
-                if (CharDrawPatch.DRAW.equals(className)
-                        && (ZombieModelBatch.passHookEnabled() || LaunchOptimization.CHAR_DRAW_PREP.enabled())) {
+                if (ChunkOpenGLBackendPatch.COMMAND.equals(className)) {
                     byte[] draw = null;
                     if (ZombieModelBatch.passHookEnabled()) {
                         draw = AsmSupport.transform(classfileBuffer, loader, "instanced zombie queue flush", ZombieModelBatch::patchTextureDraw);
@@ -530,6 +541,10 @@ public class PZOptimAgent {
                     if (LaunchOptimization.CHAR_DRAW_PREP.enabled()) {
                         byte[] prep = CharDrawPatch.transform(className, classfileBuffer, draw != null ? draw : classfileBuffer, loader);
                         if (prep != null) draw = prep;
+                    }
+                    if (LaunchOptimization.CHUNK_OPENGL_BACKEND.enabled()) {
+                        byte[] chunk = ChunkOpenGLBackendPatch.transformCommand(classfileBuffer, draw != null ? draw : classfileBuffer, loader);
+                        if (chunk != null) draw = chunk;
                     }
                     return draw;
                 }
@@ -558,6 +573,13 @@ public class PZOptimAgent {
                 byte[] sp = AsmSupport.transform(classfileBuffer, loader, "ShaderProgram shader cache", ShaderCache::patchShaderProgram);
                 if (sp != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched ShaderProgram.compile: linked programs kept on disk between launches");
+                }
+                if (LaunchOptimization.AHRI_SHADER_UNIFORMS.enabled()) {
+                    byte[] uniforms = AhriShaderUniformPatch.transform(sp != null ? sp : classfileBuffer, loader);
+                    if (uniforms != null) {
+                        PZOLogger.info("[Ahri] Linked shader uniform tables armed");
+                        return uniforms;
+                    }
                 }
                 return sp;
             }
@@ -752,10 +774,17 @@ public class PZOptimAgent {
                 }
                 return fc;
             }
+            if (AhriTreeBatchPatch.TREES.equals(className) && classfileBuffer != null) {
+                return LaunchOptimization.AHRI_TREE_BATCHING.enabled() ? AhriTreeBatchPatch.transform(classfileBuffer, loader) : null;
+            }
             if ("zombie/core/opengl/VBORenderer".equals(className) && classfileBuffer != null) {
                 byte[] vb = AsmSupport.transform(classfileBuffer, loader, "VBORenderer batch size", RenderBatchPatches::patchVboRenderer);
                 if (vb != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched VBORenderer: 1 MB batches instead of 4 KB (about 30x fewer flushes)");
+                }
+                if (LaunchOptimization.AHRI_VBO_SUBMISSION.enabled()) {
+                    byte[] ahri = AhriVboSubmissionPatch.transform(vb != null ? vb : classfileBuffer, loader);
+                    if (ahri != null) return ahri;
                 }
                 return vb;
             }
@@ -960,22 +989,14 @@ public class PZOptimAgent {
                 return vb;
             }
             if ("zombie/core/SpriteRenderer$RingBuffer".equals(className) && classfileBuffer != null) {
-                byte[] rb = LaunchOptimization.SPRITE_OPENGL_BACKEND.enabled()
-                    ? SpriteOpenGLBackendPatch.transform(classfileBuffer, loader) : null;
-                if (rb == null) {
-                    rb = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer ring persistent", PersistentSpriteVboAsm::patchRingBuffer);
-                    if (rb != null) {
-                        PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.create: ring buffers registered for persistent mapping");
-                    }
+                byte[] ring = patchRingBuffer(classfileBuffer, loader);
+                if (LaunchOptimization.AHRI_OPAQUE_MODELS.enabled()) {
+                    byte[] held = AhriHeldBatchPatch.transform(classfileBuffer, ring, loader);
+                    if (held != null) ring = held;
                 }
-                if (LaunchOptimization.SPRITE_QUAD_WRITER.enabled()) {
-                    byte[] quad = AsmSupport.transform(rb != null ? rb : classfileBuffer, loader, "SpriteRenderer quad writes", SpriteQuadWriterPatch::patch);
-                    if (quad != null) {
-                        PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.add: sprite vertices written with one position update");
-                        rb = quad;
-                    }
-                }
-                return rb;
+                if (!AhriWorldStatsPatch.wanted()) return ring;
+                byte[] counted = AhriWorldStatsPatch.transform(classfileBuffer, ring, loader);
+                return counted != null ? counted : ring;
             }
             if ("zombie/entity/GameEntity".equals(className) && classfileBuffer != null) {
                 byte[] ge = AsmSupport.transform(classfileBuffer, loader, "GameEntity using player", UsingPlayerTrackerAsm::patchGameEntity);
@@ -1650,10 +1671,6 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoTree: smooth crown recovery and fewer cutaway visibility checks");
                 }
                 return cutaway != null ? cutaway : tr;
-            }
-            if (ChunkOpenGLBackendPatch.COMMAND.equals(className) && classfileBuffer != null
-                    && LaunchOptimization.CHUNK_OPENGL_BACKEND.enabled()) {
-                return ChunkOpenGLBackendPatch.transformCommand(classfileBuffer, loader);
             }
             if ("zombie/iso/fboRenderChunk/FBORenderChunk".equals(className) && classfileBuffer != null) {
                 byte[] mip = AsmSupport.transform(classfileBuffer, loader, "FBORenderChunk mip levels", ChunkMipLimit::patchRenderChunk);
@@ -3253,5 +3270,31 @@ public class PZOptimAgent {
             }
             return null;
         }
+    }
+
+    private static byte[] patchRingBuffer(byte[] classfileBuffer, ClassLoader loader) {
+        byte[] rb = LaunchOptimization.SPRITE_OPENGL_BACKEND.enabled()
+            ? SpriteOpenGLBackendPatch.transform(classfileBuffer, loader) : null;
+        if (rb != null && LaunchOptimization.AHRI_SPRITE_PACKING.enabled()) {
+            byte[] packed = SpriteQuadWriterPatch.transformAhri(rb, loader);
+            if (packed != null) {
+                PZOLogger.info("[Ahri] Native sprite packing armed");
+                return packed;
+            }
+        }
+        if (rb == null) {
+            rb = AsmSupport.transform(classfileBuffer, loader, "SpriteRenderer ring persistent", PersistentSpriteVboAsm::patchRingBuffer);
+            if (rb != null) {
+                PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.create: ring buffers registered for persistent mapping");
+            }
+        }
+        if (LaunchOptimization.SPRITE_QUAD_WRITER.enabled()) {
+            byte[] quad = AsmSupport.transform(rb != null ? rb : classfileBuffer, loader, "SpriteRenderer quad writes", SpriteQuadWriterPatch::patch);
+            if (quad != null) {
+                PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.add: sprite vertices written with one position update");
+                rb = quad;
+            }
+        }
+        return rb;
     }
 }

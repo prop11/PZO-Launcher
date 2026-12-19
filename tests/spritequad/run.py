@@ -1,6 +1,6 @@
-"""Offline check: SpriteQuadWriter: patched RingBuffer.add writes the same bytes as stock.
+"""Offline check: both PZO sprite packers write the same bytes as stock RingBuffer.add.
 
-python tests/spritequad/run.py --game "K:/SteamLibrary/steamapps/common/ProjectZomboid" --jdk "C:/Program Files/Java/jdk-26.0.2.1" --engine bin
+python tests/spritequad/run.py --game "K:/SteamLibrary/steamapps/common/ProjectZomboid" --jdk "C:/Program Files/Java/jdk-26.0.2.1" --engine bin --ahri
 """
 from argparse import ArgumentParser
 from pathlib import Path
@@ -16,6 +16,7 @@ def main():
     ap.add_argument("--game", type=Path, required=True)
     ap.add_argument("--jdk", type=Path, required=True)
     ap.add_argument("--engine", type=Path, required=True)
+    ap.add_argument("--ahri", action="store_true", help="also check Ahri on a game build supported by its sprite backend")
     args = ap.parse_args()
     here = Path(__file__).resolve().parent
     javac, java = (str(args.jdk / "bin" / t) for t in ("javac", "java"))
@@ -35,7 +36,9 @@ def main():
         jar = str(unsigned)
         run([javac, "--release", "17", "-nowarn", "-cp", os.pathsep.join([engine, jar]), "-d", str(classes),
              *map(str, sorted((here / "src").rglob("*.java")))], check=True)
-        r = run([java, "-Xverify:all", "-cp", os.pathsep.join([str(classes), engine, jar, *others]), "com.pzoptimizer.SpriteQuadTest",
+        ahri = ["-Dpzo.test.ahriSpritePacker=true"] if args.ahri else []
+        r = run([java, "--enable-native-access=ALL-UNNAMED", "-Xverify:all", *ahri,
+                 "-cp", os.pathsep.join([str(classes), engine, jar, *others]), "com.pzoptimizer.SpriteQuadTest",
                  jar, engine, *others])
     return r.returncode
 

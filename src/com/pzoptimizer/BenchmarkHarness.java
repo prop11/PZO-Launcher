@@ -43,6 +43,9 @@ import zombie.ui.UIManager;
  * plan=<segment>;<segment>;... runs several scenarios in one launch, each through every zoom. A segment is
  * name,route,tiles,speed,dir,time,weather,threat (e.g. horde_storm,square,40,8,W,12,storm,1). Between segments the
  * player goes back to the start tile and gets the next segment's time, weather and threat before settling.
+ * An optional ninth field turns parts of Ahri off for that segment only, joined with +: stockmodels (characters drawn
+ * by the game), streamedpalette (zombie bones uploaded one by one), heldbatch (a batch per character). That
+ * compares both ways in one launch.
  */
 public final class BenchmarkHarness {
 
@@ -64,6 +67,7 @@ public final class BenchmarkHarness {
         int tiles;
         float speed, time;
         char dir;
+        String off = "";
     }
 
     private static final List<Segment> plan = new ArrayList<>();
@@ -449,6 +453,7 @@ public final class BenchmarkHarness {
             g.time = Float.parseFloat(f[5].trim());
             g.storm = "storm".equalsIgnoreCase(f[6].trim());
             g.threat = "1".equals(f[7].trim()) || "true".equalsIgnoreCase(f[7].trim());
+            if (f.length > 8) g.off = f[8].trim().toLowerCase(Locale.ROOT);
             plan.add(g);
         }
         if (!plan.isEmpty()) applySegment(plan.get(0));
@@ -462,6 +467,10 @@ public final class BenchmarkHarness {
         timeOfDay = g.time;
         storm = g.storm;
         threat = g.threat;
+        List<String> off = List.of(g.off.split("\\+"));
+        AhriBenchSwitches.stockModels = off.contains("stockmodels");
+        AhriBenchSwitches.streamedPalette = off.contains("streamedpalette");
+        AhriBenchSwitches.slotBatches = off.contains("heldbatch");
     }
 
     private static String segmentName() {
@@ -860,7 +869,7 @@ public final class BenchmarkHarness {
         String seg = segmentName();
         zoomJson.append(String.format(Locale.ROOT,
             "    {" + (seg == null ? "" : "\"segment\": \"" + esc(seg) + "\", \"weather\": \"" + (storm ? "storm" : "clear")
-                + "\", \"threat\": " + threat + ", ") + "\"zoom\": %.2f, \"frames\": %d, \"avg_ms\": %.3f, \"avg_fps\": %.1f, \"p99_ms\": %.3f, \"low1_fps\": %.1f, "
+                + "\", \"threat\": " + threat + ", \"off\": \"" + esc(plan.get(segIndex).off) + "\", ") + "\"zoom\": %.2f, \"frames\": %d, \"avg_ms\": %.3f, \"avg_fps\": %.1f, \"p99_ms\": %.3f, \"low1_fps\": %.1f, "
                 + "\"unfocused_pct\": %.1f, \"render_thread\": %s, \"game_thread\": {\"wait_ms\": %.3f}, \"shot_noui\": \"%s\", \"shot_ui\": \"%s\"}",
             zooms[zoomIndex], ft.length, avgMs, avgMs > 0 ? 1000.0 / avgMs : 0, p99, low > 0 ? 1000.0 / low : 0, unfocusedPct,
             render == null ? "null" : render, gameWaitFrames > 0 ? gameWaitNs / 1e6 / gameWaitFrames : 0.0, shotName(false), shotName(true)));
@@ -965,6 +974,12 @@ public final class BenchmarkHarness {
             w.println("  \"scene\": {\"weather\": \"" + (storm ? "storm" : "clear") + "\", \"time\": " + timeOfDay + "},");
             w.println("  \"threat\": " + threat + ",");
             w.println("  \"fsr_requested\": " + WorldUpscalerGovernor.isRequestedAtLaunch() + ",");
+            if (Boolean.getBoolean("pzo.ahriModelDiagnostics")) {
+                w.println("  \"ahri_models\": " + AhriOpaqueModelPass.diagnosticJson() + ",");
+            }
+            if (AhriWorldStatsPatch.wanted()) {
+                w.println("  \"ahri_world\": " + AhriWorldStats.diagnosticJson() + ",");
+            }
             w.println("  \"fsr_active\": " + WorldUpscalerGovernor.isActive() + ",");
             w.println("  \"fsr_hooks_installed\": " + WorldRenderScale.isInstalled() + ",");
             w.println("  \"fsr_render_scale\": " + WorldRenderScale.getRenderThreadScale() + ",");

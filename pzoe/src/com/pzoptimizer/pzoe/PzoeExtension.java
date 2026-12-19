@@ -671,6 +671,33 @@ public final class PzoeExtension implements Extension {
     }
 
     @Override
+    public boolean supportsAhriModelMaterials() {
+        return true;
+    }
+
+    @Override
+    public void bindAhriModelMaterial(int program, Object renderData) {
+        if (renderData instanceof zombie.core.skinnedmodel.model.ModelInstanceRenderData data) {
+            ModelSnow.bindCharacterMaterial(program, data);
+        }
+    }
+
+    @Override
+    public void ahriChunkKept(int program) {
+        PixelLight.chunkKept(program);
+    }
+
+    @Override
+    public void beginAhriModelBatch(int program) {
+        ModelSnow.beginAhriBatch(program);
+    }
+
+    @Override
+    public void forgetAhriModelProgram(int program) {
+        ModelSnow.forgetCharacterProgram(program);
+    }
+
+    @Override
     public void commit() {
         BakePass.commit();
         NaturalGround.commit();

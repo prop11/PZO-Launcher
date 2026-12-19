@@ -125,6 +125,10 @@ public final class ModApi {
                 return LuaCost.markErrorAlerts(a, b, c);
             case "worldSaveRepair":
                 return a instanceof String action ? WorldSaveRepair.menu(action, b) : Boolean.FALSE;
+            // off (card off), unsupported (not a build it knows), active, failed (stock drawing for this session), waiting (3D view)
+            case "ahri":
+                if (!LaunchOptimization.AHRI_OPAQUE_MODELS.enabled()) return "off";
+                return AhriOpaqueModelPatch.refused ? "unsupported" : AhriOpaqueModelPass.state();
             case "viewpoint":
                 if (!ViewpointStanddownGovernor.isViewpointDetected()) return "detected=0;ownView=0";
                 return "detected=1;ownView=" + (ViewpointStanddownGovernor.isOwnViewActive() ? 1 : 0);

@@ -58,6 +58,14 @@ final class FogField {
         for (int i = 0; i < tiles.length; i += 4) tiles[i] = (byte) 85;
     }
     private static int scanCursor;
+    private static final Pace tilePace = new Pace(0.25f);
+    // With Ahri: who was near the window at the last full walk of the cell's objects. A horde is thousands of objects
+    // and the window only holds a few, so the full walk runs every NEAR_STEPS steps.
+    private static final int NEAR_STEPS = 8;
+    private static final float NEAR_MARGIN = 6f;
+    private static final java.util.ArrayList<IsoMovingObject> near = new java.util.ArrayList<>();
+    private static IsoCell nearCell;
+    private static int nearAge, nearOx, nearOy;
     private static boolean tilesDirty = true;
     private static final IdentityHashMap<Object, float[]> movers = new IdentityHashMap<>();
     private static double acc;
@@ -91,6 +99,8 @@ final class FogField {
             if (wasWanted) {
                 wasWanted = false;
                 movers.clear();
+                near.clear();
+                nearCell = null;
                 lastOx = Integer.MIN_VALUE;
                 ready = false;
             }
@@ -101,8 +111,8 @@ final class FogField {
         IsoPlayer p0 = IsoPlayer.players[0];
         if (cell == null || p0 == null) return;
         int ox = (int) Math.floor(p0.getX()) - TILES / 2, oy = (int) Math.floor(p0.getY()) - TILES / 2;
-        scanTiles(cell, ox, oy);
         long now = System.nanoTime();
+        if (tilePace.due(now)) scanTiles(cell, ox, oy);
         double dt = lastNs == 0 ? 0 : Math.min(0.25, (now - lastNs) / 1e9);
         lastNs = now;
         if (zombie.GameTime.isGamePaused()) return;
@@ -184,17 +194,36 @@ final class FogField {
         }
     }
 
+    static java.util.List<IsoMovingObject> nearby(IsoCell cell, int ox, int oy) {
+        // The window itself moved too far for the margin (driving, teleport): walk again now
+        boolean moved = Math.abs(ox - nearOx) > 2 || Math.abs(oy - nearOy) > 2;
+        if (cell == nearCell && !moved && ++nearAge < NEAR_STEPS) return near;
+        nearCell = cell;
+        nearAge = 0;
+        nearOx = ox;
+        nearOy = oy;
+        near.clear();
+        float cx = ox + TILES * 0.5f, cy = oy + TILES * 0.5f, reach = TILES * 0.5f + 2f + NEAR_MARGIN;
+        for (IsoMovingObject o : cell.getObjectList()) {
+            if (!(o instanceof IsoGameCharacter)) continue;
+            if (Math.abs(o.getX() - cx) <= reach && Math.abs(o.getY() - cy) <= reach) near.add(o);
+        }
+        return near;
+    }
+
     // Swept capsules: last position to now, velocity, radius, body height (levels). Ground level only.
     private static int gatherMovers(IsoCell cell, int ox, int oy, float dt, float[] ent) {
         int n = 0;
         float cx = ox + TILES * 0.5f, cy = oy + TILES * 0.5f, half = TILES * 0.5f + 2f;
-        for (IsoMovingObject o : cell.getObjectList()) {
+        for (IsoMovingObject o : Pace.AHRI ? nearby(cell, ox, oy) : cell.getObjectList()) {
             if (n >= MAX_ENT) break;
             // Position first: it shares a cache line with the object header, vehicle is far down the class, and most
             // of a loaded cell is outside the window
             if (!(o instanceof IsoGameCharacter c)) continue;
             float x = c.getX(), y = c.getY();
             if (Math.abs(x - cx) > half || Math.abs(y - cy) > half || c.getZ() >= 1f || c.getVehicle() != null) continue;
+            // Removed from the world since the last full walk
+            if (Pace.AHRI && !cell.getObjectList().contains(o)) continue;
             n = add(ent, n, o, x, y, dt, 0.32f, 0.75f);
         }
         for (BaseVehicle v : cell.getVehicles()) {

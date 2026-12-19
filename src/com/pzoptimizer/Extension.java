@@ -53,6 +53,18 @@ public interface Extension {
     /** Instanced zombie batch, render thread, the instanced program bound: set what is the same for the whole batch. */
     default void instancedProgram(int program) {}
 
+    /** Optional PZO Enhancements bridge for Ahri's static character material program. */
+    default boolean supportsAhriModelMaterials() { return false; }
+    default void bindAhriModelMaterial(int program, Object renderData) {}
+    /** Once per Ahri batch, program bound, before its draws: per-frame values such as the light map. */
+    default void beginAhriModelBatch(int program) {}
+    /**
+     * Render thread: Ahri kept this chunk program bound from the chunk just drawn into the next one, with nothing run
+     * in between. The next chunk start may skip binds that only depend on the frame.
+     */
+    default void ahriChunkKept(int program) {}
+    default void forgetAhriModelProgram(int program) {}
+
     /** Lua shaderCommit: PZO committed its shader patches, commit whatever is staged here too. */
     void commit();
 

@@ -80,10 +80,16 @@ final class ChunkNormals {
         }
     }
 
-    static void bind(int sampler, int ready, ITexture depth) {
+    private static boolean sentReady;
+
+    /** kept: the program still has what the last chunk sent. */
+    static void bind(int sampler, int ready, ITexture depth, boolean kept) {
         Target target = depth == null ? null : cache.get(depth);
-        GL20.glUniform1i(sampler, UNIT);
-        GL20.glUniform1f(ready, target == null ? 0f : 1f);
+        if (!kept) GL20.glUniform1i(sampler, UNIT);
+        if (!kept || sentReady != (target != null)) {
+            sentReady = target != null;
+            GL20.glUniform1f(ready, sentReady ? 1f : 0f);
+        }
         if (target == null) return;
         GL13.glActiveTexture(GL13.GL_TEXTURE0 + UNIT);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, target.id);

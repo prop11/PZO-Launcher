@@ -19,11 +19,13 @@ def main():
     here = Path(__file__).resolve().parent
     javac, jar_tool, java = (str(args.jdk / "bin" / t) for t in ("javac", "jar", "java"))
     engine = str(args.engine.resolve())
+    src = here.parents[1] / "src" / "com" / "pzoptimizer"
     game_cp = [str(args.game / "projectzomboid.jar")] + [str(p) for p in sorted(args.game.glob("*.jar")) if p.name != "projectzomboid.jar"]
     with TemporaryDirectory(prefix="palette-") as tmp:
         work = Path(tmp)
         classes = work / "classes"
         run([javac, "--release", "17", "-nowarn", "-cp", os.pathsep.join([engine, *game_cp]), "-d", str(classes),
+             str(src / "PaletteBuffers.java"), str(src / "PalettePatch.java"),
              *map(str, sorted((here / "src").rglob("*.java")))], check=True)
         manifest = work / "agent.mf"
         manifest.write_text("Premain-Class: com.pzoptimizer.PaletteAgent\nCan-Retransform-Classes: true\n", encoding="ascii")

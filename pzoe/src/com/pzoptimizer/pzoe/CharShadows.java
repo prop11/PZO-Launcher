@@ -64,6 +64,11 @@ public final class CharShadows {
         int count;
         long lastPick;
         volatile Snapshot published = EMPTY;
+        // Stamped on a worker as soon as a snapshot is published; the render thread only uploads it
+        volatile CharacterShadowMask.Raster prepared;
+        volatile int texels;
+        final java.util.concurrent.atomic.AtomicBoolean building = new java.util.concurrent.atomic.AtomicBoolean();
+        CharacterShadowMask builder;
 
         void clear() {
             count = 0;
@@ -76,6 +81,7 @@ public final class CharShadows {
             Arrays.fill(lampRooms, null);
             lampCount = 0;
             published = EMPTY;
+            prepared = null;
         }
     }
 
@@ -195,6 +201,7 @@ public final class CharShadows {
             else if (previous.originX != originX || previous.originY != originY || previous.count != n
                     || !Arrays.equals(previous.casters, 0, n * STRIDE, out, 0, n * STRIDE)) {
                 view.published = new Snapshot(originX, originY, n, Arrays.copyOf(out, n * STRIDE));
+                prepare(view, view.published);
             }
         } catch (Throwable t) {
             view.clear();
@@ -493,6 +500,26 @@ public final class CharShadows {
     }
 
     /** Returns the packed floor slots for this chunk and writes atlas offsets for affected chunks. */
+    private static volatile long workerHits, renderStamps;
+
+    // Main thread. One job at a time per view; a snapshot published while one runs is stamped by the render thread.
+    private static void prepare(View view, Snapshot snapshot) {
+        int texels = view.texels;
+        if (texels == 0 || !view.building.compareAndSet(false, true)) return;
+        try {
+            com.pzoptimizer.FrameWorkers.background(1, index -> {
+                try {
+                    if (view.builder == null || view.builder.texelsPerSquare() != texels) view.builder = CharacterShadowMask.builder(texels);
+                    view.prepared = view.builder.raster(snapshot);
+                } finally {
+                    view.building.set(false);
+                }
+            });
+        } catch (Throwable t) {
+            view.building.set(false);
+        }
+    }
+
     static int bind(int player, int worldX, int worldY, int minLevel, int[] offset) {
         if (!active()) return 0;
         Snapshot snapshot = views[player].published;
@@ -501,8 +528,20 @@ public final class CharShadows {
         if (x < 0 || x >= CharacterShadowMask.CHUNKS || y < 0 || y >= CharacterShadowMask.CHUNKS) return 0;
         try {
             CharacterShadowMask mask = masks[player];
-            if (mask == null) masks[player] = mask = new CharacterShadowMask(GlGet.integer(GL11.GL_MAX_TEXTURE_SIZE));
-            mask.update(snapshot);
+            if (mask == null) {
+                masks[player] = mask = new CharacterShadowMask(GlGet.integer(GL11.GL_MAX_TEXTURE_SIZE));
+                views[player].texels = mask.texelsPerSquare();
+            }
+            if (snapshot != mask.current()) {
+                CharacterShadowMask.Raster ready = views[player].prepared;
+                if (ready != null && ready.snapshot == snapshot && ready.texelsPerSquare == mask.texelsPerSquare()) {
+                    mask.apply(ready);
+                    workerHits++;
+                } else {
+                    mask.update(snapshot);
+                    renderStamps++;
+                }
+            }
             int slots = mask.chunkSlots(x, y, minLevel);
             if (slots == 0) return 0;
             GL13.glActiveTexture(GL13.GL_TEXTURE0 + CharacterShadowMask.textureUnit());
@@ -520,6 +559,6 @@ public final class CharShadows {
 
     static String stateText() {
         return "charShadows=" + views[0].published.count + ";charShadowCars=" + views[0].carCount + ";charShadowWanted=" + (wanted ? 1 : 0) + ";charShadowLights=" + views[0].lampCount
-            + ";charShadowSun=" + lastSun + (lastError != null ? ";charShadowError=" + lastError : "");
+            + ";charShadowSun=" + lastSun + ";charShadowStamps=" + workerHits + "/" + renderStamps + (lastError != null ? ";charShadowError=" + lastError : "");
     }
 }

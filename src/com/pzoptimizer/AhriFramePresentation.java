@@ -12,24 +12,32 @@ import org.lwjglx.opengl.Display;
 import zombie.core.PerformanceSettings;
 
 /** Presents a marked GPU copy of the finished back buffer for the 2x presentation experiment. */
-final class FramePresentationProbe {
+final class AhriFramePresentation {
     private static final String FLAG = "-pzo_frame_present_probe";
     private static final long MAX_UNCAPPED_DELAY_NS = 16_666_667L;
     private static final long MAX_LATENESS_NS = 2_000_000L;
-    private static volatile boolean requested = Boolean.getBoolean("pzo.framePresentProbe")
+    private static volatile boolean diagnosticRequested = Boolean.getBoolean("pzo.framePresentProbe")
         || Arrays.asList(System.getProperty("sun.java.command", "").split("\\s+")).contains(FLAG);
     private static boolean failed;
     private static int fbo, color, width, height;
     private static long previousRealSwapStart, previousExtraWorkNs;
 
-    private FramePresentationProbe() {}
+    private AhriFramePresentation() {}
 
     static void readLaunchArgs(String[] args) {
-        if (Arrays.asList(args).contains(FLAG)) requested = true;
+        if (Arrays.asList(args).contains(FLAG)) diagnosticRequested = true;
+    }
+
+    static boolean requested() {
+        return diagnosticRequested || Configured.ENABLED;
+    }
+
+    private static final class Configured {
+        static final boolean ENABLED = LaunchOptimization.AHRI_FRAME_GENERATION.enabled() && !BenchConfig.isStockBaselineRequested();
     }
 
     static boolean capture() {
-        if (!requested || failed) return false;
+        if (!requested() || failed) return false;
         try {
             if (!GL.getCapabilities().OpenGL30) {
                 throw new IllegalStateException("OpenGL 3.0 is required");
@@ -167,6 +175,6 @@ final class FramePresentationProbe {
         failed = true;
         if (fbo != 0) GL30C.glDeleteFramebuffers(fbo);
         if (color != 0) GL30C.glDeleteRenderbuffers(color);
-        PZOLogger.warn("[FramePresentationProbe] Disabled: " + error);
+        PZOLogger.warn("[AhriFramePresentation] Disabled: " + error);
     }
 }

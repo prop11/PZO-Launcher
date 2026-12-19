@@ -25,15 +25,16 @@ import java.util.Set;
  * (JVM_PaletteBulkCopy):
  *
  *   initMatrixPalette: for (i < arr.length) arr[i].store(this.matrixPalette)  ->  PaletteBuffers.storeAll(arr, matrixPalette)
- *   init:              for (i < numBones)   arr[i].load(this.matrixPalette)   ->  PaletteBuffers.loadAll(arr, matrixPalette, numBones)
+ *   init:              for (i < numBones)   arr[i].load(this.matrixPalette)   ->  PaletteBuffers.loadShaderPalette(...)
  *
- * The loop is matched instruction by instruction; anything else and that method stays stock. No game type is named here.
+ * Each loop is matched instruction by instruction before being replaced.
  */
 final class PalettePatch {
 
     static final String OWNER = "zombie/core/skinnedmodel/advancedanimation/AnimatedModel$AnimatedModelInstanceRenderData";
     private static final String M4 = "org/lwjgl/util/vector/Matrix4f";
     private static final String FB = "Ljava/nio/FloatBuffer;";
+    private static final String PROPERTIES = "Lzombie/core/rendering/ShaderPropertyBlock;";
     private static final String HELPER = "com/pzoptimizer/PaletteBuffers";
 
     private PalettePatch() {}
@@ -44,9 +45,11 @@ final class PalettePatch {
     static boolean patch(ClassNode node) {
         lastPatched = 0;
         if (!OWNER.equals(node.name)) return false;
+        boolean hasProperties = node.fields.stream().anyMatch(f -> f.name.equals("properties") && f.desc.equals(PROPERTIES)
+            && (f.access & Opcodes.ACC_STATIC) == 0);
         for (MethodNode m : node.methods) {
             if (m.name.equals("initMatrixPalette") && m.desc.equals("()V") && replaceLoop(m, "store", false)) lastPatched |= 1;
-            if (m.name.equals("init") && m.desc.startsWith("()") && replaceLoop(m, "load", true)) lastPatched |= 2;
+            if (hasProperties && m.name.equals("init") && m.desc.startsWith("()") && replaceLoop(m, "load", true)) lastPatched |= 2;
         }
         return lastPatched != 0;
     }
@@ -130,7 +133,10 @@ final class PalettePatch {
         c.add(new FieldInsnNode(Opcodes.GETFIELD, OWNER, "matrixPalette", FB));
         if (passCount) {
             c.add(new VarInsnNode(Opcodes.ILOAD, ((VarInsnNode) bound.get(0)).var));
-            c.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "loadAll", "([L" + M4 + ";" + FB + "I)V", false));
+            c.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            c.add(new FieldInsnNode(Opcodes.GETFIELD, OWNER, "properties", PROPERTIES));
+            c.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "loadShaderPalette",
+                "([L" + M4 + ";" + FB + "I" + PROPERTIES + ")V", false));
         } else {
             c.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "storeAll", "([L" + M4 + ";" + FB + ")V", false));
         }

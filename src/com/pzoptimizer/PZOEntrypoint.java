@@ -9,7 +9,7 @@ public class PZOEntrypoint {
     public static void main(String[] args) {
         // Before the agent: its premain already reads mod lists and settings from the Zomboid folder
         ZomboidDir.setArgs(args);
-        FramePresentationProbe.readLaunchArgs(args);
+        AhriFramePresentation.readLaunchArgs(args);
         if (IncompatibleModGuard.isPzOptimizationInstalled()) {
             IncompatibleModGuard.reportAndWarn();
             launchGame(args);

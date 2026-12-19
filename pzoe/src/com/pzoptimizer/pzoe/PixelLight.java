@@ -173,6 +173,11 @@ public final class PixelLight {
         return Thread.currentThread() == mainThread ? mainBakingUnlit : renderBakingUnlit;
     }
 
+    static boolean bakingUnlitOnMainThread() {
+        return mainBakingUnlit && Thread.currentThread() == mainThread
+            && !zombie.debug.DebugOptions.instance.fboRenderChunk.nolighting.getValue();
+    }
+
     /** Replaces FBORenderLevels.invalidateLevel(z, flags) inside LightingJNI's per-square light update. */
     public static void lightInvalidate(FBORenderLevels renderLevels, int z, long flags, IsoGridSquare square) {
         if (flags == DIRTY_LIGHTING && (deferred || atmos || sway || draining)) {
@@ -242,8 +247,12 @@ public final class PixelLight {
         }
     }
 
+    private static final Pace columnPace = new Pace(0f), scorchPace = new Pace(0.5f), bouncePace = new Pace(0.75f);
+    private static boolean columnDue;
+
     private static void globalFrame() {
         long now = System.nanoTime();
+        columnDue = columnPace.due(now);
         flashing = Storm.flashing();
         Storm.amounts(flashAmount);
         status(now);
@@ -305,7 +314,7 @@ public final class PixelLight {
         if (GoreMap.wanted || GoreMap.trackingGroundBlood()) GoreMap.frame();
         NaturalGround.frame();
         BakePass.frame();
-        Scorch.frame();
+        if (scorchPace.due(now)) Scorch.frame();
         FlickerLights.frame(dayLight);
         LightColours.frame(dayLight);
         BulletImpacts.frame();
@@ -314,7 +323,7 @@ public final class PixelLight {
         FlashLights.frame(dayLight);
         CorpseFlies.frame();
         Frost.frame(dayLight, moonLit ? 0f : sunVis, cloudIntensity);
-        BounceLight.frame(dayLight);
+        BounceLight.frame(dayLight, bouncePace.due(now));
         leafDensity = MONTH_LEAF[Math.floorMod(zombie.GameTime.getInstance().getMonth(), 12)];
         if (GroundSnow.active() != groundSnowWas) {
             groundSnowWas = GroundSnow.active();
@@ -795,9 +804,9 @@ public final class PixelLight {
             budget--;
         }
         if (budget > 0 && !ps.lightDirty.isEmpty()) budget = uploadLightChanges(p, ps, chunks, order, budget);
-        // One column a frame refreshed anyway: catches foliage added or removed and anything a hook missed. It runs
+        // One column a frame (60 a second with Ahri) refreshed anyway: catches foliage added or removed and anything a hook missed. It runs
         // even with the budget spent, so no column can be left behind for long.
-        if (!flashing && g > 0) {
+        if (columnDue && !flashing && g > 0) {
             int i = ps.roundRobin = (ps.roundRobin + 1) % (g * g);
             IsoChunk c = chunks[i];
             if (c != null) {
@@ -1979,6 +1988,8 @@ public final class PixelLight {
 
     /** End of ChunkRenderShader.startRenderThread(texd), render thread, program bound. */
     public static void chunkDraw(zombie.core.opengl.Shader shader, TextureDraw texd) {
+        int kept = keptProgram;
+        keptProgram = 0;
         try {
             // Without a mod's shader patch (no PZO Enhancements) there's nothing to feed
             if (!ShaderPatchHost.anyLive()) return;
@@ -1990,6 +2001,7 @@ public final class PixelLight {
             if (prog != locProgram || nowNs - locCheckedNs > 250_000_000L) {
                 locProgram = prog;
                 locCheckedNs = nowNs;
+                contProgram = 0;
                 locA = GL20.glGetUniformLocation(prog, "PZOChunkA");
                 locB = GL20.glGetUniformLocation(prog, "PZOChunkB");
                 locC = GL20.glGetUniformLocation(prog, "PZOChunkC");
@@ -2127,236 +2139,267 @@ public final class PixelLight {
                 for (float[] s : sent) java.util.Arrays.fill(s, Float.NaN);
             }
             if (locC < 0 && locCharShInfo < 0) return;
-            if (locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT) ChunkNormals.bind(locBakedNormals, locBakedNormalsReady, texd.tex1);
-            float[] k = tune;
-            u4(S_TUNE0, locTune0, k[0], k[1], k[2], k[3]);
-            u4(S_TUNE1, locTune1, k[4], k[5], k[6], k[7]);
-            u4(S_TUNE2, locTune2, k[8], k[9], k[10], k[11]);
-            // Every draw, never cached: the game re-assigns sampler units when it rebuilds a program, which can keep
-            // its id, and the light sampler has to stay on unit 7, away from DIFFUSE and DEPTH
-            if (locTex >= 0) GL20.glUniform1i(locTex, 7);
-            if (locTrail >= 0) {
-                int tt = TrailMap.texture(), tr = TrailMap.ringTexels();
-                GL13.glActiveTexture(GL13.GL_TEXTURE5);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, tt);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                GL20.glUniform1i(locTrail, 5);
-                u4(S_TRAIL, locTrailInfo, Math.max(1, tr), TrailMap.TEXELS_PER_SQUARE, 0f, tt != 0 && tr > 0 ? 1f : 0f);
-                if (locTrailSnow >= 0) GL20.glUniform4f(locTrailSnow, 1f, 0f, 0f, 0f);
-            }
-            if (locGore >= 0) {
-                // Ground Blood's map on unit 15; the map follows player 0, and only draws with one player
-                int gt = GoreMap.texture(), gr = GoreMap.ringTexels();
-                GL13.glActiveTexture(GL13.GL_TEXTURE15);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, gt);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                GL20.glUniform1i(locGore, 15);
-                if (locGoreInfo >= 0) GL20.glUniform4f(locGoreInfo, Math.max(1, gr), Math.max(1, GoreMap.texelsPerSquare()), GoreMap.BANDS,
-                    gt != 0 && gr > 0 && com.pzoptimizer.pzoe.gore.GoreCore.mapDraws ? 1f : 0f);
-            }
             float[] info = texd.tex1 != null && texd.drawer instanceof ChunkLightData data ? data.info : null;
             int p = info == null ? -1 : (int) info[9];
+            boolean valid = info != null && info[7] > 0.5f && p >= 0 && texId[p] != 0 && texRing[p] == (int) info[8];
+            // Ahri kept this program bound from the last chunk with nothing run in between: units 3 and up and the
+            // frame's uniforms are as that chunk left them, so only this chunk's own values go again
+            boolean cont = valid && kept == prog && contProgram == prog && contPlayer == p && contRing == (int) info[8];
+            contProgram = 0;
+            if (cont) contChunks++;
+            if (!cont) frameBinds();
+            if (locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT) ChunkNormals.bind(locBakedNormals, locBakedNormalsReady, texd.tex1, cont);
             int shadowSlots = locCharShInfo >= 0 && p >= 0
                 ? CharShadows.bind(p, (int) info[4], (int) info[5], (int) info[6], shadowOffset) : 0;
-            if (shadowSlots != 0) GL20.glUniform1i(locCharSh, CharacterShadowMask.textureUnit());
+            if (CharShadows.wanted && !cont) GL20.glUniform1i(locCharSh, CharacterShadowMask.textureUnit());
             u4(S_CHARSH, locCharShInfo, shadowSlots == 0 ? 0 : shadowOffset[0], shadowSlots == 0 ? 0 : shadowOffset[1],
                 shadowSlots, shadowSlots == 0 ? 0f : CharShadows.amount);
-            boolean valid = info != null && info[7] > 0.5f && p >= 0 && texId[p] != 0 && texRing[p] == (int) info[8];
-            if (locShoreCaustics >= 0) com.pzoptimizer.pzoe.water.WaterTerrain.bindShore(locShoreCaustics, locShoreCausticRegion,
+            if (!cont && locShoreCaustics >= 0) com.pzoptimizer.pzoe.water.WaterTerrain.bindShore(locShoreCaustics, locShoreCausticRegion,
                 valid && maxTextureUnits > com.pzoptimizer.pzoe.water.WaterTerrain.SHORE_UNIT ? p : -1);
             if (!valid) {
-                if (shadowSlots != 0) {
-                    u4(S_A, locA, info[0], info[1], info[2], info[3]);
-                }
-                u4(S_C, locC, 1f, 0f, 1f, 0f);
-                u4(S_LIT, locLit, 0f, 0f, 0f, 0f);
-                u4(S_ATMOS, locAtmos, 0f, 0f, 0f, 0f);
-                u4(S_SNOW, locSnow, 0f, 0f, 0f, 0f);
-                u4(S_GSNOW, locGSnow, 0f, 0f, 0f, 0f);
-                u4(S_SUN, locSun, 0f, 0f, 0f, 0f);
-                u4(S_SUNCACHE, locSunCacheInfo, 1f, 1f, 0f, SkyCache.LEVELS);
-                if (locLeafSway >= 0) GL20.glUniform4f(locLeafSway, 0f, 0f, 0f, 0f);
-                u4(S_GODRAYS, locGodRays, 0f, 0f, 0f, 0f);
-                if (locSunRooms >= 0) GL20.glUniform4f(locSunRooms, 0f, 0f, 0f, 0f);
-                u4(S_CLOUDCACHE, locCloudInfo, 1f, 1f, 0f, 0f);
-                u4(S_FOGCACHE, locFogCacheInfo, 1f, 1f, 0f, 0f);
-                if (locScatterInfo >= 0) GL20.glUniform4f(locScatterInfo, 1f, 0f, 0f, 0f);
-                u4(S_SNOWCACHE, locSnowCacheInfo, 1f, 0f, 0f, 0f);
-                u4(S_BEND, locBend, 0f, 0f, 0f, 0f);
-                LightBeams.upload(locBeams, locBeamInfo, false, 0f, 0f, 0f, 0f, 0f);
-                if (locFlickerInfo >= 0) GL20.glUniform4f(locFlickerInfo, 0f, 0f, 0f, 0f);
-                if (locImpactInfo >= 0) GL20.glUniform4f(locImpactInfo, 0f, 0f, 0f, 0f);
-                if (locWearInfo >= 0) GL20.glUniform4f(locWearInfo, 1f, 0f, 0f, 0f);
-                u4(S_BURST, locBurstInfo, 0f, 0f, 0f, 0f);
-                if (locRotInfo >= 0) GL20.glUniform4f(locRotInfo, 0f, 0f, 0f, 0f);
-                if (locContact >= 0) GL20.glUniform4f(locContact, 0f, 0f, 0f, 0f);
-                if (locSpec >= 0) GL20.glUniform4f(locSpec, 0f, 0f, 0f, 0f);
-                Frost.upload(locFrost, false);
-                if (locWindShelter >= 0) GL20.glUniform3f(locWindShelter, 0f, 0f, 0f);
-                if (locWeatherGroundLevel >= 0) GL20.glUniform1i(locWeatherGroundLevel, 0);
-                if (locWinRefl >= 0) GL20.glUniform4f(locWinRefl, 0f, 0f, 0f, 0f);
-                if (locGIInfo >= 0) GL20.glUniform4f(locGIInfo, 1f, 0f, 0f, 0f);
+                chunkInvalid(info, shadowSlots);
                 return;
             }
-            GL13.glActiveTexture(GL13.GL_TEXTURE7);
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId[p]);
-            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            boolean hOk = (locHeight >= 0 || SkyCache.sunWanted) && heightTex[p] != 0 && sunHeightsOn;
             u4(S_A, locA, info[0], info[1], info[2], info[3]);
             u4(S_B, locB, info[4], info[5], info[6], 0f);
             u4(S_C, locC, info[8], BASE_LEVEL, LEVELS, 1f);
             u4(S_LIT, locLit, (deferred || draining) && Boolean.TRUE.equals(unlitByDepth.get(texd.tex1)) ? 1f : 0f, 0f, 0f, 0f);
-            u4(S_WIND, locWind, windX, windY, sway ? windStrength : 0f, clock);
-            if (locGust >= 0) GL20.glUniform4f(locGust, gustAnchorX, gustAnchorY, (float) gustX, (float) gustY);
-            u4(S_ATMOS, locAtmos, atmos ? fogIntensity : 0f, rainIntensity, dayLight, atmos ? 1f : 0f);
-            u4(S_FOGWIND, locFogWind, (float) fogDriftX, (float) fogDriftY, 0f, 0f);
-            u4(S_CLOUDS, locClouds, atmos ? cloudIntensity : 0f, dayLight, cloudOffX, cloudOffY);
-            u4(S_SNOW, locSnow, atmos ? snowCover : 0f, 0f, 0f, 0f);
-            boolean hOk = (locHeight >= 0 || SkyCache.sunWanted) && heightTex[p] != 0 && sunHeightsOn;
-            if (locWindShelter >= 0) GL20.glUniform3f(locWindShelter, worldWindX, worldWindY, hOk ? windShelterStrength() : 0f);
-            if (hOk && locHeight >= 0) {
-                GL13.glActiveTexture(GL13.GL_TEXTURE4);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, heightTex[p]);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                GL20.glUniform1i(locHeight, 4);
-            }
-            float sunW = hOk && atmos ? sunVis : 0f;
-            if (locSun >= 0) u4(S_SUN, locSun, sunX, sunY, sunRise, moonLit ? -sunW : sunW);
-            if (locSunCacheInfo >= 0) {
-                int st = SkyCache.sunTexture(p);
-                GL13.glActiveTexture(GL13.GL_TEXTURE10);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, st);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                if (locSunCache >= 0) GL20.glUniform1i(locSunCache, 10);
-                boolean sOk = st != 0 && SkyCache.sunRing(p) == (int) info[8];
-                u4(S_SUNCACHE, locSunCacheInfo, info[8], SkyCache.sunDetail(p), sOk ? 1f : 0f, SkyCache.LEVELS);
-                if (locGodRays >= 0) {
-                    float rays = sOk && hOk && atmos ? godRaysLight : 0f;
-                    if (rays > 0.001f) {
-                        u4(S_GODRAYS, locGodRays, rays, SkyCache.roomsReady(p) ? 1f : 0f, Math.min(1f, fogIntensity), godRaysWarmth);
-                    } else {
-                        u4(S_GODRAYS, locGodRays, 0f, 0f, 0f, 0f);
-                    }
-                }
-                if (locSunRooms >= 0) GL20.glUniform4f(locSunRooms, sOk && SkyCache.roomsReady(p) ? 1f : 0f, sunRoomsStrength, 0f, 0f);
-                if (locLeafSway >= 0) {
-                    int lt = SkyCache.leafWanted && sOk && hOk && atmos && sunVis > 0f ? SkyCache.leafTexture(p) : 0;
-                    if (lt != 0) {
-                        GL13.glActiveTexture(GL13.GL_TEXTURE16);
-                        GL11.glBindTexture(GL11.GL_TEXTURE_2D, lt);
-                        GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                        GL20.glUniform1i(locSunLeaf, 16);
-                    }
-                    // A breeze still moves the leaves a little; a gale throws them about
-                    float leafK = lt != 0 ? leafSwayAmount * (0.3f + windStrength) : 0f;
-                    GL20.glUniform4f(locLeafSway, worldWindX, worldWindY, leafK, clock);
-                }
-            }
-            if (locCloudInfo >= 0) {
-                int ct = SkyCache.cloudTexture(p);
-                GL13.glActiveTexture(GL13.GL_TEXTURE11);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, ct);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                if (locCloudCache >= 0) GL20.glUniform1i(locCloudCache, 11);
-                u4(S_CLOUDCACHE, locCloudInfo, info[8], 1f, ct != 0 ? 1f : 0f, 0f);
-            }
-            if (locFogCacheInfo >= 0) {
-                int ft = SkyCache.fogTexture(p);
-                GL13.glActiveTexture(GL13.GL_TEXTURE12);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, ft);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                if (locFogCache >= 0) GL20.glUniform1i(locFogCache, 12);
-                boolean fOk = ft != 0 && SkyCache.fogRing(p) == (int) info[8];
-                u4(S_FOGCACHE, locFogCacheInfo, info[8], SkyCache.FOG_LAYER_TOP, fOk ? 1f : 0f, 0f);
-            }
-            if (locScatterInfo >= 0) {
-                // Cached fog on units 8 and 9 (free in the chunk shader; PZOE's own passes put them back)
-                int x0 = SkyCache.scatterTexture(p, 0), x1 = SkyCache.scatterTexture(p, 1);
-                boolean xOk = x0 != 0 && SkyCache.scatterRing(p) == (int) info[8];
-                GL13.glActiveTexture(GL13.GL_TEXTURE8);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, xOk ? x0 : 0);
-                GL13.glActiveTexture(GL13.GL_TEXTURE9);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, xOk ? x1 : 0);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                if (locScatter0 >= 0) GL20.glUniform1i(locScatter0, 8);
-                if (locScatter1 >= 0) GL20.glUniform1i(locScatter1, 9);
-                GL20.glUniform4f(locScatterInfo, info[8], SkyCache.scatterTop(tune[5]), xOk ? 1f : 0f, 0f);
-            }
-            if (locSnowCacheInfo >= 0) {
-                int nt = SkyCache.snowTexture(p);
-                GL13.glActiveTexture(GL13.GL_TEXTURE13);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, nt);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                if (locSnowCache >= 0) GL20.glUniform1i(locSnowCache, 13);
-                boolean nOk = nt != 0 && SkyCache.snowRing(p) == (int) info[8];
-                u4(S_SNOWCACHE, locSnowCacheInfo, info[8], 0f, nOk ? 1f : 0f, 0f);
-            }
-            if (locGSnow >= 0) {
-                // No height map yet means no flags to say where snow lies: draw none rather than snow everywhere
-                u4(S_GSNOW, locGSnow, hOk && atmos ? GroundSnow.depth : 0f, GroundSnow.fresh, snowWindX, snowWindY);
-                if (locGSnow3 >= 0) GL20.glUniform4f(locGSnow3, rippleX, rippleY, rippleK, 0f);
-                if (locSnowHeatInfo >= 0) heat();
-                if (locSnowPileInfo >= 0) piles();
-                // zw: toward the sun on the ground, scaled by how much direct sun there is (0 overcast or at night)
-                float vis = sunHeightsOn && !moonLit ? sunVis : 0f;
-                u4(S_GSNOW2, locGSnow2, clock, dayLight, sunX * vis, sunY * vis);
-            }
-            u4(S_SKY, locSky, clock, leafDensity, GroundSnow.melt, dayLight);
-            u4(S_WET, locWet, atmos ? wetness : 0f, dayLight, rainIntensity, atmos ? 1f : 0f);
-            u4(S_ICE, locIce, atmos ? com.pzoptimizer.pzoe.weather.WeatherEvents.ice() : 0f, clock, dayLight, atmos ? 1f : 0f);
-            u4(S_MARKS, locTrailMarks, 1f, 0f, 0f, 0f);
-            u4(S_BEND, locBend, sway ? 1f : 0f, 0f, 0f, 0f);
             LightBeams.upload(locBeams, locBeamInfo, atmos, info[4], info[5], fogIntensity, rainIntensity, 1f - 0.85f * dayLight);
-            FlickerLights.upload(locFlicker, locFlickerInfo);
-            LightColours.upload(locLightTint, locLightTintInfo);
-            BulletImpacts.upload(locImpact, locImpactInfo);
-            // The wear map follows player 0's chunk map, like the trail map
-            HordeTrails.bind(locWear, locWearInfo, p == 0 && HordeTrails.wanted);
-            WeatherGround.upload(locWeatherGround, locWeatherGroundLevel, (int) info[4], (int) info[5], p);
+            WeatherGround.upload(locWeatherGround, locWeatherGroundLevel, (int) info[4], (int) info[5], p, cont);
             if (locBurstInfo >= 0) {
                 FlashLights.viewReady(p);
                 int bursts = FlashLights.upload(locBurst, info[4], info[5]);
                 u4(S_BURST, locBurstInfo, bursts, bursts > 0 && hOk && locHeight >= 0 ? 1f : 0f, 0f, bursts > 0 ? 1f : 0f);
             }
-            CorpseFlies.upload(locRot, locRotInfo);
-            if (locContact >= 0) GL20.glUniform4f(locContact, contactStrength, 0f, 0f, 1f);
-            if (locSpec >= 0) GL20.glUniform4f(locSpec, specStrength, specDry, 0f, 1f);
-            Frost.upload(locFrost, atmos);
-            if (locWinRefl >= 0) {
-                // The rooms map on unit 3 (free in the chunk shader)
-                int rt = roomTexture(p);
-                GL13.glActiveTexture(GL13.GL_TEXTURE3);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, rt);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                if (locRooms >= 0) GL20.glUniform1i(locRooms, 3);
-                // w: 0 off, 1 live, 2 live but this player is indoors (cutaways open the walls, so nothing is seen
-                // through glass and the interior must not get the sky)
-                zombie.characters.IsoPlayer wp = p >= 0 && p < 4 ? zombie.characters.IsoPlayer.players[p] : null;
-                boolean inside = wp != null && wp.getCurrentSquare() != null && !wp.getCurrentSquare().isOutside();
-                GL20.glUniform4f(locWinRefl, winReflStrength, dayLight, cloudIntensity, rt != 0 && hOk ? (inside ? 2f : 1f) : 0f);
-            }
-            if (locFlash >= 0) GL20.glUniform1f(locFlash, p >= 0 && p < 4 ? flashAmount[p] : 0f);
-            if (locGIInfo >= 0) {
-                // Worked out for player 0's loaded area only
-                boolean gOk = p == 0 && BounceLight.ready() && BounceLight.ringSize() == (int) info[8];
-                GL13.glActiveTexture(GL13.GL_TEXTURE14);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, gOk ? BounceLight.texture() : 0);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                if (locGI >= 0) GL20.glUniform1i(locGI, 14);
-                GL20.glUniform4f(locGIInfo, Math.max(1, (int) info[8]), gOk ? 1f : 0f, BounceLight.strength, 0f);
-            }
-            if (locFogField >= 0) {
-                int ft = FogField.texture();
-                GL13.glActiveTexture(GL13.GL_TEXTURE6);
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, ft);
-                GL13.glActiveTexture(GL13.GL_TEXTURE0);
-                GL20.glUniform1i(locFogField, 6);
-                u4(S_FOG, locFogInfo, FogField.fieldOx, FogField.fieldOy, ft != 0 ? 1f : 0f, FogField.HEIGHT);
-            }
-            // Windows glow from dusk: full below a quarter daylight, none above 0.6
-            u4(S_WINDOWS, locWindows, atmos ? Math.max(0f, Math.min(1f, (0.6f - dayLight) / 0.35f)) : 0f, 0f, 0f, atmos ? 1f : 0f);
+            if (!cont) playerBinds(info, p, hOk);
+            contProgram = prog;
+            contPlayer = p;
+            contRing = (int) info[8];
         } catch (Throwable t) {
             if (drawError == null) drawError = t.toString();
         }
+    }
+
+    // Set by the engine (Extension.ahriChunkKept) right before the next chunk's start; read once by chunkDraw
+    static int keptProgram;
+    private static int contProgram, contPlayer = -1, contRing = -1;
+    static long contChunks;
+
+    static void chunkKept(int program) {
+        keptProgram = program;
+    }
+
+    // Uniforms and textures that hold for the whole frame, whichever chunk is drawn
+    private static void frameBinds() {
+        float[] k = tune;
+        u4(S_TUNE0, locTune0, k[0], k[1], k[2], k[3]);
+        u4(S_TUNE1, locTune1, k[4], k[5], k[6], k[7]);
+        u4(S_TUNE2, locTune2, k[8], k[9], k[10], k[11]);
+        // Every draw, never cached: the game re-assigns sampler units when it rebuilds a program, which can keep
+        // its id, and the light sampler has to stay on unit 7, away from DIFFUSE and DEPTH
+        if (locTex >= 0) GL20.glUniform1i(locTex, 7);
+        if (locTrail >= 0) {
+            int tt = TrailMap.texture(), tr = TrailMap.ringTexels();
+            GL13.glActiveTexture(GL13.GL_TEXTURE5);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, tt);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL20.glUniform1i(locTrail, 5);
+            u4(S_TRAIL, locTrailInfo, Math.max(1, tr), TrailMap.TEXELS_PER_SQUARE, 0f, tt != 0 && tr > 0 ? 1f : 0f);
+            if (locTrailSnow >= 0) GL20.glUniform4f(locTrailSnow, 1f, 0f, 0f, 0f);
+        }
+        if (locGore >= 0) {
+            // Ground Blood's map on unit 15; the map follows player 0, and only draws with one player
+            int gt = GoreMap.texture(), gr = GoreMap.ringTexels();
+            GL13.glActiveTexture(GL13.GL_TEXTURE15);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, gt);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL20.glUniform1i(locGore, 15);
+            if (locGoreInfo >= 0) GL20.glUniform4f(locGoreInfo, Math.max(1, gr), Math.max(1, GoreMap.texelsPerSquare()), GoreMap.BANDS,
+                gt != 0 && gr > 0 && com.pzoptimizer.pzoe.gore.GoreCore.mapDraws ? 1f : 0f);
+        }
+    }
+
+    private static void chunkInvalid(float[] info, int shadowSlots) {
+        if (shadowSlots != 0) {
+            u4(S_A, locA, info[0], info[1], info[2], info[3]);
+        }
+        u4(S_C, locC, 1f, 0f, 1f, 0f);
+        u4(S_LIT, locLit, 0f, 0f, 0f, 0f);
+        u4(S_ATMOS, locAtmos, 0f, 0f, 0f, 0f);
+        u4(S_SNOW, locSnow, 0f, 0f, 0f, 0f);
+        u4(S_GSNOW, locGSnow, 0f, 0f, 0f, 0f);
+        u4(S_SUN, locSun, 0f, 0f, 0f, 0f);
+        u4(S_SUNCACHE, locSunCacheInfo, 1f, 1f, 0f, SkyCache.LEVELS);
+        if (locLeafSway >= 0) GL20.glUniform4f(locLeafSway, 0f, 0f, 0f, 0f);
+        u4(S_GODRAYS, locGodRays, 0f, 0f, 0f, 0f);
+        if (locSunRooms >= 0) GL20.glUniform4f(locSunRooms, 0f, 0f, 0f, 0f);
+        u4(S_CLOUDCACHE, locCloudInfo, 1f, 1f, 0f, 0f);
+        u4(S_FOGCACHE, locFogCacheInfo, 1f, 1f, 0f, 0f);
+        if (locScatterInfo >= 0) GL20.glUniform4f(locScatterInfo, 1f, 0f, 0f, 0f);
+        u4(S_SNOWCACHE, locSnowCacheInfo, 1f, 0f, 0f, 0f);
+        u4(S_BEND, locBend, 0f, 0f, 0f, 0f);
+        LightBeams.upload(locBeams, locBeamInfo, false, 0f, 0f, 0f, 0f, 0f);
+        if (locFlickerInfo >= 0) GL20.glUniform4f(locFlickerInfo, 0f, 0f, 0f, 0f);
+        if (locImpactInfo >= 0) GL20.glUniform4f(locImpactInfo, 0f, 0f, 0f, 0f);
+        if (locWearInfo >= 0) GL20.glUniform4f(locWearInfo, 1f, 0f, 0f, 0f);
+        u4(S_BURST, locBurstInfo, 0f, 0f, 0f, 0f);
+        if (locRotInfo >= 0) GL20.glUniform4f(locRotInfo, 0f, 0f, 0f, 0f);
+        if (locContact >= 0) GL20.glUniform4f(locContact, 0f, 0f, 0f, 0f);
+        if (locSpec >= 0) GL20.glUniform4f(locSpec, 0f, 0f, 0f, 0f);
+        Frost.upload(locFrost, false);
+        if (locWindShelter >= 0) GL20.glUniform3f(locWindShelter, 0f, 0f, 0f);
+        if (locWeatherGroundLevel >= 0) GL20.glUniform1i(locWeatherGroundLevel, 0);
+        if (locWinRefl >= 0) GL20.glUniform4f(locWinRefl, 0f, 0f, 0f, 0f);
+        if (locGIInfo >= 0) GL20.glUniform4f(locGIInfo, 1f, 0f, 0f, 0f);
+    }
+
+    // Per player: the light, height and cache maps of player p's loaded area, and the frame's weather values
+    private static void playerBinds(float[] info, int p, boolean hOk) {
+        GL13.glActiveTexture(GL13.GL_TEXTURE7);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId[p]);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        u4(S_WIND, locWind, windX, windY, sway ? windStrength : 0f, clock);
+        if (locGust >= 0) GL20.glUniform4f(locGust, gustAnchorX, gustAnchorY, (float) gustX, (float) gustY);
+        u4(S_ATMOS, locAtmos, atmos ? fogIntensity : 0f, rainIntensity, dayLight, atmos ? 1f : 0f);
+        u4(S_FOGWIND, locFogWind, (float) fogDriftX, (float) fogDriftY, 0f, 0f);
+        u4(S_CLOUDS, locClouds, atmos ? cloudIntensity : 0f, dayLight, cloudOffX, cloudOffY);
+        u4(S_SNOW, locSnow, atmos ? snowCover : 0f, 0f, 0f, 0f);
+        if (locWindShelter >= 0) GL20.glUniform3f(locWindShelter, worldWindX, worldWindY, hOk ? windShelterStrength() : 0f);
+        if (hOk && locHeight >= 0) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE4);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, heightTex[p]);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL20.glUniform1i(locHeight, 4);
+        }
+        float sunW = hOk && atmos ? sunVis : 0f;
+        if (locSun >= 0) u4(S_SUN, locSun, sunX, sunY, sunRise, moonLit ? -sunW : sunW);
+        if (locSunCacheInfo >= 0) {
+            int st = SkyCache.sunTexture(p);
+            GL13.glActiveTexture(GL13.GL_TEXTURE10);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, st);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (locSunCache >= 0) GL20.glUniform1i(locSunCache, 10);
+            boolean sOk = st != 0 && SkyCache.sunRing(p) == (int) info[8];
+            u4(S_SUNCACHE, locSunCacheInfo, info[8], SkyCache.sunDetail(p), sOk ? 1f : 0f, SkyCache.LEVELS);
+            if (locGodRays >= 0) {
+                float rays = sOk && hOk && atmos ? godRaysLight : 0f;
+                if (rays > 0.001f) {
+                    u4(S_GODRAYS, locGodRays, rays, SkyCache.roomsReady(p) ? 1f : 0f, Math.min(1f, fogIntensity), godRaysWarmth);
+                } else {
+                    u4(S_GODRAYS, locGodRays, 0f, 0f, 0f, 0f);
+                }
+            }
+            if (locSunRooms >= 0) GL20.glUniform4f(locSunRooms, sOk && SkyCache.roomsReady(p) ? 1f : 0f, sunRoomsStrength, 0f, 0f);
+            if (locLeafSway >= 0) {
+                int lt = SkyCache.leafWanted && sOk && hOk && atmos && sunVis > 0f ? SkyCache.leafTexture(p) : 0;
+                if (lt != 0) {
+                    GL13.glActiveTexture(GL13.GL_TEXTURE16);
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, lt);
+                    GL13.glActiveTexture(GL13.GL_TEXTURE0);
+                    GL20.glUniform1i(locSunLeaf, 16);
+                }
+                // A breeze still moves the leaves a little; a gale throws them about
+                float leafK = lt != 0 ? leafSwayAmount * (0.3f + windStrength) : 0f;
+                GL20.glUniform4f(locLeafSway, worldWindX, worldWindY, leafK, clock);
+            }
+        }
+        if (locCloudInfo >= 0) {
+            int ct = SkyCache.cloudTexture(p);
+            GL13.glActiveTexture(GL13.GL_TEXTURE11);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, ct);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (locCloudCache >= 0) GL20.glUniform1i(locCloudCache, 11);
+            u4(S_CLOUDCACHE, locCloudInfo, info[8], 1f, ct != 0 ? 1f : 0f, 0f);
+        }
+        if (locFogCacheInfo >= 0) {
+            int ft = SkyCache.fogTexture(p);
+            GL13.glActiveTexture(GL13.GL_TEXTURE12);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, ft);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (locFogCache >= 0) GL20.glUniform1i(locFogCache, 12);
+            boolean fOk = ft != 0 && SkyCache.fogRing(p) == (int) info[8];
+            u4(S_FOGCACHE, locFogCacheInfo, info[8], SkyCache.FOG_LAYER_TOP, fOk ? 1f : 0f, 0f);
+        }
+        if (locScatterInfo >= 0) {
+            // Cached fog on units 8 and 9 (free in the chunk shader; PZOE's own passes put them back)
+            int x0 = SkyCache.scatterTexture(p, 0), x1 = SkyCache.scatterTexture(p, 1);
+            boolean xOk = x0 != 0 && SkyCache.scatterRing(p) == (int) info[8];
+            GL13.glActiveTexture(GL13.GL_TEXTURE8);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, xOk ? x0 : 0);
+            GL13.glActiveTexture(GL13.GL_TEXTURE9);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, xOk ? x1 : 0);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (locScatter0 >= 0) GL20.glUniform1i(locScatter0, 8);
+            if (locScatter1 >= 0) GL20.glUniform1i(locScatter1, 9);
+            GL20.glUniform4f(locScatterInfo, info[8], SkyCache.scatterTop(tune[5]), xOk ? 1f : 0f, 0f);
+        }
+        if (locSnowCacheInfo >= 0) {
+            int nt = SkyCache.snowTexture(p);
+            GL13.glActiveTexture(GL13.GL_TEXTURE13);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, nt);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (locSnowCache >= 0) GL20.glUniform1i(locSnowCache, 13);
+            boolean nOk = nt != 0 && SkyCache.snowRing(p) == (int) info[8];
+            u4(S_SNOWCACHE, locSnowCacheInfo, info[8], 0f, nOk ? 1f : 0f, 0f);
+        }
+        if (locGSnow >= 0) {
+            // No height map yet means no flags to say where snow lies: draw none rather than snow everywhere
+            u4(S_GSNOW, locGSnow, hOk && atmos ? GroundSnow.depth : 0f, GroundSnow.fresh, snowWindX, snowWindY);
+            if (locGSnow3 >= 0) GL20.glUniform4f(locGSnow3, rippleX, rippleY, rippleK, 0f);
+            if (locSnowHeatInfo >= 0) heat();
+            if (locSnowPileInfo >= 0) piles();
+            // zw: toward the sun on the ground, scaled by how much direct sun there is (0 overcast or at night)
+            float vis = sunHeightsOn && !moonLit ? sunVis : 0f;
+            u4(S_GSNOW2, locGSnow2, clock, dayLight, sunX * vis, sunY * vis);
+        }
+        u4(S_SKY, locSky, clock, leafDensity, GroundSnow.melt, dayLight);
+        u4(S_WET, locWet, atmos ? wetness : 0f, dayLight, rainIntensity, atmos ? 1f : 0f);
+        u4(S_ICE, locIce, atmos ? com.pzoptimizer.pzoe.weather.WeatherEvents.ice() : 0f, clock, dayLight, atmos ? 1f : 0f);
+        u4(S_MARKS, locTrailMarks, 1f, 0f, 0f, 0f);
+        u4(S_BEND, locBend, sway ? 1f : 0f, 0f, 0f, 0f);
+        FlickerLights.upload(locFlicker, locFlickerInfo);
+        LightColours.upload(locLightTint, locLightTintInfo);
+        BulletImpacts.upload(locImpact, locImpactInfo);
+        // The wear map follows player 0's chunk map, like the trail map
+        HordeTrails.bind(locWear, locWearInfo, p == 0 && HordeTrails.wanted);
+        CorpseFlies.upload(locRot, locRotInfo);
+        if (locContact >= 0) GL20.glUniform4f(locContact, contactStrength, 0f, 0f, 1f);
+        if (locSpec >= 0) GL20.glUniform4f(locSpec, specStrength, specDry, 0f, 1f);
+        Frost.upload(locFrost, atmos);
+        if (locWinRefl >= 0) {
+            // The rooms map on unit 3 (free in the chunk shader)
+            int rt = roomTexture(p);
+            GL13.glActiveTexture(GL13.GL_TEXTURE3);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, rt);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (locRooms >= 0) GL20.glUniform1i(locRooms, 3);
+            // w: 0 off, 1 live, 2 live but this player is indoors (cutaways open the walls, so nothing is seen
+            // through glass and the interior must not get the sky)
+            zombie.characters.IsoPlayer wp = p >= 0 && p < 4 ? zombie.characters.IsoPlayer.players[p] : null;
+            boolean inside = wp != null && wp.getCurrentSquare() != null && !wp.getCurrentSquare().isOutside();
+            GL20.glUniform4f(locWinRefl, winReflStrength, dayLight, cloudIntensity, rt != 0 && hOk ? (inside ? 2f : 1f) : 0f);
+        }
+        if (locFlash >= 0) GL20.glUniform1f(locFlash, p >= 0 && p < 4 ? flashAmount[p] : 0f);
+        if (locGIInfo >= 0) {
+            // Worked out for player 0's loaded area only
+            boolean gOk = p == 0 && BounceLight.ready() && BounceLight.ringSize() == (int) info[8];
+            GL13.glActiveTexture(GL13.GL_TEXTURE14);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, gOk ? BounceLight.texture() : 0);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            if (locGI >= 0) GL20.glUniform1i(locGI, 14);
+            GL20.glUniform4f(locGIInfo, Math.max(1, (int) info[8]), gOk ? 1f : 0f, BounceLight.strength, 0f);
+        }
+        if (locFogField >= 0) {
+            int ft = FogField.texture();
+            GL13.glActiveTexture(GL13.GL_TEXTURE6);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, ft);
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL20.glUniform1i(locFogField, 6);
+            u4(S_FOG, locFogInfo, FogField.fieldOx, FogField.fieldOy, ft != 0 ? 1f : 0f, FogField.HEIGHT);
+        }
+        // Windows glow from dusk: full below a quarter daylight, none above 0.6
+        u4(S_WINDOWS, locWindows, atmos ? Math.max(0f, Math.min(1f, (0.6f - dayLight) / 0.35f)) : 0f, 0f, 0f, atmos ? 1f : 0f);
     }
 
     // Fires melting the snow (WeatherSnow): sent again only when the list changes, about twice a second
@@ -2484,7 +2527,8 @@ public final class PixelLight {
         "zombie/core/skinnedmodel/model/ItemModelRenderer", "zombie/core/skinnedmodel/model/IsoObjectModelDrawer",
         "zombie/core/skinnedmodel/advancedanimation/AnimatedModel",
         "zombie/core/skinnedmodel/advancedanimation/AnimatedModel$AnimatedModelInstanceRenderData", "zombie/iso/fboRenderChunk/FBORenderCell",
-        "zombie/iso/IsoGridSquare", "zombie/iso/IsoObject", "zombie/iso/IsoPuddles$RenderData", "zombie/iso/sprite/shapers/FloorShaper",
+        "zombie/iso/IsoGridSquare", "zombie/iso/IsoObject", "zombie/iso/IsoPuddles$RenderData", "zombie/iso/sprite/IsoSprite",
+        "zombie/iso/sprite/shapers/FloorShaper",
         "zombie/iso/sprite/shapers/FloorShaperDeDiamond", "zombie/iso/sprite/shapers/WallShaper", "zombie/iso/objects/IsoDoor",
         "zombie/iso/objects/IsoDeadBody", "zombie/iso/fboRenderChunk/FBORenderChunk", "zombie/viewCone/ChunkRenderShader",
         "zombie/iso/LightingJNI$JNILighting");
@@ -2498,7 +2542,7 @@ public final class PixelLight {
 
     static boolean patch(ClassNode node) {
         String self = "com/pzoptimizer/pzoe/PixelLight";
-        int changes = 0;
+        int changes = RoomVisibility.patch(node);
         for (MethodNode m : node.methods) {
             for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
                 if (!(insn instanceof FieldInsnNode f) || f.getOpcode() != Opcodes.GETFIELD || !"nolighting".equals(f.name)
@@ -2616,6 +2660,7 @@ public final class PixelLight {
                 for (AbstractInsnNode insn : update.instructions.toArray()) {
                     if (!(insn instanceof MethodInsnNode call) || !call.owner.equals("zombie/iso/fboRenderChunk/FBORenderLevels")
                             || !call.name.equals("invalidateLevel") || !call.desc.equals("(IJ)V")) continue;
+                    // Room fades still invalidate the bake directly from FBORenderCell.
                     InsnList args = new InsnList();
                     args.add(new VarInsnNode(Opcodes.ALOAD, 0));
                     args.add(new FieldInsnNode(Opcodes.GETFIELD, node.name, "square", square));

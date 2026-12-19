@@ -17,8 +17,8 @@ final class ChunkOpenGLBackendPatch {
 
     private ChunkOpenGLBackendPatch() {}
 
-    static byte[] transformCommand(byte[] bytes, ClassLoader loader) {
-        ClassNode stock = read(bytes);
+    static byte[] transformCommand(byte[] original, byte[] bytes, ClassLoader loader) {
+        ClassNode stock = read(original);
         if (!matches(stock, "run", RUN_PIN) || !matches(stock, "postRender", RELEASE_PIN)) {
             commandReady = false;
             PZOLogger.info("[ChunkOpenGLBackend] Sprite commands differ from the supported build");

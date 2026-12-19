@@ -1,12 +1,15 @@
 package com.pzoptimizer.pzoe;
 
 import java.nio.ByteBuffer;
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL21;
+import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL32;
+import org.lwjgl.opengl.GL44;
 
 /**
  * How bright the scene is, for PZO Enhancements' Eye Adaptation card (screen.frag declares PZOEye):
@@ -21,7 +24,8 @@ import org.lwjgl.opengl.GL32;
  * The brightness is read from the world image's own mipmaps (the same ones bloom uses): one small level, about 32
  * texels across the visible part, copied into a pixel buffer and read three frames later. Each copy has a fence and
  * the read waits until the GPU has passed it, so a GPU running more than three frames behind skips a read instead of
- * stalling the render thread. Centre-weighted log average, like a camera's metering. Render thread only.
+ * stalling the render thread. The buffers stay mapped (GL 4.4): mapping one per read made AMD's threaded driver finish
+ * everything queued before it, about 0.2 ms a frame in the bench. Centre-weighted log average, like a camera's metering. Render thread only.
  */
 final class EyeAdapt {
 
@@ -45,6 +49,7 @@ final class EyeAdapt {
     private static long sizeCheckedNs;
     private static final float[] toLinear = new float[256];
     private static ByteBuffer mapped;
+    private static final ByteBuffer[] held = new ByteBuffer[RING];
     static volatile long reads;
 
     static {
@@ -101,6 +106,10 @@ final class EyeAdapt {
             fence[s] = 0;
         }
         pending[s] = false;
+        if (held[s] != null) {
+            accept(average(held[s], pboW[s], pboH[s], pboRect[s]), pboPlayer[s]);
+            return true;
+        }
         int prev = GlGet.integer(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
         GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbo[s]);
         try {
@@ -108,21 +117,47 @@ final class EyeAdapt {
             if (mapped == null) return true;
             float lum = average(mapped, pboW[s], pboH[s], pboRect[s]);
             GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER);
-            int p = pboPlayer[s];
-            // A lightning flash or a muzzle flash shouldn't swing the exposure on its own: a short smoothing first
-            float l = (float) Math.log(lum + 0.001f);
-            if (!seeded[p]) {
-                cur[p] = l;
-                adapted[p] = l;
-                seeded[p] = true;
-            } else {
-                cur[p] += (l - cur[p]) * 0.35f;
-            }
-            reads++;
+            accept(lum, pboPlayer[s]);
         } finally {
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, prev);
         }
         return true;
+    }
+
+    private static void accept(float lum, int p) {
+        // A lightning flash or a muzzle flash shouldn't swing the exposure on its own: a short smoothing first
+        float l = (float) Math.log(lum + 0.001f);
+        if (!seeded[p]) {
+            cur[p] = l;
+            adapted[p] = l;
+            seeded[p] = true;
+        } else {
+            cur[p] += (l - cur[p]) * 0.35f;
+        }
+        reads++;
+    }
+
+    // Storage can't be resized, so a new size gets a new buffer
+    private static void allocate(int s, int w, int h) {
+        long size = (long) w * h * 4;
+        pboW[s] = w;
+        pboH[s] = h;
+        if (held[s] != null) {
+            GL15.glDeleteBuffers(pbo[s]);
+            pbo[s] = GL15.glGenBuffers();
+            held[s] = null;
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbo[s]);
+        }
+        if (GL.getCapabilities().OpenGL44) {
+            int flags = GL30.GL_MAP_READ_BIT | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT;
+            GL44.glBufferStorage(GL21.GL_PIXEL_PACK_BUFFER, size, flags | GL44.GL_CLIENT_STORAGE_BIT);
+            held[s] = GL30.glMapBufferRange(GL21.GL_PIXEL_PACK_BUFFER, 0L, size, flags, null);
+            if (held[s] != null) return;
+            GL15.glDeleteBuffers(pbo[s]);
+            pbo[s] = GL15.glGenBuffers();
+            GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbo[s]);
+        }
+        GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, size, GL15.GL_STREAM_READ);
     }
 
     private static float average(ByteBuffer b, int w, int h, float[] r) {
@@ -172,11 +207,7 @@ final class EyeAdapt {
             int s = slot;
             if (pbo[s] == 0) pbo[s] = GL15.glGenBuffers();
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbo[s]);
-            if (pboW[s] != w || pboH[s] != h) {
-                GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, (long) w * h * 4, GL15.GL_STREAM_READ);
-                pboW[s] = w;
-                pboH[s] = h;
-            }
+            if (pboW[s] != w || pboH[s] != h) allocate(s, w, h);
             GL11.glGetTexImage(GL11.GL_TEXTURE_2D, level, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
             if (fence[s] != 0) GL32.glDeleteSync(fence[s]);
             fence[s] = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);

@@ -235,6 +235,7 @@ public class PZOEngineBridge {
                 logOptionIfChanged("setJvmOption", key, value);
                 return;
             }
+            value = AhriGame.decide(key, value);
             String heldBy = value ? ModApi.standdownOf(key) : null;
             if (heldBy != null) {
                 value = false;

@@ -1,0 +1,114 @@
+# Ahri Renderer for PZO
+
+Status as of 17 December 2026
+
+Ahri is PZO's OpenGL renderer for Project Zomboid Build 42. The goal is for Ahri to own render queues, shaders, GPU resource lifetimes and draw submission. Zomboid supplies the world and model data. Compatibility adapters expose the material inputs and ordering that mods depend on. Individual draws can still use the stock renderer where Ahri lacks support for their render state, shader or mod hooks.
+
+The in-game **Graphics & CPU > Ahri Renderer** card enables the experimental renderer on the next launch. **Frame Generation** is a separate, default-off control inside the card. Renderer development comes first. The frame-generation control currently runs the marked-copy presentation probe.
+
+## Implemented work
+
+| Area | What Ahri owns | Verification and scope |
+| --- | --- | --- |
+| Sprite submission | 256 KiB staging batches and OpenGL vertex and index uploads | The same draw order and callback sequence produced identical pixels in a standalone OpenGL test. On the real modpack, this was the main observed FPS gain. [Sprite backend](../src/com/pzoptimizer/SpriteOpenGLBackend.java) |
+| Cached world chunks | Reuses the same shader binding across adjacent compatible chunk commands | The game still supplies all per-chunk depth, textures and shader callbacks. The activation check caught two integration issues, and both corrected full-Ahri runs exercised the chunk path with PZO Enhancements loaded. [Chunk backend](../src/com/pzoptimizer/ChunkOpenGLBackend.java) |
+| Shared VBO queue | Uses array draws when a batch's indices are sequential, skipping the index upload | Trees, shadows and weather use this queue. Mixed layouts, strip continuation, nonsequential indices and primitive restart matched the indexed path offline. [VBO submission](../src/com/pzoptimizer/AhriVboSubmission.java) |
+| Sprite packing | Writes vertex and index data into Ahri's native staging buffers | Verified bytes, cursors and draw runs against the game on 280,762 sprites per writer, including heap, unaligned and opposite-byte-order fallbacks. Performance remains unmeasured. [Sprite packer](../src/com/pzoptimizer/AhriSpritePacker.java) |
+| Shader uniform lookup | Publishes a lookup table for the linked program's live uniform objects | Standalone OpenGL checks covered name collisions, writes, shader reloads, removed uniforms and changed types. Performance remains unmeasured. [Uniform table](../src/com/pzoptimizer/AhriShaderUniformTable.java) |
+| Static character meshes | Owns the eligible draw queue, GLSL program, VAO and draw calls. It reuses model asset buffers and textures, handles texture cutouts, partial alpha and character-slot fades, and translates up to five character effect lights into shader inputs. | Supported draws use the checked static basic-effect shader variant and OpenGL 4.5. Ahri preserves list order and flushes before stock draws. Unsupported shader changes and special targets use the stock path. Offline tests covered alpha blending, cutout depth, draw order, tint, state restoration, and effect light directions and colors against Build 42's uniforms. [Model pass](../src/com/pzoptimizer/AhriOpaqueModelPass.java) [Light inputs](../src/com/pzoptimizer/AhriModelLighting.java) [OpenGL submission](../src/com/pzoptimizer/AhriOpaqueMeshRenderer.java) |
+| Skinned character meshes | Binds bone indices and weights in the game's own attribute layout, uploads the game's bone matrix palette, and computes weighted poses and normals. It can reuse a completed character or item texture composite. With PZO Enhancements, skinned meshes use a copy of the PZOE-patched skinned program, the same way static meshes do. | Zombies are included. With PZO's zombie frame palettes on, a zombie's bones come from the same frame palette pages and baked clips the stock path uses. Ahri sets the palette base and blend on its PZOE copy, so baked poses never fall back to a CPU palette. Without PZO Enhancements, zombie skinned meshes use a copy of the game's own palette-rewritten program for the same reason. Unknown skinned shader patches, dirty composites and unsupported palettes use the stock path. Offline, color and depth matched the Build 42 shader for a two-bone mesh, and matched the PZOE-patched game program exactly for wet and dry materials, with and without the zombie palette rewrite. Zombie draws from a live frame palette page and from a baked clip matched the same bones uploaded as a plain palette, and the storage binding was restored. Mixed rigid and skinned draws kept their state. In-game activation and performance are unverified. [Model routing and palette checks](../src/com/pzoptimizer/AhriOpaqueModelPass.java) [Skinning shader and submission](../src/com/pzoptimizer/AhriOpaqueMeshRenderer.java) |
+| PZO Enhancements model adapter | Compiles fresh shader objects from the live patched sources, links them into its own program, and reuses PZOE's per-model uniform and light texture upload. Ahri supplies the camera, material, lighting and draw submission. The static and skinned copies are kept linked side by side, so a slot that alternates between them does not relink. | The offline rig linked the live Lua definitions with 27 applied static model patches and verified wet and dry draws. The live modpack exercised the adapter with the updated PZOE companion and kept PZO's ordered zombie palette active for skinned draws. [PZOE adapter](../src/com/pzoptimizer/AhriPzoeModelProgram.java) |
+| Presentation probe | Copies the completed frame into GPU storage and schedules an extra swap | The legacy diagnostic flag still works. The renderer and nested setting were deployed locally and checked on the bundled Java runtime. The current probe presents a marked copy. [Presentation](../src/com/pzoptimizer/AhriFramePresentation.java) |
+
+## Robustness
+
+- An error in Ahri's own model code turns the model pass off for the rest of the session and logs it once. Draws already queued for that slot are lost for one frame. Every later model draws through the stock path, and errors from the game's own draw calls still reach the game unchanged.
+- Model draws come from a per-slot pool instead of one new object per mesh. The pool keeps no game textures, mesh data or palettes alive between slots.
+
+## Offline checks
+
+`tests/ahrimodel/run.py` builds the engine and PZOE from source into a temporary folder, applies the model queue hook with a test agent, and runs every model check in a hidden OpenGL window. The game is never started. It covers static, faded and skinned draws against the Build 42 shaders, the PZOE adapter with the live PZOE Lua for static and skinned meshes, zombie frame palettes and baked clips, GL state restoration, draw pooling and error containment.
+
+```
+python tests/ahrimodel/run.py --game "<PZ install>" --jdk "<JDK>" --pzoe-lua "<PZOEnhancements>/42/media/lua"
+```
+
+## Saved modpack benchmarks
+
+### December 17 character-slot fades
+
+Ahri now draws supported static meshes when the character slot fades. Its shader applies the same slot opacity to RGB and alpha and retains the stock cutoff, blending, depth behavior, and draw order. The PZOE program receives the same opacity. Offline OpenGL tests covered partially faded draws, pixels that cross the alpha cutoff, opaque draws following faded draws, and color and depth hashes for the existing opaque path.
+
+One fade-only run of the 157-mod horde benchmark submitted 1,179,518 static mesh draws through the PZOE adapter, including 107,600 draws in faded slots. The reference is a fresh run of the previous Ahri build using the same starting tile and settings, with frame generation disabled.
+
+| Scenario | Previous Ahri FPS | Fade build FPS | Previous 1% low | Fade build 1% low | Submit ms, previous to fade |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Day, 1x | 424.9 | 425.8 | 49.7 | 53.0 | 1.368 to 1.381 |
+| Day, 2x | 289.3 | 292.3 | 75.7 | 77.7 | 2.555 to 2.579 |
+| Night storm, 1x | 329.8 | 330.4 | 114.4 | 117.3 | 1.421 to 1.420 |
+| Night storm, 2x | 230.2 | 233.0 | 78.2 | 83.0 | 2.923 to 2.897 |
+
+Average FPS changed by +0.2% to +1.2%. One run of each build verifies the expanded coverage. The small FPS differences are within the observed run-to-run variation. [Fade run](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_model_fades_20261217/ahri_fades_clean_1/results.json) | [Comparison](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_model_fades_20261217/comparison.json) | [Offline fade checks](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_model_fades_20261217/checks/fade.log)
+
+### December 17 model uniform experiment
+
+The broad uniform cache reused unchanged camera, light, and material values across draws on Ahri's PZOE program. Two runs averaged 389.9 FPS at day 1x and 286.3 FPS at day 2x. A fresh run of the previous build at the same starting tile measured 424.9 and 289.3 FPS. The storm results were close, and the cache reduced the day 1x 1% low from 49.7 to 28.9. The experiment was reverted. [Uniform experiment results](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_model_uniforms_20261217/comparison.json) | [Fresh reference](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_model_uniforms_20261217/ahri_reference_1/results.json)
+
+### December 17 build with the static model pass and PZOE adapter
+
+Two Ahri-enabled launches used the saved 157-mod Build 42.23 benchmark world at 3440x1440, FSR 77%, and uncapped rendering. Each launch covered a 40-tile square route at 8 tiles per second, with 1x and 2x zoom in clear daylight and the night storm. Frame generation was disabled. Results are means of two launches per configuration. The saved December 16 Ahri-off runs started one tile farther west and one tile farther north than the December 17 runs.
+
+| Scenario | Ahri off avg FPS | Latest Ahri avg FPS | Change | Ahri off 1% low | Latest Ahri 1% low | Submit ms, off to latest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Day, 1x | 401.3 | 443.5 | +10.5% | 34.0 | 47.0 | 1.607 to 1.331 |
+| Day, 2x | 286.5 | 300.8 | +5.0% | 76.3 | 79.2 | 2.841 to 2.550 |
+| Night storm, 1x | 318.2 | 336.6 | +5.8% | 111.8 | 115.8 | 1.591 to 1.404 |
+| Night storm, 2x | 224.8 | 234.9 | +4.5% | 79.4 | 76.9 | 3.159 to 2.929 |
+
+Render-thread submission time fell 7.3% to 17.2% against Ahri off and 3.7% to 10.1% against the earlier full-Ahri build. Average FPS was 0.2% to 0.9% above the earlier full-Ahri build. The night-storm 2x 1% low fell 3.1% versus Ahri off. The benchmark screenshots show the player death overlay in both the saved baseline and the new runs. These figures describe the horde workload as captured, and the new work was measured together.
+
+Ahri submitted 942,567 and 1,305,996 static mesh draws across the two launches, all through the PZOE material program with alpha-channel textures. Those are whole-session counts including warm-up and screenshots. Runtime logs also confirmed sprite, chunk, and VBO submission, and JFR sampled the custom sprite packer and uniform lookups. The two completed runs had no Ahri shader link failures or uncaught crashes. Day and night screenshots were visually inspected, and material-level pixel parity remains an offline check.
+
+Earlier verification launches exposed a conflict with the ordered zombie palette, an overbroad Java mod guard, and a driver link failure when sharing shader objects with the game. The final build preserves palette rendering, retains fallback for unverified Java entrypoints, and compiles new shader objects for Ahri. Those preliminary runs are outside the comparison above.
+
+[Comparison and coverage counts](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_materials_20261217/comparison.json) | [Run 1](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_materials_20261217/ahri_final_1/results.json) | [Run 2](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_materials_20261217/ahri_final_2/results.json)
+
+### December 16 sprite, chunk, and VBO build
+
+The December 16 runs used the same 157-mod Build 42 save, 3440x1440 output, FSR at 77%, uncapped rendering, and matching day and night-storm routes at 1x and 2x zoom. The machine used a Ryzen 7 7800X3D and Radeon RX 7900 XTX. Each column is the mean of two launches. PZO's existing persistent sprite buffers were active with Ahri off. The full-Ahri comparison reused the earlier off and sprite-only runs.
+
+| Scenario | Ahri off avg FPS | Sprite-only avg FPS | Full Ahri avg FPS | Ahri off 1% low | Sprite-only 1% low | Full Ahri 1% low |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Day, 1x | 401.3 | 442.1 | 442.4 | 34.0 | 47.6 | 49.5 |
+| Day, 2x | 286.5 | 305.2 | 298.0 | 76.4 | 79.8 | 79.4 |
+| Night storm, 1x | 318.3 | 338.4 | 333.4 | 111.9 | 114.7 | 118.0 |
+| Night storm, 2x | 224.8 | 234.8 | 233.1 | 79.4 | 81.1 | 82.0 |
+
+In those runs, full Ahri meant the sprite, chunk and VBO submission paths. Average FPS was 3.7% to 10.2% higher than Ahri off. Relative to the saved sprite-only runs, render-thread submission fell 2.0% to 3.3% in all four scenarios. Average FPS moved between -2.3% and +0.1%. Differences from a historical comparison include run-to-run variation. The table predates the native sprite packer, uniform table and Ahri-owned opaque model pass.
+
+[Saved off and sprite-only results](/C:/Users/alexw/Zomboid/pzo_bench/perf_sprite_opengl_20261216/summary.json) and [full-Ahri results](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_20261216/summary.json). The run directories contain individual results, startup logs, screenshots and JFR profiles.
+
+### December 18 run with every pass on
+
+One launch with the 157-mod pack (`perf_ahri_stage3_20261218/ahri_passes_1`). No Ahri errors, and 7,630,215 of
+7,630,671 character draws went through Ahri. Average FPS / 1% low: day zoom 1 425.5/49.1, day zoom 2 280.3/74.6, storm
+zoom 1 311.3/107.9, storm zoom 2 216.6/77.9. That is about 5-8% below the runs with stock character drawing, but those
+were separate launches and every main-thread function was also about 7% slower, so it doesn't show what Ahri costs. The
+benchmark can now turn Ahri's character drawing off for single plan segments, so one launch can compare both.
+The changes made after this run (mapped palettes, held batches, mapped eye adaptation readback) are not measured in game.
+
+## Other measurements
+
+- In an early standalone OpenGL test, 4,750 sprite commands and callbacks produced identical pixels and order. Ahri used 3 buffer batches versus 11 with stock. Median time was 0.36-0.38 ms for Ahri, 0.47-0.49 ms for stock, and 0.73-0.74 ms for PZO persistent buffers. These are synthetic timings.
+- In the saved full-Ahri render-thread profile, character model rendering appeared in about 26% of the sampled stacks. The existing sprite quad writer accounted for about 7% of self samples. These were the targets for the later offline work. [Render-thread profile](/C:/Users/alexw/Zomboid/pzo_bench/perf_ahri_20261216/ahri_full_1/profile.jfr)
+- The December 15 presentation experiment capped real frames at 60 FPS on a 120 Hz desktop. PresentMon recorded 119.28-120.00 displayed frames per second with no drops in the marked-copy runs. Display intervals had 6.51-6.72 ms medians and 18.13-18.27 ms p99s. That experiment established that the extra swap reached the display. Current midpoint pacing and true interpolation still need display-side validation. [Presentation experiment](/C:/Users/alexw/Zomboid/pzo_bench/frame-present-20261215/fsr-present-probe-fixed/results.json)
+
+## Plan going forward
+
+1. **Expand model validation.** The 157-mod run now verifies live static draws with PZOE and alpha-channel textures. Use controlled scenes to compare individual materials, color and depth against stock. Keep tracking draw coverage, render submission, average FPS, 1% lows and GPU memory.
+2. **Broaden Ahri's model materials.** Static and skinned meshes, zombies included, now support character effect lights, texture alpha, slot fades, PZO Enhancements and PZO's zombie frame palettes (offline only so far). Remaining: vehicles (their own shaders, PZOE vehicle patches and vehicle mods' shaders) and special targets such as character previews, each with their own material and framebuffer checks. The model-pass loop that mixes Ahri's own static draws with copied-program draws in one slot has no offline test yet; it needs an in-game check.
+3. **Take ownership of complete world passes.** Extend the chunk and sprite work from buffer submission to owned queues and shader programs. Bring cached chunks, translucent world draws and weather into Ahri with explicit barriers for framebuffer changes, stock fallback draws and external callbacks. Keep resource lifetimes and ordering visible to the profiler.
+4. **Finish composition and compatibility coverage.** Own the world, post-processing and UI composition passes. Verify FSR, screenshots, split-screen, resize, shader reloads and known render mods. Promote each path after parity and representative modpack results.
+5. **Resume frame generation after the renderer passes are in place.** Use world-only frame history for interpolation and compose the live HUD over generated frames. Verify present order, display pacing, latency and visual artifacts on the actual display. Keep the existing presentation probe available for diagnosing timing.
+
+In-game timing runs require separate approval.

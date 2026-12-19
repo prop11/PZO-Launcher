@@ -463,6 +463,9 @@ public final class GoreModel {
     // Render thread
     private static final Map<Integer, int[]> locs = new HashMap<>();
     private static final Map<Integer, float[]> sent = new HashMap<>();
+    // The current program's last upload, out of the map: every zombie has its own array, so this changes every draw
+    private static int sentProg = -1;
+    private static float[] sentForProg;
     private static long locsClearedNs;
     // Nearly every character in a row uses the same program
     private static int lastProg = -1;
@@ -478,6 +481,8 @@ public final class GoreModel {
             locsClearedNs = now;
             locs.clear();
             sent.clear();
+            sentProg = -1;
+            sentForProg = null;
             lastProg = -1;
             lastProgLocs = null;
         }
@@ -502,7 +507,17 @@ public final class GoreModel {
         float[] v = ZERO;
         ShaderParameter p = d == null ? null : d.properties.GetParameter(DATA);
         if (p != null && p.GetValue() instanceof float[] f && f.length == ZERO.length) v = f;
-        float[] prior = sent.get(prog);
+        float[] prior;
+        if (prog == sentProg) {
+            prior = sentForProg;
+        } else {
+            if (sentProg >= 0) {
+                if (sentForProg != null) sent.put(sentProg, sentForProg);
+                else sent.remove(sentProg);
+            }
+            sentProg = prog;
+            prior = sentForProg = sent.get(prog);
+        }
         if (prior == v) return;
         if (v[34] > 0f || ((int) v[35] & 1) != 0 || v[BODY_FX] != 0f) geometryProg = prog;
         if (l[0] >= 0) {
@@ -536,7 +551,7 @@ public final class GoreModel {
             buf.put(v, POINTS, (int) v[32] * 4).flip();
             GL20.glUniform4fv(l[8], buf);
         }
-        sent.put(prog, v);
+        sentForProg = v;
     }
 
     /**
@@ -582,12 +597,30 @@ public final class GoreModel {
         if (geometryProg < 0 || shader.getID() != geometryProg) return;
         int prog = geometryProg;
         geometryProg = -1;
-        sent.remove(prog);
+        forgetSent(prog);
         int[] l = prog == lastProg ? lastProgLocs : locs.get(prog);
         if (l == null) return;
         if (l[1] >= 0) GL20.glUniform4f(l[1], 0f, 0f, 0f, 0f);
         if (l[2] >= 0) GL20.glUniform4f(l[2], 0f, 0f, 0f, 0f);
         if (l[6] >= 0) GL20.glUniform4f(l[6], 0f, 0f, 0f, 0f);
+    }
+
+    private static void forgetSent(int prog) {
+        sent.remove(prog);
+        if (prog == sentProg) {
+            sentProg = -1;
+            sentForProg = null;
+        }
+    }
+
+    static void forgetProgram(int program) {
+        locs.remove(program);
+        forgetSent(program);
+        if (lastProg == program) {
+            lastProg = -1;
+            lastProgLocs = null;
+        }
+        if (geometryProg == program) geometryProg = -1;
     }
 
     static String stateText() {

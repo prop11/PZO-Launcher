@@ -59,6 +59,8 @@ public final class ModelSnow {
         MARK_WEAR = "PZO_VEHICLE_WEAR", MARK_CLIP = "PZO_SNOW_CLIP";
     // Model Lighting, Model Contact Shadows and Waxy Zombie Skin (one head, PZOE_ModelSnow.lua): where each model
     // stands and turns, and what it is. MARK_MLIGHT = per-pixel light from PZO's light map is compiled in.
+    // Character Materials: only Ahri's copies of the model programs get this uniform, so its highlights need Ahri
+    static final String MATERIAL_UNIFORM = "PZOMaterial", MARK_MATERIAL = "PZO_MATERIAL_ON";
     static final String LOOK_POS = "PZOModelPos", LOOK_KIND = "PZOModelLook", MARK_LOOK = "PZO_MODEL_LOOK", MARK_MLIGHT = "PZO_MLIGHT_ON";
     // Levels per unit of a character's posed model space (Model.vectorToWorldCoords: y * 0.61237 = height above its feet)
     private static final float LEVELS_PER_UNIT = 0.61237234f;
@@ -70,7 +72,7 @@ public final class ModelSnow {
     static final Set<String> TARGETS = Set.of(RENDER_DATA, SHADER, MODEL, ANIMATED_MODEL);
 
     // wanted = any of the cards; the rest say which. clipWanted = Better Ground Snow's snow line on people and zombies.
-    static volatile boolean wanted, charsWanted, vehiclesWanted, wetWanted, wearWanted, clipWanted, lookWanted, lightWanted;
+    static volatile boolean wanted, charsWanted, vehiclesWanted, wetWanted, wearWanted, clipWanted, lookWanted, lightWanted, materialWanted;
     private static volatile boolean waterlineWanted;
     private static long lastCheckNs, lastTrackNs, lastFrameNs;
     private static float clock;
@@ -99,13 +101,16 @@ public final class ModelSnow {
             if (!waterlineWanted) waterlines.clear();
             lightWanted = lk && ShaderPatchHost.liveTextContains(MARK_MLIGHT);
             lookWanted = lk;
+            boolean ml = ShaderPatchHost.liveTextContains(MoreLights.MARK);
+            MoreLights.wanted = ml;
+            materialWanted = lk && ShaderPatchHost.liveTextContains(MARK_MATERIAL);
             charsWanted = c;
             vehiclesWanted = v;
             wetWanted = w;
             wearWanted = r;
             clipWanted = k;
             if (!k) clip.clear();
-            boolean any = c || v || w || r || k || lk || waterlineWanted;
+            boolean any = c || v || w || r || k || lk || ml || waterlineWanted;
             if (!any && wanted) {
                 state.clear();
                 tracked = 0;
@@ -482,18 +487,19 @@ public final class ModelSnow {
                     if (wetWanted) wet = s[3];
                 }
             }
-            data.properties.SetVector4(UNIFORM, a, ice, kind, scale);
-            if (lookWanted) look(data, mi, owner);
-            if (wetWanted || wearWanted) data.properties.SetVector4(WET_UNIFORM, wet, grime, rust, kind);
+            float[] pack = packOf(data, true);
+            vec(data, pack, P_SNOW, UNIFORM, a, ice, kind, scale);
+            if (lookWanted) look(data, pack, mi, owner);
+            if (wetWanted || wearWanted) vec(data, pack, P_WET, WET_UNIFORM, wet, grime, rust, kind);
             if (waterlineWanted) {
                 float[] line = waterlines.get(owner);
-                if (line == null) data.properties.SetVector4(WATER_UNIFORM, 0f, 0f, 0f, 0f);
-                else data.properties.SetVector4(WATER_UNIFORM, line[0], line[1], line[2], clock);
+                if (line == null) vec(data, pack, P_WATER, WATER_UNIFORM, 0f, 0f, 0f, 0f);
+                else vec(data, pack, P_WATER, WATER_UNIFORM, line[0], line[1], line[2], clock);
             }
             if (clipWanted) {
                 float[] e = owner == null ? null : clip.get(owner);
                 float y = e == null ? 0f : e[0];
-                data.properties.SetVector4(CLIP_UNIFORM, y, y > 0.005f ? 1f : 0f, 0f, 0f);
+                vec(data, pack, P_CLIP, CLIP_UNIFORM, y, y > 0.005f ? 1f : 0f, 0f, 0f);
             }
         } catch (Throwable ignored) {
         }
@@ -502,17 +508,17 @@ public final class ModelSnow {
     // Main thread: where the model stands and its rendered turn (Model.vectorToWorldCoords maps the mesh to the world
     // with them), and what it is: y = 0 player or survivor, 1 zombie, 2 animal. x = 0 leaves the look alone (vehicles,
     // world items, anything without a character).
-    private static void look(AnimatedModel.AnimatedModelInstanceRenderData data, ModelInstance mi, Object owner) {
+    private static void look(AnimatedModel.AnimatedModelInstanceRenderData data, float[] pack, ModelInstance mi, Object owner) {
         if (!(owner instanceof IsoGameCharacter c) || owner instanceof BaseVehicle) {
-            data.properties.SetVector4(LOOK_KIND, 0f, 0f, 0f, 0f);
+            vec(data, pack, P_KIND, LOOK_KIND, 0f, 0f, 0f, 0f);
             return;
         }
         zombie.core.skinnedmodel.animation.AnimationPlayer ap = c.getAnimationPlayer();
         float angle = ap != null ? ap.getRenderedAngle() : 0f;
-        data.properties.SetVector4(LOOK_POS, c.getX(), c.getY(), c.getZ(), angle);
+        vec(data, pack, P_POS, LOOK_POS, c.getX(), c.getY(), c.getZ(), angle);
         float kind = c instanceof IsoZombie ? 1f : c instanceof zombie.characters.animals.IsoAnimal ? 2f : 0f;
         float attachment = mi.parent != null && mi.model != null && mi.model.isStatic ? 1f : 0f;
-        data.properties.SetVector4(LOOK_KIND, 1f, kind, attachment, 0f);
+        vec(data, pack, P_KIND, LOOK_KIND, 1f, kind, attachment, materialWanted ? MetalModels.of(mi) : 0f);
     }
 
     // Render thread. Location per program, re-read twice a second: a rebuild can hand back the same program id
@@ -524,11 +530,101 @@ public final class ModelSnow {
     private static ModelInstanceRenderData vehicleData;
     private static AnimatedModel.AnimatedModelInstanceRenderData previewData;
 
+    // Ahri's copy whose batch already has the light map bound; its draws skip it. Older engines never set it.
+    private static int ahriBatchProgram = -1;
+    // Last PZOMoreLights per copy
+    private static final Map<Integer, float[]> moreSent = new HashMap<>();
+
+    static void beginAhriBatch(int prog) {
+        ahriBatchProgram = -1;
+        if (!wanted) return;
+        float[] c = locations(prog);
+        if (c[26] >= 0f) modelLight((int) c[25], (int) c[26]);
+        if (c[32] >= 0f) GL20.glUniform1f((int) c[32], 1f);
+        ahriBatchProgram = prog;
+    }
+
     private static void upload(int prog, AnimatedModel.AnimatedModelInstanceRenderData d) {
+        float[] c = locations(prog);
+        float[] pack = d == null ? null : packOf(d, false);
+        if (pack != null) {
+            if (c[0] >= 0f) sendPacked(c, 0, pack, P_SNOW, 1f);
+            if (c[5] >= 0f) sendPacked(c, 5, pack, P_WET, 0f);
+            if (c[10] >= 0f) sendPacked(c, 10, pack, P_CLIP, 0f);
+            if (c[15] >= 0f) sendPacked(c, 15, pack, P_POS, 0f);
+            if (c[20] >= 0f) sendPacked(c, 20, pack, P_KIND, 0f);
+            if (c[27] >= 0f) sendPacked(c, 27, pack, P_WATER, 0f);
+        } else {
+            if (c[0] >= 0f) send(c, 0, d, UNIFORM, 1f);
+            if (c[5] >= 0f) send(c, 5, d, WET_UNIFORM, 0f);
+            if (c[10] >= 0f) send(c, 10, d, CLIP_UNIFORM, 0f);
+            if (c[15] >= 0f) send(c, 15, d, LOOK_POS, 0f);
+            if (c[20] >= 0f) send(c, 20, d, LOOK_KIND, 0f);
+            if (c[27] >= 0f) send(c, 27, d, WATER_UNIFORM, 0f);
+        }
+        if (prog != ahriBatchProgram) {
+            if (c[26] >= 0f) modelLight((int) c[25], (int) c[26]);
+        } else if (c[33] >= 0f) {
+            MoreLights.upload((int) c[33], pack, moreSent.computeIfAbsent(prog, p -> {
+                float[] none = new float[MoreLights.FLOATS];
+                none[3] = Float.NaN;
+                return none;
+            }));
+        }
+    }
+
+    /*
+     * The same six values, also kept as one float array entry: the render thread then finds all of them with one
+     * lookup instead of six. Written next to each SetVector4 on the main thread, so it always matches the named
+     * entries; a value never set reads as absent (its flag at 24 + slot stays 0), like a missing entry. The game's
+     * instanced buffer skips it, since no shader struct has a member by that name.
+     */
+    static final String PACK = "PZOEModelPack";
+    static final int P_SNOW = 0, P_WET = 1, P_CLIP = 2, P_POS = 3, P_KIND = 4, P_WATER = 5, P_MORE = 30, PACK_LENGTH = P_MORE + MoreLights.FLOATS;
+
+    static float[] packOf(AnimatedModel.AnimatedModelInstanceRenderData data, boolean create) {
+        ShaderParameter p = data.properties.GetParameter(PACK);
+        if (p != null && p.GetValue() instanceof float[] f && f.length == PACK_LENGTH) return f;
+        if (!create) return null;
+        float[] f = new float[PACK_LENGTH];
+        data.properties.SetFloatArray(PACK, f);
+        return f;
+    }
+
+    private static void vec(AnimatedModel.AnimatedModelInstanceRenderData data, float[] pack, int slot, String name,
+                            float x, float y, float z, float w) {
+        data.properties.SetVector4(name, x, y, z, w);
+        int at = slot * 4;
+        pack[at] = x;
+        pack[at + 1] = y;
+        pack[at + 2] = z;
+        pack[at + 3] = w;
+        pack[24 + slot] = 1f;
+    }
+
+    private static void sendPacked(float[] c, int at, float[] pack, int slot, float w0) {
+        float x = 0f, y = 0f, z = 0f, w = w0;
+        if (pack[24 + slot] != 0f) {
+            int v = slot * 4;
+            x = pack[v];
+            y = pack[v + 1];
+            z = pack[v + 2];
+            w = pack[v + 3];
+        }
+        if (c[at + 1] == x && c[at + 2] == y && c[at + 3] == z && c[at + 4] == w) return;
+        c[at + 1] = x;
+        c[at + 2] = y;
+        c[at + 3] = z;
+        c[at + 4] = w;
+        GL20.glUniform4f((int) c[at], x, y, z, w);
+    }
+
+    private static float[] locations(int prog) {
         long now = System.nanoTime();
         if (now - programsClearedNs > 500_000_000L) {
             programsClearedNs = now;
             programs.clear();
+            moreSent.clear();
             localLoc.clear();
             lastProg = -1;
             lastProgLocs = null;
@@ -541,18 +637,13 @@ public final class ModelSnow {
                 GL20.glGetUniformLocation(prog, LOOK_POS), Float.NaN, Float.NaN, Float.NaN, Float.NaN,
                 GL20.glGetUniformLocation(prog, LOOK_KIND), Float.NaN, Float.NaN, Float.NaN, Float.NaN,
                 GL20.glGetUniformLocation(prog, "PZOModelLightTex"), GL20.glGetUniformLocation(prog, "PZOModelLightInfo"),
-                GL20.glGetUniformLocation(prog, WATER_UNIFORM), Float.NaN, Float.NaN, Float.NaN, Float.NaN};
+                GL20.glGetUniformLocation(prog, WATER_UNIFORM), Float.NaN, Float.NaN, Float.NaN, Float.NaN,
+                GL20.glGetUniformLocation(prog, MATERIAL_UNIFORM), GL20.glGetUniformLocation(prog, MoreLights.UNIFORM)};
             programs.put(prog, c);
         }
         lastProg = prog;
         lastProgLocs = c;
-        if (c[0] >= 0f) send(c, 0, d, UNIFORM, 1f);
-        if (c[5] >= 0f) send(c, 5, d, WET_UNIFORM, 0f);
-        if (c[10] >= 0f) send(c, 10, d, CLIP_UNIFORM, 0f);
-        if (c[15] >= 0f) send(c, 15, d, LOOK_POS, 0f);
-        if (c[20] >= 0f) send(c, 20, d, LOOK_KIND, 0f);
-        if (c[26] >= 0f) modelLight((int) c[25], (int) c[26]);
-        if (c[27] >= 0f) send(c, 27, d, WATER_UNIFORM, 0f);
+        return c;
     }
 
     /** Instanced zombie batch, its program bound, render thread: the light map is the same for every zombie in it. */
@@ -600,10 +691,25 @@ public final class ModelSnow {
     public static void character(Shader shader, ModelInstanceRenderData d) {
         if ((!wanted && !GoreModel.wanted) || shader == null) return;
         try {
-            if (GoreModel.wanted) GoreModel.upload(shader.getID(), d);
-            if (wanted) upload(shader.getID(), d);
+            bindCharacterMaterial(shader.getID(), d);
         } catch (Throwable ignored) {
         }
+    }
+
+    static void bindCharacterMaterial(int program, ModelInstanceRenderData data) {
+        if (GoreModel.wanted) GoreModel.upload(program, data);
+        if (wanted) upload(program, data);
+    }
+
+    static void forgetCharacterProgram(int program) {
+        programs.remove(program);
+        moreSent.remove(program);
+        if (ahriBatchProgram == program) ahriBatchProgram = -1;
+        if (lastProg == program) {
+            lastProg = -1;
+            lastProgLocs = null;
+        }
+        GoreModel.forgetProgram(program);
     }
 
     // Start of Model.DrawVehicle

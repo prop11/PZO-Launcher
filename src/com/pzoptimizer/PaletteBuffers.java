@@ -1,7 +1,9 @@
 package com.pzoptimizer;
 
 import java.nio.FloatBuffer;
+import java.util.Arrays;
 import org.lwjgl.util.vector.Matrix4f;
+import zombie.core.rendering.ShaderPropertyBlock;
 
 /**
  * Whole-palette versions of the two matrix palette loops in AnimatedModel$AnimatedModelInstanceRenderData
@@ -54,6 +56,19 @@ public final class PaletteBuffers {
             f[o + 12] = x.m30; f[o + 13] = x.m31; f[o + 14] = x.m32; f[o + 15] = x.m33;
         }
         buf.put(f, 0, n * 16);
+    }
+
+    public static void loadShaderPalette(Matrix4f[] bones, FloatBuffer buf, int count, ShaderPropertyBlock properties) {
+        if (count <= bones.length) {
+            loadAll(bones, buf, count);
+            return;
+        }
+
+        // Pooled render data can keep a smaller array from a previous instanced draw.
+        Matrix4f[] grown = Arrays.copyOf(bones, count, Matrix4f[].class);
+        for (int i = bones.length; i < count; i++) grown[i] = new Matrix4f();
+        loadAll(grown, buf, count);
+        properties.SetMatrix4Array("MatrixPalette", grown);
     }
 
     /** for (i < n) m[i].load(buf) */

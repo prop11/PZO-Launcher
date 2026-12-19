@@ -325,19 +325,34 @@ public final class WeatherGround {
         return Math.round(Math.max(0f, Math.min(1f, offset)) * 31f);
     }
 
-    static void upload(int locArray, int locInfo, int x, int y, int player) {
+    private static float[] sentData;
+    private static int sentInfo;
+
+    /** kept: the program still has what the last chunk sent. */
+    static void upload(int locArray, int locInfo, int x, int y, int player, boolean kept) {
         if (locInfo < 0) return;
+        if (!kept) {
+            sentData = null;
+            sentInfo = Integer.MIN_VALUE;
+        }
         if (locArray < 0 || player < 0 || player >= observerLevel.length()) {
-            GL20.glUniform1i(locInfo, 0);
+            info(locInfo, 0);
             return;
         }
         int level = observerLevel.get(player);
         float[] data = published.get(key(Math.floorDiv(x, 8), Math.floorDiv(y, 8), level));
-        if (data != null) {
+        if (data != null && data != sentData) {
+            sentData = data;
             upload.clear();
             upload.put(data).flip();
             GL20.glUniform4fv(locArray, upload);
         }
-        GL20.glUniform1i(locInfo, data == null ? 0 : level + 33);
+        info(locInfo, data == null ? 0 : level + 33);
+    }
+
+    private static void info(int loc, int value) {
+        if (value == sentInfo) return;
+        sentInfo = value;
+        GL20.glUniform1i(loc, value);
     }
 }

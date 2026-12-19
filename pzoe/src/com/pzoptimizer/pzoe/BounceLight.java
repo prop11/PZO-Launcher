@@ -91,7 +91,7 @@ final class BounceLight {
     }
 
     /** Main thread, once a frame (PixelLight.globalFrame). */
-    static void frame(float dayLight) {
+    static void frame(float dayLight, boolean scanDue) {
         if (!wanted || failed) return;
         zombie.iso.IsoCell cell = zombie.iso.IsoWorld.instance == null ? null : zombie.iso.IsoWorld.instance.currentCell;
         zombie.characters.IsoPlayer pl = zombie.characters.IsoPlayer.players[0];
@@ -104,7 +104,7 @@ final class BounceLight {
             albedoRing = r;
             scanCursor = 0;
         }
-        scan(cell, pl, r);
+        if (scanDue) scan(cell, pl, r);
         ByteBuffer up = null;
         long now = System.currentTimeMillis();
         if (albedoDirty && now - lastAlbedoSend > 250) {

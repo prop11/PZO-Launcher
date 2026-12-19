@@ -1,5 +1,7 @@
 package com.pzoptimizer;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.Arrays;
 import java.util.Collections;
@@ -16,6 +18,7 @@ import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL33;
 import org.lwjgl.opengl.GL43;
+import org.lwjgl.opengl.GL44;
 import org.lwjgl.opengl.GLCapabilities;
 import zombie.characters.IsoZombie;
 import zombie.core.Core;
@@ -46,9 +49,23 @@ public final class ZombieFramePalette {
     private static final class Page {
         int buffer, texture, used;
         boolean fresh = true;
+        // Set for a page that stays mapped: bones are copied straight in, with no GL call per zombie
+        FloatBuffer mapped;
     }
 
-    private static final Page[] pages = new Page[MAX_PAGES];
+    private static final class MappedPages {
+        final Page[] pages = new Page[MAX_PAGES];
+        long fence;
+    }
+
+    // The GPU can be a few frames behind, so each pass writes into the next set and only once its fence has passed
+    private static final int MAPPED_SETS = 4;
+    private static final MappedPages[] mappedSets = new MappedPages[MAPPED_SETS];
+    private static final Page[] streamedPages = new Page[MAX_PAGES];
+    private static Page[] pages = streamedPages;
+    private static int mappedIndex;
+    private static boolean mappable;
+    private static volatile long mappedBusy;
     private static final IdentityHashMap<Object, Palette> palettes = new IdentityHashMap<>();
     private static final IdentityHashMap<ZombieBakedPose.Clip, Page> bakedPages = new IdentityHashMap<>();
     private static final IdentityHashMap<Shader, ShaderLayout> layouts = new IdentityHashMap<>();
@@ -66,6 +83,10 @@ public final class ZombieFramePalette {
     private static long originalOffset, originalSize;
     private static Shader activeShader;
     private static int activeBase;
+    // Page bound for the current Ahri batch, and where its last palette or baked clip starts
+    private static Page ahriPage;
+    static int ahriBase, ahriSecond;
+    static float ahriFraction;
     private static int pendingInstances;
     private static boolean drewInstances;
     private static volatile long uploads, hits, fallback, bytes, bakedDraws, runs, mergedDraws, uploadNs;
@@ -93,7 +114,9 @@ public final class ZombieFramePalette {
         if (!now.OpenGL33) return;
         if (now != context) {
             context = now;
-            java.util.Arrays.fill(pages, null);
+            java.util.Arrays.fill(streamedPages, null);
+            java.util.Arrays.fill(mappedSets, null);
+            mappedIndex = 0;
             layouts.clear();
             bakedPages.clear();
             java.util.Arrays.fill(queryStarts, 0);
@@ -101,6 +124,7 @@ public final class ZombieFramePalette {
             java.util.Arrays.fill(queryPending, false);
             queryIndex = 0;
             storage = storageAvailable();
+            mappable = storage && now.OpenGL44 && !Boolean.getBoolean("pzo.zombieLod.streamedPalette");
             if (storage) {
                 storageBinding = GL11.glGetInteger(GL43.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS) - 1;
                 capacity = Math.min(MAX_TEXELS_PER_PAGE, GL11.glGetInteger(GL43.GL_MAX_SHADER_STORAGE_BLOCK_SIZE) / BYTES_PER_TEXEL);
@@ -110,10 +134,30 @@ public final class ZombieFramePalette {
             }
         }
         active = capacity >= MAX_BONES * 4;
+        pages = active && mappable && !AhriBenchSwitches.streamedPalette ? mappedPages() : streamedPages;
         if (active && MEASURE) beginTiming();
     }
 
+    private static Page[] mappedPages() {
+        MappedPages set = mappedSets[mappedIndex];
+        if (set == null) set = mappedSets[mappedIndex] = new MappedPages();
+        if (set.fence != 0) {
+            int state = GL32.glClientWaitSync(set.fence, 0, 0L);
+            if (state != GL32.GL_ALREADY_SIGNALED && state != GL32.GL_CONDITION_SATISFIED) {
+                mappedBusy++;
+                return streamedPages;
+            }
+            GL32.glDeleteSync(set.fence);
+            set.fence = 0;
+        }
+        return set.pages;
+    }
+
     static void finish() {
+        if (pages != streamedPages && pages[0] != null && pages[0].used > 0) {
+            mappedSets[mappedIndex].fence = GL32.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            mappedIndex = (mappedIndex + 1) % MAPPED_SETS;
+        }
         if (queryIssued) {
             GL33.glQueryCounter(queryEnds[queryIndex], GL33.GL_TIMESTAMP);
             queryPending[queryIndex] = true;
@@ -126,13 +170,14 @@ public final class ZombieFramePalette {
             active = false;
             savedBinding = false;
             activeShader = null;
+            ahriPage = null;
             pageIndex = 0;
             lastSlot = null;
             palettes.clear();
             for (Page page : pages) {
                 if (page == null) break;
                 page.used = 0;
-                page.fresh = true;
+                page.fresh = page.mapped == null;
             }
         }
     }
@@ -295,6 +340,11 @@ public final class ZombieFramePalette {
             layouts.put(shader, layout);
         }
         if (layout.base < 0 || layout.blend < 0) return false;
+        return usePalette(shader, layout.base, layout.blend, matrix, slot, item, fastPose);
+    }
+
+    private static boolean usePalette(Shader shader, int base, int blend, FloatBuffer matrix, ModelSlotRenderData slot,
+            ModelInstanceRenderData item, ZombieBakedPose.Pose fastPose) {
 
         if (ZombieBakedPose.enabled()) {
             ZombieBakedPose.Pose pose = fastPose != null ? fastPose : ZombieBakedPose.pose(slot, item);
@@ -305,7 +355,7 @@ public final class ZombieFramePalette {
                     if (page != null) bakedPages.put(pose.clip(), page);
                 }
                 if (page != null) {
-                    select(shader, layout, page, pose.firstTexel(), pose.secondTexel() + 1, pose.fraction());
+                    select(shader, base, blend, page, pose.firstTexel(), pose.secondTexel() + 1, pose.fraction());
                     pose.clip().gpuReady = true;
                     bakedDraws++;
                     return true;
@@ -328,11 +378,19 @@ public final class ZombieFramePalette {
             hits++;
         }
 
-        select(shader, layout, pages[palette.page], palette.base, 0, 0f);
+        select(shader, base, blend, pages[palette.page], palette.base, 0, 0f);
         return true;
     }
 
-    private static void select(Shader shader, ShaderLayout layout, Page page, int base, int second, float fraction) {
+    private static void select(Shader shader, int baseLocation, int blendLocation, Page page, int base, int second,
+                               float fraction) {
+        if (shader == null) {
+            ahriBase = base + 1;
+            ahriSecond = second;
+            ahriFraction = fraction;
+            if (ahriPage == page) return;
+            ahriPage = page;
+        }
         if (storage) {
             if (!savedBinding) {
                 originalBuffer = GL11.glGetInteger(GL43.GL_SHADER_STORAGE_BUFFER_BINDING);
@@ -349,10 +407,76 @@ public final class ZombieFramePalette {
         } else {
             bindTexture(page.texture);
         }
-        GL20.glUniform2f(layout.blend, second, fraction);
-        GL20.glUniform1i(layout.base, base + 1);
+        // Ahri sends these itself, only when they change
+        if (shader == null) return;
+        GL20.glUniform2f(blendLocation, second, fraction);
+        GL20.glUniform1i(baseLocation, base + 1);
         activeShader = shader;
-        activeBase = layout.base;
+        activeBase = baseLocation;
+    }
+
+    static boolean activeNow() {
+        return active && !failed;
+    }
+
+    /** Ahri's linked copy of the skinned character program gets the same palette binding as the game's program. */
+    static boolean prepareAhriProgram(int program) {
+        if (failed || !GL.getCapabilities().OpenGL41 || GL20.glGetUniformLocation(program, BASE) < 0
+                || GL20.glGetUniformLocation(program, BLEND) < 0) return false;
+        if (storageAvailable()) {
+            int block = GL43.glGetProgramResourceIndex(program, GL43.GL_SHADER_STORAGE_BLOCK, BLOCK);
+            if (block < 0) return false;
+            GL43.glShaderStorageBlockBinding(program, block, GL11.glGetInteger(GL43.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS) - 1);
+        } else {
+            int location = GL20.glGetUniformLocation(program, SAMPLER);
+            if (location < 0) return false;
+            org.lwjgl.opengl.GL41.glProgramUniform1i(program, location,
+                GL11.glGetInteger(GL20.GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS) - 1);
+        }
+        return true;
+    }
+
+    static int baseLocation(int program) {
+        return GL20.glGetUniformLocation(program, BASE);
+    }
+
+    static int blendLocation(int program) {
+        return GL20.glGetUniformLocation(program, BLEND);
+    }
+
+    /**
+     * Bones for one zombie mesh Ahri draws with its bound copy of the skinned program: binds the frame palette or
+     * baked clip page and leaves base and blend in ahriBase, ahriSecond and ahriFraction, under the same rules as
+     * upload(). False means the caller uploads MatrixPalette with base 0.
+     */
+    static boolean selectAhri(int base, int blend, FloatBuffer matrix, ModelSlotRenderData slot,
+                              ModelInstanceRenderData item, ZombieBakedPose.Pose fastPose) {
+        if (!active || failed || base < 0 || blend < 0 || !(slot.character instanceof IsoZombie)
+                || (fastPose == null && (matrix == null || matrix.remaining() <= 0 || matrix.remaining() > 16 * MAX_BONES
+                    || matrix.remaining() % 16 != 0))
+                || slot.inVehicle || slot.renderToTexture || slot.IsRenderingToCard() || slot.getModelData() != slot.modelData
+                || item.softwareMesh != null || item.modelInstance.animPlayer != slot.animPlayer || item.model.tag == null) {
+            return false;
+        }
+        long start = MEASURE ? System.nanoTime() : 0L;
+        try {
+            if (usePalette(null, base, blend, matrix, slot, item, fastPose)) return true;
+        } catch (RuntimeException ex) {
+            active = false;
+            failed = true;
+            ahriPage = null;
+            restoreBinding();
+            PZOLogger.warn("[ZombieFramePalette] Buffer path disabled: " + ex);
+        } finally {
+            if (MEASURE) uploadNs += System.nanoTime() - start;
+        }
+        fallback++;
+        return false;
+    }
+
+    /** After an Ahri batch. The page is bound again for the next one; finish() puts the original binding back. */
+    static void endAhri() {
+        ahriPage = null;
     }
 
     private static Page uploadClip(ZombieBakedPose.Clip clip) {
@@ -428,10 +552,23 @@ public final class ZombieFramePalette {
             page = pages[++pageIndex];
         }
         if (page == null) {
-            page = new Page();
-            page.buffer = GL15.glGenBuffers();
+            page = pages == streamedPages ? new Page() : mappedPage();
+            if (page == null && pageIndex > 0) return null;
+            if (page == null) {
+                // No mapped memory from this driver: keep to the uploads for the rest of the session
+                mappable = false;
+                pages = streamedPages;
+                pageIndex = 0;
+                palettes.clear();
+                return append(matrix);
+            }
+            if (page.buffer == 0) page.buffer = GL15.glGenBuffers();
             if (!storage) page.texture = GL11.glGenTextures();
             pages[pageIndex] = page;
+        }
+        if (page.mapped != null) {
+            page.mapped.put(page.used * 4, matrix, matrix.position(), matrix.remaining());
+            return appended(page, texels, matrix.remaining());
         }
         int old = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         try {
@@ -448,7 +585,36 @@ public final class ZombieFramePalette {
         } finally {
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, old);
         }
-        Palette palette = new Palette(pageIndex, page.used, matrix.remaining());
+        return appended(page, texels, matrix.remaining());
+    }
+
+    private static Page mappedPage() {
+        long size = (long) capacity * BYTES_PER_TEXEL;
+        int flags = GL30.GL_MAP_WRITE_BIT | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT;
+        int old = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+        int buffer = GL15.glGenBuffers();
+        ByteBuffer memory = null;
+        try {
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, buffer);
+            GL44.glBufferStorage(GL15.GL_ARRAY_BUFFER, size, flags);
+            memory = GL30.glMapBufferRange(GL15.GL_ARRAY_BUFFER, 0L, size, flags, null);
+        } finally {
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, old);
+            if (memory == null) GL15.glDeleteBuffers(buffer);
+        }
+        if (memory == null) {
+            PZOLogger.info("[ZombieFramePalette] Mapped pages unavailable, uploading each palette instead");
+            return null;
+        }
+        Page page = new Page();
+        page.buffer = buffer;
+        page.fresh = false;
+        page.mapped = memory.order(ByteOrder.nativeOrder()).asFloatBuffer();
+        return page;
+    }
+
+    private static Palette appended(Page page, int texels, int floats) {
+        Palette palette = new Palette(pageIndex, page.used, floats);
         page.used += texels;
         uploads++;
         bytes += (long) texels * BYTES_PER_TEXEL;
@@ -515,6 +681,7 @@ public final class ZombieFramePalette {
     public static String report() {
         return "uploads " + uploads + ", shared " + hits + ", bytes " + bytes + ", baked draws " + bakedDraws
             + ", runs " + runs + ", merged draws " + mergedDraws + ", " + ZombieModelBatch.orderedReport() + ", fallback " + fallback
+            + ", mapped " + mappable + " (busy " + mappedBusy + ")"
             + ", palette CPU ns " + uploadNs + ", moving-object GPU ns " + gpuNs + ", GPU passes " + gpuPasses
             + (failed ? ", disabled" : "");
     }

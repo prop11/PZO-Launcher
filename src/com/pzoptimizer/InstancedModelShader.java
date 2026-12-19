@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
 public final class InstancedModelShader {
 
     /** Names kept as plain uniforms: the same for every zombie in a batch. */
-    static final java.util.Set<String> SHARED = java.util.Set.of("PZOModelLightInfo");
+    static final java.util.Set<String> SHARED = java.util.Set.of("PZOModelLightInfo", "PZOMoreLights");
 
     public static final class Member {
         public final String type, name;

@@ -13,7 +13,7 @@ import zombie.core.skinnedmodel.advancedanimation.AnimatedModel;
 /**
  * PalettePatch replaces both loops, and the replacements leave buffers, positions and matrices exactly as the stock
  * loops do: random palettes, the patched init() itself, null slots, a Matrix4f subclass, too little room, a count
- * past the array, and switched off.
+ * past the array, and switched off. Also checks recovery from a reused undersized shader palette.
  */
 public final class PaletteCheck {
 
@@ -72,7 +72,7 @@ public final class PaletteCheck {
             + (PaletteAgent.failure == null ? "" : ", " + PaletteAgent.failure) + ")");
         if (PaletteAgent.patched != null) {
             String text = new String(PaletteAgent.patched, java.nio.charset.StandardCharsets.ISO_8859_1);
-            report(text.contains("storeAll") && text.contains("loadAll"), "patched class calls storeAll and loadAll");
+            report(text.contains("storeAll") && text.contains("loadShaderPalette"), "patched class calls storeAll and loadShaderPalette");
         }
 
         Random r = new Random(7);
@@ -162,6 +162,29 @@ public final class PaletteCheck {
             }
         }
         report(initWrong == 0, "patched init() filled the shader's bone array exactly as stock for 200 palettes (" + initWrong + " wrong)");
+
+        // Instanced drawing can leave a shorter palette on a pooled render-data object.
+        for (boolean active : new boolean[] {true, false}) {
+            PaletteBuffers.active = active;
+            FloatBuffer oldPalette = buffer(35 * 16);
+            d.properties.SetMatrix4Array("MatrixPalette", oldPalette);
+            Matrix4f[] previous = d.properties.GetParameter("MatrixPalette").GetMatrix4Array();
+            FloatBuffer pal = buffer(36 * 64);
+            Matrix4f[] want = new Matrix4f[36];
+            for (int i = 0; i < pal.capacity() / 16; i++) {
+                Matrix4f bone = random(r);
+                bone.store(pal);
+                if (i < want.length) want[i] = bone;
+            }
+            pal.flip();
+            d.matrixPalette = pal;
+            String result = outcome(d::init);
+            Matrix4f[] live = d.properties.GetParameter("MatrixPalette").GetMatrix4Array();
+            report(previous.length == 35 && result.equals("NullPointerException") && pal.position() == 0
+                    && live.length >= want.length && fields(live, want.length).equals(fields(want, want.length)),
+                "patched init() replaces the 35-slot palette and loads all 36 requested matrices (bulk=" + active + ", " + result + ")");
+        }
+        PaletteBuffers.active = true;
 
         System.out.println(bad == 0 ? "PASS" : bad + " failed");
         System.exit(bad == 0 ? 0 : 1);

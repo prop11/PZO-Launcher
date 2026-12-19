@@ -178,7 +178,7 @@ def main():
     ap.add_argument("--cores", type=int, default=0,
                     help="pin the game to this many physical cores (with SMT siblings) to stand in for a smaller CPU")
     ap.add_argument("--start", help="x,y[,z] tile to test at instead of the save's position")
-    ap.add_argument("--plan", help="segments run in one launch: name,route,tiles,speed,dir,time,weather,threat;...")
+    ap.add_argument("--plan", help="segments run in one launch: name,route,tiles,speed,dir,time,weather,threat[,off];... (off: stockmodels+streamedpalette)")
     ap.add_argument("--heap", help="start,max heap in MB for the PZO runs, e.g. 4096,8192 (what a 16 GB PC gets)")
     ap.add_argument("--no-focus", action="store_true",
                     help="do not bring the game window to the front when it opens")

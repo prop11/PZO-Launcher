@@ -36,16 +36,49 @@ final class CharacterShadowMask {
     private int texture;
 
     CharacterShadowMask(int maxTextureSize) {
-        int highSide = HIGH_RESOLUTION * SQUARES_PER_CHUNK * CHUNKS;
-        texelsPerSquare = maxTextureSize >= highSide * Math.max(COLS, ROWS) ? HIGH_RESOLUTION : SHADER_COORDS_PER_SQUARE;
+        this(maxTextureSize >= HIGH_RESOLUTION * SQUARES_PER_CHUNK * CHUNKS * Math.max(COLS, ROWS)
+            ? HIGH_RESOLUTION : SHADER_COORDS_PER_SQUARE, true);
+    }
+
+    private CharacterShadowMask(int texelsPerSquare, boolean uploads) {
+        this.texelsPerSquare = texelsPerSquare;
         page = texelsPerSquare * SQUARES_PER_CHUNK;
         side = page * CHUNKS;
         pixels = new byte[side * side * 2];
-        upload = BufferUtils.createByteBuffer(pixels.length);
+        upload = uploads ? BufferUtils.createByteBuffer(pixels.length) : null;
+    }
+
+    /** A mask with no GL side, for stamping on a worker. */
+    static CharacterShadowMask builder(int texelsPerSquare) {
+        return new CharacterShadowMask(texelsPerSquare, false);
     }
 
     int texture() {
         return texture;
+    }
+
+    int texelsPerSquare() {
+        return texelsPerSquare;
+    }
+
+    CharShadows.Snapshot current() {
+        return current;
+    }
+
+    // One snapshot stamped and ready to upload: which chunks each level covers, and each level's padded region
+    static final class Raster {
+        final CharShadows.Snapshot snapshot;
+        final int texelsPerSquare;
+        final long[] chunkLevels = new long[CHUNKS * CHUNKS];
+        final int[] slots = new int[WORLD_LEVELS];
+        // slot, x0, y0, width, height per region
+        final java.util.ArrayList<int[]> rects = new java.util.ArrayList<>();
+        final java.util.ArrayList<byte[]> data = new java.util.ArrayList<>();
+
+        Raster(CharShadows.Snapshot snapshot, int texelsPerSquare) {
+            this.snapshot = snapshot;
+            this.texelsPerSquare = texelsPerSquare;
+        }
     }
 
     int chunkSlots(int x, int y, int minLevel) {
@@ -60,7 +93,13 @@ final class CharacterShadowMask {
 
     void update(CharShadows.Snapshot snapshot) {
         if (snapshot == current) return;
-        Arrays.fill(chunkLevels, 0);
+        apply(raster(snapshot));
+    }
+
+    // CPU only, no GL: safe on a worker with a builder mask
+    Raster raster(CharShadows.Snapshot snapshot) {
+        Raster raster = new Raster(snapshot, texelsPerSquare);
+        long[] chunkLevels = raster.chunkLevels;
         Arrays.fill(minX, CHUNKS);
         Arrays.fill(minY, CHUNKS);
         Arrays.fill(maxX, -1);
@@ -88,33 +127,46 @@ final class CharacterShadowMask {
             }
         }
 
+        int slot = 0;
+        for (long levels = activeLevels; levels != 0; levels &= levels - 1) {
+            int z = Long.numberOfTrailingZeros(levels);
+            raster.slots[z] = slot;
+            // Pad for bilinear filtering and keep RG8 rows aligned even with eight-byte unpack alignment.
+            int x0 = Math.max(0, minX[z] * page - texelsPerSquare), y0 = Math.max(0, minY[z] * page - texelsPerSquare);
+            int x1 = Math.min(side, (maxX[z] + 1) * page + texelsPerSquare);
+            int y1 = Math.min(side, (maxY[z] + 1) * page + texelsPerSquare);
+            int width = x1 - x0, bytes = width * (y1 - y0) * 2;
+            Arrays.fill(pixels, 0, bytes, (byte) 0);
+            for (int i = 0; i < snapshot.count() * stride; i += stride) {
+                if ((int) data[i + 2] - BASE_LEVEL != z) continue;
+                if (data[i + 7] < 0f) stampBox(data, i, x0, y0, x1, y1);
+                else if (data[i + 10] == CharShadows.ANIMAL) stampAnimal(data, i, x0, y0, x1, y1);
+                else stampHumanoid(data, i, x0, y0, x1, y1);
+            }
+            raster.rects.add(new int[] {slot, x0, y0, width, y1 - y0});
+            raster.data.add(Arrays.copyOf(pixels, bytes));
+            slot++;
+        }
+        return raster;
+    }
+
+    // Render thread
+    void apply(Raster raster) {
         GL13.glActiveTexture(GL13.GL_TEXTURE0 + textureUnit());
         try {
             if (texture == 0) allocateTexture();
             else GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
-            int slot = 0;
-            for (long levels = activeLevels; levels != 0; levels &= levels - 1) {
-                int z = Long.numberOfTrailingZeros(levels);
-                slots[z] = slot;
-                // Pad for bilinear filtering and keep RG8 rows aligned even with eight-byte unpack alignment.
-                int x0 = Math.max(0, minX[z] * page - texelsPerSquare), y0 = Math.max(0, minY[z] * page - texelsPerSquare);
-                int x1 = Math.min(side, (maxX[z] + 1) * page + texelsPerSquare);
-                int y1 = Math.min(side, (maxY[z] + 1) * page + texelsPerSquare);
-                int width = x1 - x0, bytes = width * (y1 - y0) * 2;
-                Arrays.fill(pixels, 0, bytes, (byte) 0);
-                for (int i = 0; i < snapshot.count() * stride; i += stride) {
-                    if ((int) data[i + 2] - BASE_LEVEL != z) continue;
-                    if (data[i + 7] < 0f) stampBox(data, i, x0, y0, x1, y1);
-                    else if (data[i + 10] == CharShadows.ANIMAL) stampAnimal(data, i, x0, y0, x1, y1);
-                    else stampHumanoid(data, i, x0, y0, x1, y1);
-                }
+            for (int r = 0; r < raster.rects.size(); r++) {
+                int[] rect = raster.rects.get(r);
+                byte[] bytes = raster.data.get(r);
                 upload.clear();
-                upload.put(pixels, 0, bytes).flip();
-                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, (slot % COLS) * side + x0, (slot / COLS) * side + y0,
-                    width, y1 - y0, GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, upload);
-                slot++;
+                upload.put(bytes).flip();
+                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, (rect[0] % COLS) * side + rect[1], (rect[0] / COLS) * side + rect[2],
+                    rect[3], rect[4], GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, upload);
             }
-            current = snapshot;
+            System.arraycopy(raster.chunkLevels, 0, chunkLevels, 0, chunkLevels.length);
+            System.arraycopy(raster.slots, 0, slots, 0, slots.length);
+            current = raster.snapshot;
         } finally {
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
         }

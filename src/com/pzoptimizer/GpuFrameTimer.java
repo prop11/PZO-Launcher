@@ -54,7 +54,7 @@ public final class GpuFrameTimer {
     }
 
     public static void displayUpdate(boolean processMessages) {
-        boolean copied = FramePresentationProbe.capture();
+        boolean copied = AhriFramePresentation.capture();
         if (!copied && !recording && !LiveProfiler.on) {
             Display.update(processMessages);
             return;
@@ -63,7 +63,7 @@ public final class GpuFrameTimer {
         Display.update(false);
         long real = System.nanoTime();
         if (processMessages) Display.processMessages();
-        long extraStart = copied ? FramePresentationProbe.present(t) : 0;
+        long extraStart = copied ? AhriFramePresentation.present(t) : 0;
         long extra = extraStart == 0 ? 0 : System.nanoTime();
         if (LiveProfiler.on) {
             // Only the render thread writes; the profiler reads the pair on the game thread

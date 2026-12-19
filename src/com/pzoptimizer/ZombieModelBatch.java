@@ -106,6 +106,11 @@ public final class ZombieModelBatch {
         return LaunchOptimization.ZOMBIE_MODEL_BATCH.enabled() && !LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled();
     }
 
+    /** True too when the game's flag can't be read. */
+    static boolean outlined(ModelSlotRenderData slot) {
+        return SlotFields.OUTLINE == null || (boolean) SlotFields.OUTLINE.get(slot);
+    }
+
     static boolean passHookEnabled() {
         return legacyEnabled() || LaunchOptimization.ZOMBIE_FRAME_PALETTE.enabled();
     }

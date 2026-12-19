@@ -39,6 +39,30 @@ public final class ShaderPatchHost {
     public static final String OFF = "off", WAITING = "waiting", APPLIED = "applied", NO_MATCH = "nomatch",
         COMPILE_FAILED = "compilefailed", CONFLICT = "conflict", UNKNOWN = "unknown";
 
+    enum AhriModelMaterial { STOCK, PZOE, UNSUPPORTED }
+
+    private static final Set<String> AHRI_MODEL_FILES = Set.of("basiceffect_static.vert", "basiceffect.frag",
+        "math.glsl", "hueshift.glsl");
+    private static final Set<String> AHRI_PZOE_PATCHES = Set.of(
+        "PZOE_MaterialsHead", "PZOE_MoreLightsHead", "PZOE_SnowCharsVHead", "PZOE_SnowCharsVStatic", "PZOE_SnowCharsFHead", "PZOE_SnowChars",
+        "PZOE_SnowClipVHead", "PZOE_SnowClipVStatic", "PZOE_SnowClipFHead", "PZOE_SnowClipFCut", "PZOE_SnowClipFBand",
+        "PZOE_WetCharsHead", "PZOE_WetChars", "PZOE_WaterlineVHead", "PZOE_WaterlineV", "PZOE_WaterlineFHead", "PZOE_Waterline",
+        "PZOE_RimLightHead", "PZOE_RimLight", "PZOE_ModelLookVHead", "PZOE_ModelLookVStatic",
+        "PZOE_ModelLightHead", "PZOE_ModelAOHead", "PZOE_WaxySkinHead", "PZOE_ModelLookPost",
+        "PZOE_GoreVHeadS", "PZOE_GoreVBodyS", "PZOE_GoreFHead", "PZOE_GoreFBody");
+    private static final Set<String> AHRI_SKINNED_FILES = Set.of("basiceffect.vert", "basiceffect.frag",
+        "math.glsl", "hueshift.glsl");
+    // The static set plus the PZOE patches that only touch the skinned vertex shader
+    private static final Set<String> AHRI_PZOE_SKINNED_PATCHES = union(AHRI_PZOE_PATCHES, Set.of(
+        "PZOE_SnowClipVSkin", "PZOE_SnowCharsVSkin", "PZOE_GoreVHead", "PZOE_GoreVFacing", "PZOE_GoreVBody",
+        "PZOE_ModelLookVSkin"));
+
+    private static Set<String> union(Set<String> first, Set<String> second) {
+        var all = new java.util.HashSet<>(first);
+        all.addAll(second);
+        return Set.copyOf(all);
+    }
+
     private static final class Patch {
         final String id;
         final Set<String> files;
@@ -56,10 +80,17 @@ public final class ShaderPatchHost {
     private static final class State {
         final Map<String, Patch> patches;
         final Map<String, String> defines;
+        final AhriModelMaterial ahriModelMaterial;
+        final AhriModelMaterial ahriSkinnedMaterial;
+        final boolean ahriSkinnedVertexPatched;
 
         State(Map<String, Patch> patches, Map<String, String> defines) {
             this.patches = patches;
             this.defines = defines;
+            this.ahriModelMaterial = classifyAhriModelMaterial(patches, AHRI_MODEL_FILES, AHRI_PZOE_PATCHES);
+            this.ahriSkinnedMaterial = classifyAhriModelMaterial(patches, AHRI_SKINNED_FILES, AHRI_PZOE_SKINNED_PATCHES);
+            this.ahriSkinnedVertexPatched = patches.values().stream()
+                .anyMatch(patch -> patch.on && patch.files.contains("basiceffect.vert"));
         }
     }
 
@@ -173,6 +204,29 @@ public final class ShaderPatchHost {
             }
         }
         return false;
+    }
+
+    static AhriModelMaterial ahriModelMaterial() {
+        return committed.ahriModelMaterial;
+    }
+
+    static boolean ahriSkinnedVertexPatched() {
+        return committed.ahriSkinnedVertexPatched;
+    }
+
+    static AhriModelMaterial ahriSkinnedMaterial() {
+        return committed.ahriSkinnedMaterial;
+    }
+
+    private static AhriModelMaterial classifyAhriModelMaterial(Map<String, Patch> patches, Set<String> files,
+                                                               Set<String> allowed) {
+        AhriModelMaterial material = AhriModelMaterial.STOCK;
+        for (Patch patch : patches.values()) {
+            if (!patch.on || Collections.disjoint(patch.files, files)) continue;
+            if (!allowed.contains(patch.id)) return AhriModelMaterial.UNSUPPORTED;
+            material = AhriModelMaterial.PZOE;
+        }
+        return material;
     }
 
     // Set on each commit, so the per-draw check is one field read

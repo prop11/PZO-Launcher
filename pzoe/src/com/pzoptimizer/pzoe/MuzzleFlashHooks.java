@@ -19,8 +19,10 @@ final class MuzzleFlashHooks {
     private static final String MODELS = "zombie/core/skinnedmodel/model/ModelSlotRenderData";
     private static final String MODEL = "zombie/core/skinnedmodel/model/Model";
     private static final String SLOT = "Lzombie/core/skinnedmodel/ModelManager$ModelSlot;";
+    private static final String MORE = "com/pzoptimizer/pzoe/MoreLights";
+    private static final String LIGHT_PICK = "zombie/core/skinnedmodel/model/ModelInstance$PlayerData";
     private static final String FLASH = "(" + CHARACTER + "I)V";
-    static final Set<String> TARGETS = Set.of(EFFECTS, PLAYER, SOUND_PACKET, HIT_PACKET, MODELS);
+    static final Set<String> TARGETS = Set.of(EFFECTS, PLAYER, SOUND_PACKET, HIT_PACKET, MODELS, LIGHT_PICK);
 
     private MuzzleFlashHooks() {}
 
@@ -33,6 +35,7 @@ final class MuzzleFlashHooks {
             case PLAYER -> patchPlayer(node);
             case SOUND_PACKET -> patchRemoteSound(node);
             case MODELS -> patchModel(node);
+            case LIGHT_PICK -> patchLightPick(node);
             default -> false;
         };
     }
@@ -103,6 +106,25 @@ final class MuzzleFlashHooks {
             if (!(insn instanceof MethodInsnNode call) || !call.owner.equals(MODEL) || !call.name.equals("setLightsInst")
                 || !call.desc.equals("(L" + MODELS + ";I)V")) continue;
             method.instructions.insertBefore(call, hookWithThis("model", "(L" + MODELS + ";)V"));
+            method.instructions.insertBefore(call, new VarInsnNode(Opcodes.ALOAD, 0));
+            method.instructions.insertBefore(call, new VarInsnNode(Opcodes.ALOAD, 1));
+            method.instructions.insertBefore(call, new MethodInsnNode(Opcodes.INVOKESTATIC, MORE, "slot",
+                "(L" + MODELS + ";" + SLOT + ")V", false));
+            return true;
+        }
+        return false;
+    }
+
+    // Math.min(lighting.resultLightCount(), 4): the 4 becomes MoreLights.limit()
+    private static boolean patchLightPick(ClassNode node) {
+        var method = AsmSupport.findMethod(node, "updateLights", "(" + CHARACTER + "Z)V");
+        if (method == null) return false;
+        for (var insn : method.instructions.toArray()) {
+            if (!(insn instanceof MethodInsnNode call) || !call.name.equals("resultLightCount")) continue;
+            var four = call.getNext();
+            if (four == null || four.getOpcode() != Opcodes.ICONST_4 || !(four.getNext() instanceof MethodInsnNode min)
+                || !min.name.equals("min") || !min.desc.equals("(II)I")) return false;
+            method.instructions.set(four, new MethodInsnNode(Opcodes.INVOKESTATIC, MORE, "limit", "()I", false));
             return true;
         }
         return false;
