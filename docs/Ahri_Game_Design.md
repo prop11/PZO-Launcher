@@ -1,6 +1,6 @@
 # Ahri Game
 
-Status: 18 December 2026. Steps 1 and 2 are written and pass their offline checks. Nothing here has run in game yet.
+Status: 18 December 2026. Steps 1 and 2 are written and pass their offline checks. Both have run in game since 20 December 2026, with no Ahri errors. What they gain against Ahri off is not measured yet.
 
 Ahri has two halves under one toggle:
 
@@ -85,13 +85,21 @@ Check: `tests/pzoepace`.
 
 ## Step 3: frame building, in this order
 
-1. **Character values written once.** `ModelSnow.initModel` is 4.4%, and 2.5% is storing every value a second time in the
-   game's property map, which Ahri's own draws don't read. Write it only for a model the game will draw itself.
-2. **Keep what hasn't changed.** See-through tiles of a chunk that hasn't changed, with the same camera step and lighting,
-   reuse last frame's list.
-3. **Moving objects on workers.** Extend the character preparation to shadows, light and the model record.
-4. **The tile pass on workers,** joined in draw order between mod drawing points.
-5. **Checks before drawing.** Newly visible chunks, trees and what's left of the lighting update.
+1. **Character values written once (written).** `ModelSnow.initModel` was 4.4%, and 2.5% of that was storing every value a
+   second time under its name in the game's property map. With Ahri on there's only the packed copy. The instanced zombie
+   batch, the one thing that reads the names, gets them filled in from it. The check that merges a zombie's identical
+   layers compares the packed copy too, or layers with different snow would have merged. Saves at most the 2.5 points.
+2. **One owner lookup per character (written).** A zombie's body, hair and clothes each looked up the same snow, water and
+   gore state. `ModelSnow.initSlot` looks it up once. Under a point.
+3. **Keep what hasn't changed.** Not started. The draw plan already skips choosing what to draw. The 6.7% left is drawing
+   each see-through tile, so this means replaying recorded draws, and that has to notice every fade, light, animation
+   and mod hook that can change a tile. About 4 points at best. Wait for an in-game profile before starting.
+4. **Moving objects on workers.** Shadows are 1.6%. The rest of the PZOE values can't just move: workers would read maps
+   that the game thread is changing.
+5. **The tile pass on workers,** joined in draw order between mod drawing points.
+6. **Checks before drawing.** Newly visible chunks, trees and what's left of the lighting update.
+
+Checks for 1 and 2: `tests/modelvalues`.
 
 Each one lands with a draw list comparison against the game (`tests/tilepass`, `tests/framecapture`).
 

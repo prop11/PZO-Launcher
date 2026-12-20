@@ -61,6 +61,8 @@ def main():
         java = args.game / "jre64" / "bin" / "java.exe"
         # The probes read media/shaders relative to the game folder, like the game does
         r = run([str(java), "--enable-native-access=ALL-UNNAMED", "-Xverify:all", "-javaagent:" + str(agent),
+                 # Its own Zomboid folder: the real one has the player's log and shader cache
+                 "-Duser.home=" + str(tmp / "home"),
                  *(["-Dpzo.ahriStream=true"] if args.stream else []), *args.java_opt,
                  "-cp", classpath, "com.pzoptimizer.OpaqueProbe", str(game_jar), str(args.pzoe_lua.resolve())],
                 cwd=args.game)

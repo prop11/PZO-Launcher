@@ -25,7 +25,7 @@ final class CrashFlag {
         String previousVersion = "";
     }
 
-    private static final String FILE_NAME = "pzo_session.txt";
+    static final String FILE_NAME = "pzo_session.txt";
 
     private CrashFlag() {}
 
@@ -74,7 +74,7 @@ final class CrashFlag {
         return st;
     }
 
-    private static boolean isAlive(String pid) {
+    static boolean isAlive(String pid) {
         try {
             long p = Long.parseLong(pid);
             return p != ProcessHandle.current().pid() && ProcessHandle.of(p).map(ProcessHandle::isAlive).orElse(false);
@@ -86,7 +86,7 @@ final class CrashFlag {
     private static void write(File flag, String state) {
         try {
             String text = "state=" + state + "\ntime=" + System.currentTimeMillis() + "\npid=" + ProcessHandle.current().pid()
-                + "\nversion=" + UpdateChecker.CURRENT_VERSION + "\n";
+                + "\nversion=" + UpdateChecker.CURRENT_VERSION + "\nahri=" + (AhriCrashGuard.isDrawing() ? 1 : 0) + "\n";
             Files.writeString(flag.toPath(), text, StandardCharsets.UTF_8);
         } catch (Throwable ignored) {}
     }

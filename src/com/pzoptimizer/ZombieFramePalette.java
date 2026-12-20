@@ -71,8 +71,9 @@ public final class ZombieFramePalette {
     private static final IdentityHashMap<Shader, ShaderLayout> layouts = new IdentityHashMap<>();
     private static final Set<ShaderProgram> palettePrograms = Collections.synchronizedSet(
         Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final String MODEL_PACK = "PZOEModelPack";
     private static final String[] LAYER_PROPERTIES = {
-        "PZOGoreData", "PZOSnowModel", "PZOWetModel", "PZOSnowClip", "PZOEModelWaterline",
+        "PZOSnowModel", "PZOWetModel", "PZOSnowClip", "PZOEModelWaterline",
         "PZOModelPos", "PZOModelLook"
     };
     private static Object lastSlot;
@@ -124,7 +125,8 @@ public final class ZombieFramePalette {
             java.util.Arrays.fill(queryPending, false);
             queryIndex = 0;
             storage = storageAvailable();
-            mappable = storage && now.OpenGL44 && !Boolean.getBoolean("pzo.zombieLod.streamedPalette");
+            mappable = storage && now.OpenGL44 && !PersistentSpriteVbo.intelIntegrated()
+                && !Boolean.getBoolean("pzo.zombieLod.streamedPalette");
             if (storage) {
                 storageBinding = GL11.glGetInteger(GL43.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS) - 1;
                 capacity = Math.min(MAX_TEXELS_PER_PAGE, GL11.glGetInteger(GL43.GL_MAX_SHADER_STORAGE_BLOCK_SIZE) / BYTES_PER_TEXEL);
@@ -246,17 +248,22 @@ public final class ZombieFramePalette {
     }
 
     private static boolean sameLayerProperties(ModelInstanceRenderData first, ModelInstanceRenderData next) {
+        if (!sameProperty(first, next, "PZOGoreData") || !sameProperty(first, next, MODEL_PACK)) return false;
+        // The pack holds all the named ones, and with Ahri on they aren't written at all
+        if (first.properties.GetParameter(MODEL_PACK) != null) return true;
         for (String key : LAYER_PROPERTIES) {
-            var a = first.properties.GetParameter(key);
-            var b = next.properties.GetParameter(key);
-            if (a == b) continue;
-            if (a == null || b == null) return false;
-            Object x = a.GetValue(), y = b.GetValue();
-            if (x instanceof float[] f && y instanceof float[] g) {
-                if (!Arrays.equals(f, g)) return false;
-            } else if (!java.util.Objects.equals(x, y)) return false;
+            if (!sameProperty(first, next, key)) return false;
         }
         return true;
+    }
+
+    private static boolean sameProperty(ModelInstanceRenderData first, ModelInstanceRenderData next, String key) {
+        var a = first.properties.GetParameter(key);
+        var b = next.properties.GetParameter(key);
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        Object x = a.GetValue(), y = b.GetValue();
+        return x instanceof float[] f && y instanceof float[] g ? Arrays.equals(f, g) : java.util.Objects.equals(x, y);
     }
 
     public static void drawMesh(ModelMesh mesh, Shader shader) {

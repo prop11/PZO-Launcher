@@ -50,6 +50,31 @@ public final class DiagnoserCheck {
             """);
         check(console, engine, List.of(crash.toFile()), Diagnoser.Verdict.PZO, "pzo_frame_jvm_crash");
 
+        // GitHub issue #104: an animal's fall, with only PZO's update wrapper on the stack
+        String fixedStep = """
+            \t\tzombie.gameStates.GameStateMachine.update(GameStateMachine.java:65)
+            \t\tcom.pzoptimizer.FixedSimulation.updateState(FixedSimulation.java:198)
+            \t\tzombie.GameWindow.logic(GameWindow.java:384)
+            """;
+        Files.writeString(console, """
+            ERROR: General      f:465> IngameState.updateInternal> Exception thrown
+            \tjava.lang.NullPointerException: Cannot invoke "zombie.core.skinnedmodel.visual.HumanVisual.setHole(zombie.characterTextures.BloodBodyPartType)" because "humanVisual" is null at BloodClothingType.addHole(BloodClothingType.java:205).
+            \tStack trace:
+            \t\tzombie.characters.IsoGameCharacter.fallenOnKnees(IsoGameCharacter.java:14936)
+            """ + fixedStep);
+        check(console, engine, List.of(), Diagnoser.Verdict.UNKNOWN, "game_animal_fall");
+
+        Files.writeString(console, """
+            ERROR: General      f:465> IngameState.updateInternal> Exception thrown
+            \tjava.lang.IllegalStateException: some other game error
+            \tStack trace:
+            """ + fixedStep);
+        check(console, engine, List.of(), Diagnoser.Verdict.UNKNOWN, "");
+
+        // a real error inside the fixed step is still PZO's
+        Files.writeString(console, fixedStep.replace("FixedSimulation.updateState(", "FixedSimulation.capture("));
+        check(console, engine, List.of(), Diagnoser.Verdict.PZO, "pzo_frame_exception");
+
         if (args.length == 3) {
             check(Path.of(args[1]), Path.of(args[2]), List.of(), Diagnoser.Verdict.UNKNOWN, "");
         }

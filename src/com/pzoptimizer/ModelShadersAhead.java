@@ -36,6 +36,9 @@ public final class ModelShadersAhead {
     private static final long HOLD_BATCH_NANOS = 40_000_000L;
     private static final java.util.Set<String> REFLECTING = java.util.Set.of("vehicle", "vehicle_multiuv", "vehicle_norandom_multiuv");
 
+    // Stands for Ahri's copies of basicEffect in the list
+    private static final Object[] AHRI = {};
+
     // "name|static" or "name" -> the game's shader
     private static final ConcurrentHashMap<String, zombie.core.skinnedmodel.shader.Shader> made = new ConcurrentHashMap<>();
 
@@ -107,6 +110,9 @@ public final class ModelShadersAhead {
                 if (!reflect && REFLECTING.contains(n)) n = n + "_noreflect";
                 add(keys, list, n, ms.isStatic());
             }
+            // Last, so the game's own pair is there to copy
+            if (LaunchOptimization.AHRI_OPAQUE_MODELS.enabled() && !AhriOpaqueModelPatch.refused) list.add(AHRI);
+            if (ShaderWarmup.active) for (int i = 0; i < ShaderVariantsAhead.count(); i++) list.add(new Object[] {i});
             hitsAtStart = ShaderCache.hits.get();
             missesAtStart = ShaderCache.misses.get();
             startNanos = System.nanoTime();
@@ -163,6 +169,17 @@ public final class ModelShadersAhead {
             List<Object[]> list = wanted;
             while (next < list.size()) {
                 Object[] w = list.get(next);
+                if (w == AHRI) {
+                    AhriOpaqueModelPass.prepareAhead(made.get(key("basicEffect", true)), made.get(key("basicEffect", false)));
+                    next++;
+                    break;
+                }
+                if (w.length == 1) {
+                    boolean compiled = ShaderVariantsAhead.draw((Integer) w[0]);
+                    if (++next >= list.size()) ShaderVariantsAhead.finish();
+                    if (compiled || System.nanoTime() >= end) break;
+                    continue;
+                }
                 String name = (String) w[0];
                 boolean isStatic = (Boolean) w[1];
                 try {

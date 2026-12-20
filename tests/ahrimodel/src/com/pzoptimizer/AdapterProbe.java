@@ -134,6 +134,7 @@ final class AdapterProbe {
         System.out.println("PASS: native and PZOE character fades preserve blending, cutoff and depth");
         verifyUniformChanges(renderer,program,tex,verts,idx,left,right,wet,dry);
         PzoeSkinProbe.check(renderer,extension,tex,idx,wet,dry);
+        if (Boolean.getBoolean("pzo.variants")) VariantProbe.run();
         ChunkKeptProbe.check(extension);
         int goreA = modelProgram(), goreB = modelProgram();
         require(goreA != goreB, "gore check needs two programs");

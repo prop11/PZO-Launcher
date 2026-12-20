@@ -11,7 +11,7 @@ import org.lwjglx.LWJGLException;
 import org.lwjglx.opengl.Display;
 import zombie.core.PerformanceSettings;
 
-/** Presents a marked GPU copy of the finished back buffer for the 2x presentation experiment. */
+/** Presents a marked GPU copy of the finished back buffer for the 2x presentation experiment. Launch flag only. */
 final class AhriFramePresentation {
     private static final String FLAG = "-pzo_frame_present_probe";
     private static final long MAX_UNCAPPED_DELAY_NS = 16_666_667L;
@@ -29,11 +29,7 @@ final class AhriFramePresentation {
     }
 
     static boolean requested() {
-        return diagnosticRequested || Configured.ENABLED;
-    }
-
-    private static final class Configured {
-        static final boolean ENABLED = LaunchOptimization.AHRI_FRAME_GENERATION.enabled() && !BenchConfig.isStockBaselineRequested();
+        return diagnosticRequested;
     }
 
     static boolean capture() {

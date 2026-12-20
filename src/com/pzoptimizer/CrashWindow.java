@@ -85,6 +85,9 @@ final class CrashWindow {
         if (!st.windowsEvents.isEmpty()) b.append("Windows crash records: ").append(st.windowsEvents.size()).append('\n');
         if (!r.alsoSeen.isEmpty()) b.append("Also seen: ").append(String.join("; ", r.alsoSeen)).append('\n');
         if (!r.advice.isEmpty()) b.append("\nWhat to do: ").append(r.advice).append('\n');
+        if (AhriCrashGuard.isHeldNow()) {
+            b.append("\nThe Ahri Renderer's drawing has been turned off so you can play. To try it again, switch its card off and on in the F10 window.\n");
+        }
         b.append('\n');
         switch (r.verdict) {
             case PZO, PZO_POSSIBLE -> b.append("Please report this so it can be fixed: click Make report file, then attach the zip to a new issue at ")

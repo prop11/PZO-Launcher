@@ -443,6 +443,28 @@ public final class ModelSnow {
         return v < 0f ? 0f : Math.min(1f, v);
     }
 
+    // One character's parts all read the same owner state, so its lookups are kept from the first part to the last
+    private static boolean inSlot;
+    private static Object slotOwner;
+    private static float[] slotSnow, slotWater, slotClip;
+
+    static boolean inSlot() {
+        return inSlot;
+    }
+
+    /** Main thread: every part of a character a worker prepared. Nothing else runs in between. */
+    static void initSlot(zombie.core.skinnedmodel.model.ModelSlotRenderData slot) {
+        inSlot = Pace.AHRI;
+        try {
+            for (var part : slot.modelData) initModel(part, part.modelInstance);
+        } finally {
+            inSlot = false;
+            slotOwner = null;
+            slotSnow = slotWater = slotClip = null;
+            GoreModel.slotDone();
+        }
+    }
+
     // Main thread, end of AnimatedModelInstanceRenderData.initModel: the instance's value, from its character or vehicle
     public static void initModel(AnimatedModel.AnimatedModelInstanceRenderData data, ModelInstance mi) {
         if ((!wanted && !GoreModel.wanted) || data == null || mi == null
@@ -455,7 +477,16 @@ public final class ModelSnow {
             GoreModel.initModel(data, mi, owner);
             if (!wanted) return;
             float a = 0f, ice = 0f, kind = 0f, wet = 0f, grime = 0f, rust = 0f;
-            float[] s = owner == null ? null : state.get(owner);
+            boolean known = inSlot && owner != null && owner == slotOwner;
+            float[] s = owner == null ? null : known ? slotSnow : state.get(owner);
+            float[] line = !waterlineWanted ? null : known ? slotWater : waterlines.get(owner);
+            float[] e = !clipWanted || owner == null ? null : known ? slotClip : clip.get(owner);
+            if (inSlot && !known) {
+                slotOwner = owner;
+                slotSnow = s;
+                slotWater = line;
+                slotClip = e;
+            }
             float scale = mi.modelScript != null && mi.modelScript.scale > 0f ? mi.modelScript.scale : 1f;
             if (owner instanceof BaseVehicle) {
                 kind = 2f;
@@ -487,17 +518,16 @@ public final class ModelSnow {
                     if (wetWanted) wet = s[3];
                 }
             }
+            named = wantsNames();
             float[] pack = packOf(data, true);
             vec(data, pack, P_SNOW, UNIFORM, a, ice, kind, scale);
             if (lookWanted) look(data, pack, mi, owner);
             if (wetWanted || wearWanted) vec(data, pack, P_WET, WET_UNIFORM, wet, grime, rust, kind);
             if (waterlineWanted) {
-                float[] line = waterlines.get(owner);
                 if (line == null) vec(data, pack, P_WATER, WATER_UNIFORM, 0f, 0f, 0f, 0f);
                 else vec(data, pack, P_WATER, WATER_UNIFORM, line[0], line[1], line[2], clock);
             }
             if (clipWanted) {
-                float[] e = owner == null ? null : clip.get(owner);
                 float y = e == null ? 0f : e[0];
                 vec(data, pack, P_CLIP, CLIP_UNIFORM, y, y > 0.005f ? 1f : 0f, 0f, 0f);
             }
@@ -574,13 +604,38 @@ public final class ModelSnow {
     }
 
     /*
-     * The same six values, also kept as one float array entry: the render thread then finds all of them with one
-     * lookup instead of six. Written next to each SetVector4 on the main thread, so it always matches the named
-     * entries; a value never set reads as absent (its flag at 24 + slot stays 0), like a missing entry. The game's
+     * The same six values as one float array entry: the render thread then finds all of them with one lookup instead
+     * of six. A value never set reads as absent (its flag at 24 + slot stays 0), like a missing entry. The game's
      * instanced buffer skips it, since no shader struct has a member by that name.
+     *
+     * With Ahri on it's the only copy: each named entry cost a map write per model per frame. The instanced zombie
+     * batch is the one reader of the names, and instance() fills them in from here.
      */
     static final String PACK = "PZOEModelPack";
     static final int P_SNOW = 0, P_WET = 1, P_CLIP = 2, P_POS = 3, P_KIND = 4, P_WATER = 5, P_MORE = 30, PACK_LENGTH = P_MORE + MoreLights.FLOATS;
+
+    private static final String[] NAMES = {UNIFORM, WET_UNIFORM, CLIP_UNIFORM, LOOK_POS, LOOK_KIND, WATER_UNIFORM};
+    private static boolean named = true;
+
+    // The game's own zombie instancing, a debug option, reads the names with no hook to fill them in
+    private static boolean wantsNames() {
+        return !Pace.AHRI || zombie.core.Core.debug && zombie.debug.DebugOptions.instance.zombieRenderInstanced.getValue();
+    }
+
+    /** Instanced zombie batch, render thread: the packed values into the zombie's own instance slot. */
+    static void instance(AnimatedModel.AnimatedModelInstanceRenderData data, zombie.core.rendering.ShaderPropertyBlock props) {
+        if (!wanted) return;
+        float[] pack = packOf(data, false);
+        if (pack == null) return;
+        for (int slot = 0; slot < NAMES.length; slot++) {
+            if (pack[24 + slot] == 0f) continue;
+            ShaderParameter p = props.GetParameter(NAMES[slot]);
+            // Not a member of the live shader
+            if (p == null) continue;
+            int v = slot * 4;
+            p.SetVector4(pack[v], pack[v + 1], pack[v + 2], pack[v + 3]);
+        }
+    }
 
     static float[] packOf(AnimatedModel.AnimatedModelInstanceRenderData data, boolean create) {
         ShaderParameter p = data.properties.GetParameter(PACK);
@@ -593,7 +648,7 @@ public final class ModelSnow {
 
     private static void vec(AnimatedModel.AnimatedModelInstanceRenderData data, float[] pack, int slot, String name,
                             float x, float y, float z, float w) {
-        data.properties.SetVector4(name, x, y, z, w);
+        if (named) data.properties.SetVector4(name, x, y, z, w);
         int at = slot * 4;
         pack[at] = x;
         pack[at + 1] = y;

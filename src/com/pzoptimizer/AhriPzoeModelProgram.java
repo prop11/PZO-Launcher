@@ -32,6 +32,7 @@ final class AhriPzoeModelProgram {
     AhriPzoeModelProgram(int source, Extension extension) {
         this.extension = extension;
         program = link(source);
+        ColdShaderTrace.name(program, "Ahri character copy");
         viewProjection = uniform("ModelViewProjection");
         transform = uniform("transform");
         scale = uniform("FinalScale");
@@ -54,6 +55,7 @@ final class AhriPzoeModelProgram {
     }
 
     void begin(Matrix4f camera, FloatBuffer matrix, float[] lights, int count, float opacity) {
+        if (ColdShaderTrace.on) ColdShaderTrace.next(program);
         GL20C.glUseProgram(program);
         if (extension != null) extension.beginAhriModelBatch(program);
         GL20C.glUniformMatrix4fv(viewProjection, false, camera.get(matrix));
@@ -131,6 +133,10 @@ final class AhriPzoeModelProgram {
         lastBase = value;
     }
 
+    int id() {
+        return program;
+    }
+
     boolean pzoe() {
         return extension != null;
     }
@@ -144,43 +150,22 @@ final class AhriPzoeModelProgram {
         return GL20C.glGetUniformLocation(program, name);
     }
 
+    // The live program's own text, linked again. Goes through the shader cache, so only the first launch compiles it
     private static int link(int source) {
         int size = GL20C.glGetProgrami(source, GL20C.GL_ATTACHED_SHADERS);
         if (size < 2) throw new IllegalStateException("PZOE model stages are unavailable");
-        int linked = GL20C.glCreateProgram();
-        if (linked == 0) throw new IllegalStateException("Could not allocate the Ahri PZOE model program");
-        boolean success = false;
         try (var stack = MemoryStack.stackPush()) {
             var count = stack.mallocInt(1);
             var stages = stack.mallocInt(size);
             GL20C.glGetAttachedShaders(source, count, stages);
-            for (int i = 0; i < count.get(0); i++) {
-                int original = stages.get(i);
-                String code = GL20C.glGetShaderSource(original);
-                if (code.isEmpty()) throw new IllegalStateException("PZOE model shader source is unavailable");
-                int shader = GL20C.glCreateShader(GL20C.glGetShaderi(original, GL20C.GL_SHADER_TYPE));
-                if (shader == 0) throw new IllegalStateException("Could not allocate an Ahri PZOE shader stage");
-                try {
-                    GL20C.glShaderSource(shader, code);
-                    GL20C.glCompileShader(shader);
-                    if (GL20C.glGetShaderi(shader, GL20C.GL_COMPILE_STATUS) == 0) {
-                        throw new IllegalStateException(GL20C.glGetShaderInfoLog(shader));
-                    }
-                    GL20C.glAttachShader(linked, shader);
-                    stages.put(i, shader);
-                } finally {
-                    GL20C.glDeleteShader(shader);
-                }
+            int[] types = new int[count.get(0)];
+            String[] sources = new String[types.length];
+            for (int i = 0; i < types.length; i++) {
+                types[i] = GL20C.glGetShaderi(stages.get(i), GL20C.GL_SHADER_TYPE);
+                sources[i] = GL20C.glGetShaderSource(stages.get(i));
+                if (sources[i].isEmpty()) throw new IllegalStateException("PZOE model shader source is unavailable");
             }
-            GL20C.glLinkProgram(linked);
-            if (GL20C.glGetProgrami(linked, GL20C.GL_LINK_STATUS) == 0) {
-                throw new IllegalStateException(GL20C.glGetProgramInfoLog(linked));
-            }
-            for (int i = 0; i < count.get(0); i++) GL20C.glDetachShader(linked, stages.get(i));
-            success = true;
-            return linked;
-        } finally {
-            if (!success) GL20C.glDeleteProgram(linked);
+            return ShaderCache.buildCopy(types, sources);
         }
     }
 }

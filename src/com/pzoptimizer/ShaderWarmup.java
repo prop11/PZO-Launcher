@@ -78,6 +78,14 @@ public final class ShaderWarmup {
         }
     }
 
+    private static final Map<String, java.lang.ref.WeakReference<zombie.core.opengl.ShaderProgram>> programs = new ConcurrentHashMap<>();
+
+    /** The game's newest program for "name|static|instanced", or null. */
+    static zombie.core.opengl.ShaderProgram made(String key) {
+        var ref = programs.get(key);
+        return ref == null ? null : ref.get();
+    }
+
     /** ShaderProgram.compile entry: note the program's name and variant. */
     public static void noteProgram(Object program) {
         if (probing || Fields.IS_STATIC == null || Fields.IS_INSTANCED == null) return;
@@ -85,7 +93,9 @@ public final class ShaderWarmup {
             zombie.core.opengl.ShaderProgram p = (zombie.core.opengl.ShaderProgram) program;
             String name = p.getName();
             if (name == null || name.isEmpty() || name.indexOf('|') >= 0) return;
-            seen.add(name + "|" + ((boolean) Fields.IS_STATIC.get(p) ? 1 : 0) + "|" + ((boolean) Fields.IS_INSTANCED.get(p) ? 1 : 0));
+            String key = name + "|" + ((boolean) Fields.IS_STATIC.get(p) ? 1 : 0) + "|" + ((boolean) Fields.IS_INSTANCED.get(p) ? 1 : 0);
+            seen.add(key);
+            programs.put(key, new java.lang.ref.WeakReference<>(p));
         } catch (Throwable ignored) {
         }
     }

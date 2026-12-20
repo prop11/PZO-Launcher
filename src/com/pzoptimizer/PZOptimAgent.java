@@ -1793,6 +1793,12 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.render/renderlast: empty inventory item draw loops skipped");
                     gc = items;
                 }
+                byte[] fall = AsmSupport.transform(gc != null ? gc : classfileBuffer, loader, "IsoGameCharacter animal fall guard",
+                    AnimalFallGuard::patchCharacter);
+                if (fall != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.fallenOnKnees/addHole: no crash when an animal lands after a fall");
+                    gc = fall;
+                }
                 return gc;
             }
             if ("zombie/MovingObjectUpdateSchedulerUpdateBucket".equals(className) && classfileBuffer != null) {

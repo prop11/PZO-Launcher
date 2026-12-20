@@ -49,7 +49,11 @@ final class ZombieProbe {
                             Field installed) throws Exception {
         String which = extension != null ? "PZOE copy, " : "stock copy, ";
         int source = PzoeSkinProbe.link("basicEffect.vert", true, new java.util.ArrayList<>(), extension != null);
+        // The first one is compiled and stored, so everything below draws with a copy made from its binary
+        long hits = ShaderCache.rawHits.get();
+        new AhriPzoeModelProgram(source, extension).close();
         var copy = new AhriPzoeModelProgram(source, extension);
+        OpaqueProbe.require(ShaderCache.isOn() && ShaderCache.rawHits.get() > hits, which + "second copy wasn't made from the stored binary");
         int vertices = GL45C.glCreateBuffers();
         GL45C.glNamedBufferData(vertices, new float[] {
             -.32f,-.5f,0, 0,0,1, 0,0, .25f,.75f,0,0, 0,1,0,0,

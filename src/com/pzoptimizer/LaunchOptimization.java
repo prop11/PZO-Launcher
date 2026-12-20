@@ -47,8 +47,7 @@ enum LaunchOptimization {
     ZOMBIE_ANIMATION_LOD("ZombieAnimationLod", "zombieAnimationLod", false),
     ZOMBIE_IMPOSTORS("ZombieImpostors", "zombieImpostors", false),
     SPRITE_QUAD_WRITER("SpriteQuadWriter", "spriteQuadWriter", false),
-    AHRI_RENDERER("AhriRenderer", "ahriRenderer", false),
-    AHRI_FRAME_GENERATION("AhriFrameGeneration", "ahriFrameGeneration", false),
+    AHRI_RENDERER("AhriRenderer", "ahriRenderer", true, true),
     SPRITE_OPENGL_BACKEND("SpriteOpenGLBackend", "spriteOpenGLBackend", false),
     CHUNK_OPENGL_BACKEND("ChunkOpenGLBackend", "chunkOpenGLBackend", false),
     AHRI_VBO_SUBMISSION("AhriVboSubmission", "ahriVboSubmission", false),
@@ -108,7 +107,7 @@ enum LaunchOptimization {
     private boolean ahriRendererPass() {
         return switch (this) {
             case SPRITE_OPENGL_BACKEND, CHUNK_OPENGL_BACKEND, AHRI_VBO_SUBMISSION, AHRI_SPRITE_PACKING,
-                 AHRI_SHADER_UNIFORMS, AHRI_OPAQUE_MODELS, AHRI_TREE_BATCHING, AHRI_GAME -> true;
+                 AHRI_SHADER_UNIFORMS, AHRI_OPAQUE_MODELS, AHRI_TREE_BATCHING -> true;
             default -> false;
         };
     }
@@ -142,13 +141,14 @@ enum LaunchOptimization {
             var enabled = EnumSet.noneOf(LaunchOptimization.class);
             boolean ahri = AHRI_RENDERER.active(PZOConfig.launchOptimization(AHRI_RENDERER));
             boolean game = AHRI_GAME.active(ahri);
+            boolean draw = ahri && !AhriCrashGuard.holds();
             for (LaunchOptimization option : values()) {
-                if (option == AHRI_FRAME_GENERATION && !ahri) continue;
                 // The Ahri card alone turns its passes on or off; only a launch property overrides one for testing
-                boolean saved = option.ahriRendererPass() ? ahri : option.followsAhriGame() ? game
+                boolean saved = option == AHRI_GAME ? game : option.ahriRendererPass() ? draw : option.followsAhriGame() ? game
                     : PZOConfig.launchOptimization(option) && (game || !option.needsAhriGame());
                 if (option.active(saved)) enabled.add(option);
             }
+            AhriCrashGuard.drawing(enabled.stream().anyMatch(LaunchOptimization::ahriRendererPass));
             return enabled;
         }
     }

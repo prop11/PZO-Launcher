@@ -655,14 +655,16 @@ public final class PzoeExtension implements Extension {
 
     @Override
     public void finishWorkerModelPreparation(Object data) {
-        var slot = (zombie.core.skinnedmodel.model.ModelSlotRenderData) data;
-        for (var part : slot.modelData) ModelSnow.initModel(part, part.modelInstance);
+        ModelSnow.initSlot((zombie.core.skinnedmodel.model.ModelSlotRenderData) data);
     }
 
     @Override
     public void instanceProperties(Object renderData, Object properties) {
         if (renderData instanceof zombie.core.skinnedmodel.advancedanimation.AnimatedModel.AnimatedModelInstanceRenderData d
-            && properties instanceof zombie.core.rendering.ShaderPropertyBlock props) GoreModel.instance(d, props);
+            && properties instanceof zombie.core.rendering.ShaderPropertyBlock props) {
+            GoreModel.instance(d, props);
+            ModelSnow.instance(d, props);
+        }
     }
 
     @Override

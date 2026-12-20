@@ -45,6 +45,8 @@ public final class PZOConfig {
     private static volatile boolean modPatchTakeover = true;
     private static volatile boolean classWarmup = true;
     private static final Map<String, Boolean> launchOptimizations = new LinkedHashMap<>();
+    // PZO version whose Ahri drawing crashed the graphics driver here, see AhriCrashGuard
+    private static String ahriHeldVersion = "";
     private static final java.util.Set<String> approvedJavaMods = new java.util.LinkedHashSet<>();
     private static final java.util.Set<String> blockedJavaMods = new java.util.LinkedHashSet<>();
     private static volatile boolean loaded = false;
@@ -101,6 +103,8 @@ public final class PZOConfig {
                         if (options.get(option.key) instanceof Boolean value) launchOptimizations.put(option.key, value);
                     }
                 }
+                String ahriHeld = extractJsonField(content, "ahri_held");
+                ahriHeldVersion = ahriHeld == null ? "" : ahriHeld;
                 String cm = extractJsonField(content, "compat_mode");
                 compatMode = ("on".equalsIgnoreCase(cm) || "off".equalsIgnoreCase(cm)) ? cm.toLowerCase() : "auto";
                 parseHashList(extractJsonField(content, "approved_java_mods"), approvedJavaMods);
@@ -118,7 +122,7 @@ public final class PZOConfig {
                 viewpointStanddownMode != null ? viewpointStanddownMode : "AUTO",
                 javaModsEnabled, fsrEnabled, powerShieldEnabled, luaCompileCache, fastLoad, gpuPrefWritten, textureHandoff, depthMapParallel, animImportCache, shaderCache, remoteCompatList, persistentSpriteVbo, requireLuaMod, luaModAutoEnableDone, crashWindow, hardwareOverride.replace("\"", "").replace("\\", ""), compatMode, preserveGc, modPatchTakeover, classWarmup, String.join(",", approvedJavaMods), String.join(",", blockedJavaMods));
             String options = ZomboidConfigMigrator.JsonMini.format(launchOptimizations).trim();
-            Files.writeString(cfg.toPath(), json.substring(0, json.length() - 1) + ",\"launch_optimizations\":" + options + "}");
+            Files.writeString(cfg.toPath(), json.substring(0, json.length() - 1) + ",\"ahri_held\":\"" + ahriHeldVersion + "\",\"launch_optimizations\":" + options + "}");
         } catch (Throwable ignored) {}
     }
 
@@ -297,6 +301,20 @@ public final class PZOConfig {
     static synchronized void setLaunchOptimization(LaunchOptimization option, boolean enabled) {
         if (launchOptimization(option) == enabled) return;
         launchOptimizations.put(option.key, enabled);
+        // Switching the card either way gives Ahri's drawing another go
+        if (option == LaunchOptimization.AHRI_RENDERER) ahriHeldVersion = "";
+        save();
+    }
+
+    static synchronized String getAhriHeldVersion() {
+        load();
+        return ahriHeldVersion;
+    }
+
+    static synchronized void setAhriHeldVersion(String version) {
+        load();
+        if (ahriHeldVersion.equals(version)) return;
+        ahriHeldVersion = version;
         save();
     }
 

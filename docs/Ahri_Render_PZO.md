@@ -4,7 +4,7 @@ Status as of 17 December 2026
 
 Ahri is PZO's OpenGL renderer for Project Zomboid Build 42. The goal is for Ahri to own render queues, shaders, GPU resource lifetimes and draw submission. Zomboid supplies the world and model data. Compatibility adapters expose the material inputs and ordering that mods depend on. Individual draws can still use the stock renderer where Ahri lacks support for their render state, shader or mod hooks.
 
-The in-game **Graphics & CPU > Ahri Renderer** card enables the experimental renderer on the next launch. **Frame Generation** is a separate, default-off control inside the card. Renderer development comes first. The frame-generation control currently runs the marked-copy presentation probe.
+Ahri is on by default since 19 December 2026. The **Graphics & CPU > Ahri Renderer** card turns it off on the next launch. Frame Generation is no longer on the card: the marked-copy presentation probe only runs with the `-pzo_frame_present_probe` launch flag.
 
 ## Implemented work
 
@@ -21,6 +21,9 @@ The in-game **Graphics & CPU > Ahri Renderer** card enables the experimental ren
 | Presentation probe | Copies the completed frame into GPU storage and schedules an extra swap | The legacy diagnostic flag still works. The renderer and nested setting were deployed locally and checked on the bundled Java runtime. The current probe presents a marked copy. [Presentation](../src/com/pzoptimizer/AhriFramePresentation.java) |
 
 ## Robustness
+
+- If the last session drew with Ahri and died in the graphics driver, or inside one of Ahri's own native calls, Ahri's drawing half stays off and the game draws its own way. Ahri Game stays on. The card and the crash window say so. It lasts until PZO is updated or the player switches the card off and on. [Crash guard](../src/com/pzoptimizer/AhriCrashGuard.java), checked by `tests/ahrigame`.
+- Intel integrated graphics never get persistently mapped buffers (issue #94), zombie palette pages included.
 
 - An error in Ahri's own model code turns the model pass off for the rest of the session and logs it once. Draws already queued for that slot are lost for one frame. Every later model draws through the stock path, and errors from the game's own draw calls still reach the game unchanged.
 - Model draws come from a per-slot pool instead of one new object per mesh. The pool keeps no game textures, mesh data or palettes alive between slots.
@@ -96,6 +99,35 @@ zoom 1 311.3/107.9, storm zoom 2 216.6/77.9. That is about 5-8% below the runs w
 were separate launches and every main-thread function was also about 7% slower, so it doesn't show what Ahri costs. The
 benchmark can now turn Ahri's character drawing off for single plan segments, so one launch can compare both.
 The changes made after this run (mapped palettes, held batches, mapped eye adaptation readback) are not measured in game.
+
+### December 20 comparison inside one launch
+
+`perf_ahri_stage3_20261218/ahri_ab_1`: one launch, 157 mods, each kind of segment twice in mirrored order. Stock means
+the game's character drawing plus the older streamed bone upload, with the rest of Ahri and PZO still on.
+
+| Scenario | Stock characters | Batch per character | Full Ahri | Full Ahri against stock |
+| --- | ---: | ---: | ---: | ---: |
+| Day, 1x | 493 | 540 | 553 (one segment) | +12% |
+| Day, 2x | 310 | 387 | 402 | +29% |
+| Night storm, 1x | 343 | 364 | 369 | +7% |
+| Night storm, 2x | 250 | 291 | 294 | +17% |
+
+The first Ahri day 1x segment is left out: it had the first-launch freezes below. 35,822,870 of 35,823,306 character
+draws went through Ahri. A comparison with the whole Ahri card off is still to do.
+
+### December 20 first-launch freezes
+
+On a launch where the shaders were new to AMD's driver, the first 35 seconds of play had 8 to 9 seconds of freezes. The
+driver finishes a program at its first draw, and again for each new mix of vertex layout (stride, offsets, arrays left
+on), alpha test, blending on or off, colour mask and target format. The PZOE-patched character shader takes about half a
+second per mix. `ShaderVariantsAhead` now draws one empty triangle per known mix on the loading screen, and Ahri's copies
+are linked there too and kept in the shader cache. A simulated first launch then had three hitches of 105 to 132 ms in
+play, for about 11 seconds more loading. The next normal launch still spent 2.3 seconds on it; later ones are not
+measured. Off: `-Dpzo.shaderVariants=false`.
+
+To repeat it: `-Dpzo.coldShaders=<new number>` makes every shader new to the driver and writes nothing to the cache.
+`-Dpzo.coldShaderTrace=true` also logs which program and state each wait belongs to (very slow).
+`tests/ahrimodel/run.py --java-opt=-Dpzo.variants=true` times the state changes offline. Only checked on an RX 7900 XTX.
 
 ## Other measurements
 

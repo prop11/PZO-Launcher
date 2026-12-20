@@ -137,6 +137,15 @@ final class EyeAdapt {
         reads++;
     }
 
+    // Intel's integrated GL drivers are shaky with persistent mapping (PZO issue #94), Arc is fine. My own copy of
+    // PersistentSpriteVbo's check: it isn't public in engines already out there
+    private static boolean intelIntegrated() {
+        String vendor = GL11.glGetString(GL11.GL_VENDOR);
+        if (vendor == null || !vendor.toLowerCase(java.util.Locale.ROOT).contains("intel")) return false;
+        String renderer = GL11.glGetString(GL11.GL_RENDERER);
+        return renderer == null || !renderer.toLowerCase(java.util.Locale.ROOT).contains("arc");
+    }
+
     // Storage can't be resized, so a new size gets a new buffer
     private static void allocate(int s, int w, int h) {
         long size = (long) w * h * 4;
@@ -148,7 +157,7 @@ final class EyeAdapt {
             held[s] = null;
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pbo[s]);
         }
-        if (GL.getCapabilities().OpenGL44) {
+        if (GL.getCapabilities().OpenGL44 && !intelIntegrated()) {
             int flags = GL30.GL_MAP_READ_BIT | GL44.GL_MAP_PERSISTENT_BIT | GL44.GL_MAP_COHERENT_BIT;
             GL44.glBufferStorage(GL21.GL_PIXEL_PACK_BUFFER, size, flags | GL44.GL_CLIENT_STORAGE_BIT);
             held[s] = GL30.glMapBufferRange(GL21.GL_PIXEL_PACK_BUFFER, 0L, size, flags, null);

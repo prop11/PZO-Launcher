@@ -321,8 +321,10 @@ public final class WorldRenderScale {
         } catch (Throwable t) {
             out = source;
         }
-        GL20C.glShaderSource(shader, out);
+        GL20C.glShaderSource(shader, COLD ? ShaderCache.cold(String.valueOf(out)) : out);
     }
+
+    private static final boolean COLD = System.getProperty("pzo.coldShaders") != null;
 
     /**
      * gl_FragCoord inside the scaled world FBO is in reduced pixels, but every game shader expects full-resolution ones
@@ -361,6 +363,7 @@ public final class WorldRenderScale {
     }
 
     public static void glUseProgram(int program) {
+        if (ColdShaderTrace.on) ColdShaderTrace.next(program);
         GL20C.glUseProgram(program);
         currentProgram = program;
         updateFragScaleUniform();

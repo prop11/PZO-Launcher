@@ -370,6 +370,15 @@ public final class GoreModel {
         return used;
     }
 
+    // Set while ModelSnow.initSlot goes through one character's parts
+    private static GoreState slotState;
+    private static Built slotBuilt;
+
+    static void slotDone() {
+        slotState = null;
+        slotBuilt = null;
+    }
+
     /** Main thread, from ModelSnow.initModel: the model's gore block, from its owner or the corpse being drawn. */
     static void initModel(AnimatedModel.AnimatedModelInstanceRenderData data, ModelInstance mi, Object owner) {
         if (!wanted || data == null || mi == null) return;
@@ -395,26 +404,10 @@ public final class GoreModel {
                     d = cache[0];
                 } else d = HIDE_DETACHED;
             } else if (g != null && mi.model != null && mi.model.tag instanceof SkinningData sd) {
-                Built bt = built.get(g);
-                if (bt == null) built.put(g, bt = new Built());
-                int stage = !GoreCore.runoffLook ? 0 : corpse == null ? g.flowStage(worldHours) : g.corpseFlowStage;
-                int effects = (GoreCore.dismemberLook ? 1 : 0) | (GoreFx.decayOn ? 2 : 0);
-                int squash = corpse == null && g.squashPart >= 0 ? squashStep(g) : 0;
-                float now = GoreCore.clock();
-                int spread = spreadKey(g, now), dry = dryStep(g, corpse != null), flinch = corpse == null ? flinchStep(g) : 0;
-                int burn = !GoreCore.charLook ? 0 : Math.min(4, Math.round(g.charred * 4f)) + (corpse == null && now - g.burningAt < 0.6f ? 5 : 0);
-                if (bt.version != g.version || bt.quality != quality || bt.flowStage != stage || bt.squash != squash || bt.effects != effects
-                    || bt.spread != spread || bt.dry != dry || bt.flinch != flinch || bt.burn != burn) {
-                    bt.burn = burn;
-                    bt.spread = spread;
-                    bt.dry = dry;
-                    bt.flinch = flinch;
-                    bt.version = g.version;
-                    bt.quality = quality;
-                    bt.flowStage = stage;
-                    bt.squash = squash;
-                    bt.effects = effects;
-                    bt.data.clear();
+                Built bt = corpse == null && g == slotState ? slotBuilt : refresh(g, corpse);
+                if (corpse == null && ModelSnow.inSlot()) {
+                    slotState = g;
+                    slotBuilt = bt;
                 }
                 Bones b = bonesOf(sd);
                 int variant = variant(mi, sd, b, g, corpse == null ? owner : null);
@@ -428,8 +421,8 @@ public final class GoreModel {
                 int slot = variant + (cloth ? 3 : 0);
                 d = cache[slot];
                 if (d == null) {
-                    cache[slot] = d = build(g, b, sd, variant, stage, cloth, dry, burn);
-                    if (squash != 0) addSquash(d, sd, b, g.squashPart, squash);
+                    cache[slot] = d = build(g, b, sd, variant, bt.flowStage, cloth, bt.dry, bt.burn);
+                    if (bt.squash != 0) addSquash(d, sd, b, g.squashPart, bt.squash);
                 }
                 g.lastSeen = com.pzoptimizer.pzoe.gore.GoreCore.clock();
             }
@@ -437,6 +430,32 @@ public final class GoreModel {
             d = ZERO;
         }
         data.properties.SetFloatArray(DATA, d);
+    }
+
+    // The record's blocks, dropped if anything they were built from has changed
+    private static Built refresh(GoreState g, GoreState corpse) {
+        Built bt = built.get(g);
+        if (bt == null) built.put(g, bt = new Built());
+        int stage = !GoreCore.runoffLook ? 0 : corpse == null ? g.flowStage(worldHours) : g.corpseFlowStage;
+        int effects = (GoreCore.dismemberLook ? 1 : 0) | (GoreFx.decayOn ? 2 : 0);
+        int squash = corpse == null && g.squashPart >= 0 ? squashStep(g) : 0;
+        float now = GoreCore.clock();
+        int spread = spreadKey(g, now), dry = dryStep(g, corpse != null), flinch = corpse == null ? flinchStep(g) : 0;
+        int burn = !GoreCore.charLook ? 0 : Math.min(4, Math.round(g.charred * 4f)) + (corpse == null && now - g.burningAt < 0.6f ? 5 : 0);
+        if (bt.version != g.version || bt.quality != quality || bt.flowStage != stage || bt.squash != squash || bt.effects != effects
+            || bt.spread != spread || bt.dry != dry || bt.flinch != flinch || bt.burn != burn) {
+            bt.burn = burn;
+            bt.spread = spread;
+            bt.dry = dry;
+            bt.flinch = flinch;
+            bt.version = g.version;
+            bt.quality = quality;
+            bt.flowStage = stage;
+            bt.squash = squash;
+            bt.effects = effects;
+            bt.data.clear();
+        }
+        return bt;
     }
 
     private static int flinchStep(GoreState g) {

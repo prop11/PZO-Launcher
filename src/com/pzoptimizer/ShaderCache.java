@@ -219,6 +219,7 @@ public final class ShaderCache {
     public static void linkProgram(int program, Object owner) {
         boolean probing = probe != null;
         boolean ok = link(program, owner);
+        if (ColdShaderTrace.on && owner instanceof zombie.core.opengl.ShaderProgram p) ColdShaderTrace.name(p.getShaderID(), p.getName());
         if (!probing) ShaderPatchHost.linked(owner, ok);
     }
 
@@ -281,6 +282,7 @@ public final class ShaderCache {
             Integer ready = pool.remove(key);
             if (ready != null) {
                 if (adopt(owner, program, ready, shaders)) {
+                    keyOf.put(ready, key);
                     for (int s : shaders) held.clear(s);
                     poolTaken.incrementAndGet();
                     return true;
@@ -288,6 +290,7 @@ public final class ShaderCache {
                 GL20C.glDeleteProgram(ready);
             }
         }
+        if (key != null) keyOf.put(program, key);
         if (key != null && stored.contains(key) && load(program, key)) {
             for (int s : shaders) held.clear(s);
             WorldRenderScale.programRelinked(program);
@@ -406,9 +409,13 @@ public final class ShaderCache {
         for (int s : shaders) {
             parts.add(GL20C.glGetShaderi(s, GL_SHADER_TYPE) + ":" + GL20C.glGetShaderSource(s));
         }
+        return key("", parts);
+    }
+
+    private static String key(String kind, List<String> parts) throws Exception {
         parts.sort(null);
         MessageDigest md = MessageDigest.getInstance("SHA-256");
-        md.update(("PZSC" + FORMAT + "|" + driverKey).getBytes(StandardCharsets.UTF_8));
+        md.update(("PZSC" + FORMAT + "|" + kind + driverKey).getBytes(StandardCharsets.UTF_8));
         for (String p : parts) {
             md.update((byte) 0);
             md.update(p.getBytes(StandardCharsets.UTF_8));
@@ -664,6 +671,8 @@ public final class ShaderCache {
      * Enhancements). Returns the linked program, or 0 after logging why not. Render thread.
      */
     public static int buildProgram(String vertex, String fragment, String what) {
+        vertex = cold(vertex);
+        fragment = cold(fragment);
         String key = null;
         if (active && usable()) {
             try {
@@ -684,6 +693,7 @@ public final class ShaderCache {
             if (load(p, key)) {
                 rawHits.incrementAndGet();
                 hitNanos.addAndGet(System.nanoTime() - start);
+                ColdShaderTrace.name(p, what);
                 return p;
             }
             GL20C.glDeleteProgram(p);
@@ -711,12 +721,98 @@ public final class ShaderCache {
         }
         if (key != null) save(p, key);
         rawMisses.incrementAndGet();
+        ColdShaderTrace.name(p, what);
         missNanos.addAndGet(System.nanoTime() - start);
         lastMissNanos = System.nanoTime();
         return p;
     }
 
+    /**
+     * A second program from the text of a live one, for Ahri's model copies. Stored like the others. Throws with the
+     * driver's message when it doesn't build. Render thread.
+     */
+    static int buildCopy(int[] types, String[] sources) {
+        String key = null;
+        if (active && usable()) {
+            try {
+                List<String> parts = new ArrayList<>(types.length);
+                for (int i = 0; i < types.length; i++) parts.add(types[i] + ":" + sources[i]);
+                key = key("copy|", parts);
+            } catch (Throwable t) {
+                key = null;
+            }
+        }
+        int p = buildCopy(types, sources, key);
+        keyOf.put(p, key);
+        return p;
+    }
+
+    private static int buildCopy(int[] types, String[] sources, String key) {
+        long start = System.nanoTime();
+        int p = GL20C.glCreateProgram();
+        if (p == 0) throw new IllegalStateException("Could not allocate a program");
+        boolean ok = false;
+        int[] shaders = new int[types.length];
+        try {
+            if (key != null && stored.contains(key)) {
+                if (load(p, key)) {
+                    rawHits.incrementAndGet();
+                    hitNanos.addAndGet(System.nanoTime() - start);
+                    ok = true;
+                    return p;
+                }
+                // A refused binary can leave the program in an odd state, so compile into a new one
+                GL20C.glDeleteProgram(p);
+                p = GL20C.glCreateProgram();
+            }
+            for (int i = 0; i < types.length; i++) {
+                int s = shaders[i] = GL20C.glCreateShader(types[i]);
+                if (s == 0) throw new IllegalStateException("Could not allocate a shader stage");
+                GL20C.glShaderSource(s, sources[i]);
+                GL20C.glCompileShader(s);
+                if (GL20C.glGetShaderi(s, GL20C.GL_COMPILE_STATUS) == 0) {
+                    throw new IllegalStateException(GL20C.glGetShaderInfoLog(s));
+                }
+                GL20C.glAttachShader(p, s);
+            }
+            if (key != null) programParameter(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
+            GL20C.glLinkProgram(p);
+            if (GL20C.glGetProgrami(p, GL_LINK_STATUS) == 0) {
+                throw new IllegalStateException(GL20C.glGetProgramInfoLog(p));
+            }
+            for (int s : shaders) GL20C.glDetachShader(p, s);
+            if (key != null) save(p, key);
+            rawMisses.incrementAndGet();
+            missNanos.addAndGet(System.nanoTime() - start);
+            ok = true;
+            return p;
+        } finally {
+            for (int s : shaders) if (s != 0) GL20C.glDeleteShader(s);
+            if (!ok) GL20C.glDeleteProgram(p);
+        }
+    }
+
+    // Program id -> its key in the cache. Ids get reused, and the newest owner of one is always right
+    private static final java.util.HashMap<Integer, String> keyOf = new java.util.HashMap<>();
+
+    /** Writes a program's binary over the stored one: the driver adds the parts it finished at the first draws. */
+    static boolean storeAgain(int program) {
+        String key = keyOf.get(program);
+        if (key == null || !active || state <= 0) return false;
+        save(program, key);
+        return true;
+    }
+
+    // -Dpzo.coldShaders=<any number>, for testing: every shader's text is new to the driver and nothing made is written
+    // to disk, so a launch behaves like the first one on a new PC
+    private static final String COLD = System.getProperty("pzo.coldShaders");
+
+    static String cold(String source) {
+        return COLD == null || source == null ? source : source + "\nfloat pzoCold" + COLD + "_" + Integer.toHexString(source.hashCode()) + "() { return " + COLD + ".0; }\n";
+    }
+
     private static void save(int program, String key) {
+        if (COLD != null) return;
         try {
             int len = GL20C.glGetProgrami(program, GL_PROGRAM_BINARY_LENGTH);
             if (len <= 0) return;

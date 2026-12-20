@@ -488,6 +488,49 @@ public final class AhriOpaqueModelPass {
         }
     }
 
+    /**
+     * Render thread, on the loading screen: links the copies play is about to need. The first time on a PC the driver
+     * takes over half a second for each one, which used to land on the first frames in the world.
+     */
+    static void prepareAhead(zombie.core.skinnedmodel.shader.Shader rigid, zombie.core.skinnedmodel.shader.Shader skinned) {
+        if (failed || running || Access.HANDLE == null || Access.FORMAT == null || !GL.getCapabilities().OpenGL45) return;
+        try {
+            AhriModelMaterial material = ShaderPatchHost.ahriModelMaterial();
+            Extension adapter = Extensions.ahriModelMaterials();
+            boolean useAdapter = material == AhriModelMaterial.PZOE;
+            if (material == AhriModelMaterial.UNSUPPORTED || (useAdapter && adapter == null) || !ready()) return;
+            long start = System.nanoTime();
+            matchCopies(useAdapter);
+            int copies = 0;
+            if (useAdapter && prepareAhead(rigid, true, adapter)) copies++;
+            if ((useAdapter || ZombieFramePalette.activeNow()) && ShaderPatchHost.ahriSkinnedMaterial() == material
+                    && prepareAhead(skinned, false, useAdapter ? adapter : null)) copies++;
+            if (copies > 0) {
+                PZOLogger.info(String.format("[Ahri] %d character shader(s) ready before play in %.0f ms", copies,
+                    (System.nanoTime() - start) / 1e6));
+            }
+        } catch (RuntimeException | LinkageError error) {
+            fail(error);
+        }
+    }
+
+    /** The finished copy for static or skinned meshes, 0 when there is none. Render thread. */
+    static int copyFor(boolean staticMesh) {
+        for (var copy : compatibilityPrograms.values()) {
+            if (copy != null && copy.skinned() != staticMesh) return copy.id();
+        }
+        return 0;
+    }
+
+    // True when a copy was made just now
+    private static boolean prepareAhead(zombie.core.skinnedmodel.shader.Shader shader, boolean staticMesh, Extension adapter) {
+        ShaderProgram program = shader == null ? null : shader.getShaderProgram();
+        Source source = program == null ? null : stockProgram(program, staticMesh);
+        if (source == null || compatibilityPrograms.containsKey(source)) return false;
+        prepareCompatibility(source, adapter);
+        return compatibilityProgram != null;
+    }
+
     private static void prepareCompatibility(Source source, Extension adapter) {
         compatibilitySource = source;
         if (compatibilityPrograms.containsKey(source)) {
