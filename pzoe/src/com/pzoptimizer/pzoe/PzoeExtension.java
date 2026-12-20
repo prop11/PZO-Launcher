@@ -42,8 +42,9 @@ public final class PzoeExtension implements Extension {
     @Override
     public void init() {
         String installedVersion = PZOEngineBridge.getVersion();
-        if (UpdateChecker.isNewerVersion("4.7", installedVersion)) {
-            throw new IllegalStateException("PZO Enhancements requires PZO 4.7 or newer, found " + installedVersion);
+        // This PZOE calls Ahri hooks that only PZO 5.0 has
+        if (UpdateChecker.isNewerVersion("5.0", installedVersion)) {
+            throw new IllegalStateException("PZO Enhancements requires PZO 5.0 or newer, found " + installedVersion);
         }
         FoliageLod.bakeWindFoliage = PixelLight::bakeWindFoliage;
         GoreFx.install();
