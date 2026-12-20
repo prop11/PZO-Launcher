@@ -22,14 +22,16 @@ import org.lwjgl.opengl.GL44;
  * brightness stays the game's.
  *
  * The brightness is read from the world image's own mipmaps (the same ones bloom uses): one small level, about 32
- * texels across the visible part, copied into a pixel buffer and read three frames later. Each copy has a fence and
- * the read waits until the GPU has passed it, so a GPU running more than three frames behind skips a read instead of
- * stalling the render thread. The buffers stay mapped (GL 4.4): mapping one per read made AMD's threaded driver finish
+ * texels across the visible part, copied into a pixel buffer 20 times a second and read once its fence has passed, so
+ * the render thread never waits on the GPU. Copying every frame cost 5% of the render thread at 500 FPS and stalled it
+ * now and then (135-220 ms on AMD), and made the flash smoothing below depend on the frame rate. The buffers stay mapped (GL 4.4): mapping one per read made AMD's threaded driver finish
  * everything queued before it, about 0.2 ms a frame in the bench. Centre-weighted log average, like a camera's metering. Render thread only.
  */
 final class EyeAdapt {
 
     private static final int RING = 3;
+    private static final long READ_EVERY_NS = 50_000_000L;
+    private static final long[] lastRequestNs = new long[4];
     private static final int TARGET = 32;
 
     private static final int[] pbo = new int[RING];
@@ -67,8 +69,17 @@ final class EyeAdapt {
         if (worldTex != 0 && rect != null && frame != lastFrame[player]) {
             lastFrame[player] = frame;
             try {
-                // Slot still in flight: keep it, try again next frame
-                if (collect()) request(worldTex, frame, player, rect);
+                drain();
+                long now = System.nanoTime();
+                if (now - lastRequestNs[player] >= READ_EVERY_NS) {
+                    // Slot still in flight: keep it, try again next frame
+                    if (!pending[slot]) {
+                        lastRequestNs[player] = now;
+                        request(worldTex, frame, player, rect);
+                    } else {
+                        readsSkipped++;
+                    }
+                }
             } catch (Throwable t) {
                 // A driver without pixel buffers just leaves the card at the game's exposure
             }
@@ -92,16 +103,18 @@ final class EyeAdapt {
         dark[p] = d < 0f ? 0f : d > 1f ? 1f : d;
     }
 
-    // The oldest buffer, written RING frames ago, read just before it's written again
-    private static boolean collect() {
-        int s = slot;
-        if (!pending[s]) return true;
+    // Every copy the GPU has finished, oldest first (slot is the oldest); stops at the first one still in flight
+    private static void drain() {
+        for (int i = 0; i < RING; i++) {
+            int s = (slot + i) % RING;
+            if (pending[s] && !collect(s)) return;
+        }
+    }
+
+    private static boolean collect(int s) {
         if (fence[s] != 0) {
             int r = GL32.glClientWaitSync(fence[s], 0, 0L);
-            if (r == GL32.GL_TIMEOUT_EXPIRED) {
-                readsSkipped++;
-                return false;
-            }
+            if (r == GL32.GL_TIMEOUT_EXPIRED) return false;
             GL32.glDeleteSync(fence[s]);
             fence[s] = 0;
         }

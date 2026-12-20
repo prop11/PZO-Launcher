@@ -83,6 +83,8 @@ public final class ShaderPatchHost {
         final AhriModelMaterial ahriModelMaterial;
         final AhriModelMaterial ahriSkinnedMaterial;
         final boolean ahriSkinnedVertexPatched;
+        // A State never changes once made, so each file's signature is worked out once. Characters ask per draw.
+        final java.util.concurrent.ConcurrentHashMap<String, String> signatures = new java.util.concurrent.ConcurrentHashMap<>();
 
         State(Map<String, Patch> patches, Map<String, String> defines) {
             this.patches = patches;
@@ -245,7 +247,11 @@ public final class ShaderPatchHost {
     private static final String INST_VERT = "basiceffect_instanced.vert", INST_FRAG = "basiceffect_instanced.frag";
 
     private static String modelSignature(State s) {
-        return signature(s, MODEL_VERT) + '\u0003' + signature(s, MODEL_FRAG);
+        String known = s.signatures.get("\u0003model");
+        if (known != null) return known;
+        String made = signature(s, MODEL_VERT) + '\u0003' + signature(s, MODEL_FRAG);
+        s.signatures.putIfAbsent("\u0003model", made);
+        return made;
     }
 
     /** The instanced character program holds the generated copy of the live basicEffect, linked. */
@@ -371,11 +377,15 @@ public final class ShaderPatchHost {
 
     // What a file's patched source depends on: the live patches touching it with their filled-in text
     private static String signature(State s, String file) {
+        String known = s.signatures.get(file);
+        if (known != null) return known;
         StringBuilder sb = new StringBuilder();
         for (Patch p : s.patches.values()) {
             if (p.on && p.files.contains(file)) sb.append(p.id).append('\u0001').append(p.find).append('\u0001').append(fill(p.replace, s.defines)).append('\u0002');
         }
-        return sb.toString();
+        String made = sb.toString();
+        s.signatures.putIfAbsent(file, made);
+        return made;
     }
 
     private static int flagPrograms(Set<String> files) {

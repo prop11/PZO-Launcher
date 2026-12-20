@@ -3,6 +3,7 @@ package com.pzoptimizer;
 import com.pzoptimizer.shaded.asm.Opcodes;
 import com.pzoptimizer.shaded.asm.tree.AbstractInsnNode;
 import com.pzoptimizer.shaded.asm.tree.ClassNode;
+import com.pzoptimizer.shaded.asm.tree.FieldInsnNode;
 import com.pzoptimizer.shaded.asm.tree.InsnList;
 import com.pzoptimizer.shaded.asm.tree.InsnNode;
 import com.pzoptimizer.shaded.asm.tree.JumpInsnNode;
@@ -46,6 +47,7 @@ public final class ModelShadersAhead {
     private static volatile int next, total;
     private static volatile boolean batchQueued;
     private static volatile long startNanos;
+    private static volatile boolean extrasDone;
     private static long hitsAtStart, missesAtStart;
     public static volatile int taken;
 
@@ -82,6 +84,47 @@ public final class ModelShadersAhead {
     static volatile boolean modelHooked;
     private static boolean retransformTried;
 
+    /**
+     * End of GameLoadingState.enter: the scripts are in, and the render thread has little to do while the loading
+     * thread reads the world. Starting here hides most of the shader work behind it. worldLoaded checks again for
+     * anything that only turned up during the load.
+     */
+    public static void loadStarted() {
+        AnimSetsAhead.loadStarted();
+        if (off || zombie.network.GameServer.server) return;
+        try {
+            ShaderWarmup.loadStarted();
+            list();
+        } catch (Throwable t) {
+            PZOLogger.warn("[ModelShadersAhead] couldn't start with the loading screen: " + t);
+        }
+    }
+
+    private static final boolean off = "false".equals(System.getProperty("pzo.shadersWithLoad"));
+
+    /** Loading thread, just before it waits for the file workers to empty (GameLoadingState$1.runInner). */
+    public static void assetsWait() {
+        AnimSetsAhead.assetsWait();
+    }
+
+    // Right after runInner sets waitForAssetLoadingToFinish2. If the workers empty first, update() clears the flag and
+    // the wait loop that follows doesn't wait at all.
+    static boolean patchAssetsWait(ClassNode node) {
+        MethodNode m = AsmSupport.findMethod(node, "runInner", "()V");
+        if (m == null) return false;
+        AbstractInsnNode at = null;
+        for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn instanceof MethodInsnNode mi && "com/pzoptimizer/ModelShadersAhead".equals(mi.owner)) return false;
+            if (insn instanceof FieldInsnNode f && f.getOpcode() == Opcodes.PUTFIELD && "waitForAssetLoadingToFinish2".equals(f.name)) {
+                if (at != null) return false;
+                at = insn;
+            }
+        }
+        if (at == null) return false;
+        m.instructions.insert(at, new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/ModelShadersAhead", "assetsWait", "()V", false));
+        return true;
+    }
+
     /** GameLoadingState.SendDone (single player, host) or Done (client): the scripts are loaded, list what to make. */
     public static void worldLoaded() {
         MissedClasses.worldLoaded();
@@ -90,6 +133,10 @@ public final class ModelShadersAhead {
         ShaderWarmup.worldLoaded();
         ZombieOutfitsAhead.worldLoaded();
         KnownMissingTextures.worldLoaded();
+        list();
+    }
+
+    private static void list() {
         if (!active || zombie.core.skinnedmodel.ModelManager.noOpenGL || busy()) return;
         // Model tends to load while another class is being patched, which leaves it stock
         if (!modelHooked && !retransformTried) {
@@ -110,6 +157,7 @@ public final class ModelShadersAhead {
                 if (!reflect && REFLECTING.contains(n)) n = n + "_noreflect";
                 add(keys, list, n, ms.isStatic());
             }
+            if (list.isEmpty() && extrasDone) return;
             // Last, so the game's own pair is there to copy
             if (LaunchOptimization.AHRI_OPAQUE_MODELS.enabled() && !AhriOpaqueModelPatch.refused) list.add(AHRI);
             if (ShaderWarmup.active) for (int i = 0; i < ShaderVariantsAhead.count(); i++) list.add(new Object[] {i});
@@ -191,6 +239,7 @@ public final class ModelShadersAhead {
                 if (System.nanoTime() >= end) break;
             }
             if (next >= list.size() && total > 0) {
+                extrasDone = true;
                 long ms = (System.nanoTime() - startNanos) / 1_000_000L;
                 PZOLogger.info("[ModelShadersAhead] " + total + " model shaders ready in " + ms + " ms ("
                     + (ShaderCache.hits.get() - hitsAtStart) + " from the shader cache, " + (ShaderCache.misses.get() - missesAtStart)
@@ -272,6 +321,18 @@ public final class ModelShadersAhead {
             if (has) continue;
             m.instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/ModelShadersAhead", "worldLoaded", "()V", false));
             n++;
+        }
+        MethodNode enter = AsmSupport.findMethod(node, "enter", "()V");
+        if (enter != null) {
+            AbstractInsnNode last = null;
+            for (AbstractInsnNode insn = enter.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() == Opcodes.RETURN) last = insn;
+                if (insn instanceof MethodInsnNode mi && "com/pzoptimizer/ModelShadersAhead".equals(mi.owner)) return n > 0;
+            }
+            if (last != null) {
+                enter.instructions.insertBefore(last, new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/ModelShadersAhead", "loadStarted", "()V", false));
+                n++;
+            }
         }
         return n > 0;
     }

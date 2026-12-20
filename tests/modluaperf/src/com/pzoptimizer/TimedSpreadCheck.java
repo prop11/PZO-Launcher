@@ -65,7 +65,6 @@ public final class TimedSpreadCheck {
 
         fire(caller, thread, "EveryHours", handlers, 0, 3);
         LuaEventPatches.enter("OnSave");
-        LuaEventPatches.exit();
         check(log(env).equals("0,1,2"), "a save runs everything still queued");
         clear(env);
 
@@ -82,12 +81,9 @@ public final class TimedSpreadCheck {
     }
 
     private static void fire(LuaCaller caller, KahluaThread thread, String event, LuaClosure[] handlers, int from, int n) {
+        // Since 4.7.2 the event name travels with each call and there is no exit
         LuaEventPatches.enter(event);
-        try {
-            for (int i = from; i < from + n; i++) LuaEventPatches.call(caller, thread, handlers[i], null);
-        } finally {
-            LuaEventPatches.exit();
-        }
+        for (int i = from; i < from + n; i++) LuaEventPatches.call(caller, thread, handlers[i], null, event);
     }
 
     private static String sequence(int from, int to) {

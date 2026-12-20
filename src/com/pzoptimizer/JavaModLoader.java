@@ -270,7 +270,7 @@ public class JavaModLoader {
                     if (child.isDirectory()) {
                         String name = child.getName().toLowerCase();
                         if (PRUNED_DIR_NAMES.contains(name) || name.startsWith("models_") || name.startsWith("anims_")) continue;
-                        scanDirectoryForJars(child, result, visitedScanDirs, 1, 10);
+                        walkForJars(child, result, visitedScanDirs);
                     } else {
                         addJar(child, result);
                     }
@@ -340,7 +340,66 @@ public class JavaModLoader {
         } catch (Throwable ignored) {}
     }
 
-    private static void scanDirectoryForJars(File dir, List<File> result, Set<String> visitedDirs, int depth, int maxDepth) {
+    // Same folders and order as scanDirectoryForJars, but the folder listing already says what each entry is, so
+    // there's no disk question per file and no full path lookup per folder. Links go the careful way.
+    static void walkForJars(File top, List<File> result, Set<String> visitedDirs) {
+        java.nio.file.Path start = top.toPath();
+        String base = getCanonicalPath(top);
+        try {
+            if (isLink(java.nio.file.Files.readAttributes(start, java.nio.file.attribute.BasicFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
+                scanDirectoryForJars(top, result, visitedDirs, 1, 10);
+                return;
+            }
+            java.nio.file.Files.walkFileTree(start, Set.of(), 10, new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                public java.nio.file.FileVisitResult preVisitDirectory(java.nio.file.Path dir, java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (!dir.equals(start)) {
+                        String name = dir.getFileName().toString().toLowerCase();
+                        if (PRUNED_DIR_NAMES.contains(name) || name.startsWith("models_") || name.startsWith("anims_")) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                        if (isLink(attrs)) {
+                            scanDirectoryForJars(dir.toFile(), result, visitedDirs, start.relativize(dir).getNameCount() + 1, 10);
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                    }
+                    String full = dir.equals(start) ? base : new File(base, start.relativize(dir).toString()).getPath();
+                    return visitedDirs.add(full) ? java.nio.file.FileVisitResult.CONTINUE : java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFile(java.nio.file.Path file, java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (isLink(attrs) && file.toFile().isDirectory()) {
+                        String name = file.getFileName().toString().toLowerCase();
+                        if (!PRUNED_DIR_NAMES.contains(name) && !name.startsWith("models_") && !name.startsWith("anims_")) {
+                            scanDirectoryForJars(file.toFile(), result, visitedDirs, start.relativize(file).getNameCount() + 1, 10);
+                        }
+                    } else if (file.toString().toLowerCase().endsWith(".jar")) {
+                        addJar(file.toFile(), result);
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path file, java.io.IOException e) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult postVisitDirectory(java.nio.file.Path dir, java.io.IOException e) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (java.io.IOException | RuntimeException e) {
+            scanDirectoryForJars(top, result, visitedDirs, 1, 10);
+        }
+    }
+
+    private static boolean isLink(java.nio.file.attribute.BasicFileAttributes attrs) {
+        return attrs.isSymbolicLink() || attrs.isOther();
+    }
+
+    static void scanDirectoryForJars(File dir, List<File> result, Set<String> visitedDirs, int depth, int maxDepth) {
         if (dir == null || !dir.exists() || depth > maxDepth) return;
 
         String cPath = getCanonicalPath(dir);

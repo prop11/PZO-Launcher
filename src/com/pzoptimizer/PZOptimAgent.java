@@ -27,7 +27,9 @@ public class PZOptimAgent {
         "zombie.core.skinnedmodel.advancedanimation.AnimState",
         "zombie.characters.Stats", "zombie.characters.WornItems.WornItems", "zombie.core.opengl.ShaderProgram",
         "zombie.core.skinnedmodel.model.Model", "zombie.core.skinnedmodel.population.OutfitManager", "zombie.network.CoopMaster",
-        "zombie.gameStates.GameLoadingState", "zombie.iso.FishSchoolManager", "zombie.iso.IsoWorld$CompScoreToPlayer", "zombie.FliesSound$ChunkLevelData",
+        "zombie.gameStates.GameLoadingState", "zombie.gameStates.GameLoadingState$1",
+        "zombie.iso.worldgen.zombie.ClosestSelectionType$1", "zombie.iso.worldgen.zombie.ClosestSelectionType$2",
+        "zombie.iso.worldgen.zombie.ClosestSelectionType$3", "zombie.iso.FishSchoolManager", "zombie.iso.IsoWorld$CompScoreToPlayer", "zombie.FliesSound$ChunkLevelData",
         "zombie.GameProfiler", "zombie.GameWindow", "zombie.Lua.Event", "zombie.Lua.LuaManager",
         "zombie.MovingObjectUpdateScheduler", "zombie.MovingObjectUpdateSchedulerUpdateBucket", "zombie.ai.ZombieGroupManager",
         "zombie.WorldSoundManager", "zombie.buildingRooms.BuildingRoomsEditor", "zombie.characters.IsoGameCharacter",
@@ -368,15 +370,19 @@ public class PZOptimAgent {
         }
 
         private static boolean containsAscii(byte[] haystack, String needle) {
-            byte[] n = needle.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-            outer:
-            for (int i = 0, max = haystack.length - n.length; i <= max; i++) {
-                for (int j = 0; j < n.length; j++) {
-                    if (haystack[i + j] != n[j]) continue outer;
-                }
-                return true;
-            }
-            return false;
+            return text(haystack).contains(needle);
+        }
+
+        // The JVM has a fast String search even before any of my code is compiled; a byte loop cost a second at start
+        private static final ThreadLocal<Object[]> LAST_TEXT = ThreadLocal.withInitial(() -> new Object[2]);
+
+        private static String text(byte[] b) {
+            Object[] last = LAST_TEXT.get();
+            if (last[0] instanceof java.lang.ref.WeakReference<?> r && r.get() == b) return (String) last[1];
+            String s = new String(b, java.nio.charset.StandardCharsets.ISO_8859_1);
+            last[0] = new java.lang.ref.WeakReference<>(b);
+            last[1] = s;
+            return s;
         }
 
         private byte[] redirectTextureFilterWrites(byte[] original) {
@@ -526,10 +532,13 @@ public class PZOptimAgent {
                             ZombieFramePalettePatch.paletteReadersInstalled = readers != null;
                             if (readers != null) draw = readers;
                         }
-                        return draw;
+                        byte[] ahead = patchModelShadersAhead(draw != null ? draw : classfileBuffer, loader);
+                        return ahead != null ? ahead : draw;
                     }
                     if (ZombieModelBatch.legacyEnabled()) {
-                        return AsmSupport.transform(classfileBuffer, loader, "zombie model batching", ZombieModelBatch::patchModel);
+                        byte[] draw = AsmSupport.transform(classfileBuffer, loader, "zombie model batching", ZombieModelBatch::patchModel);
+                        byte[] ahead = patchModelShadersAhead(draw != null ? draw : classfileBuffer, loader);
+                        return ahead != null ? ahead : draw;
                     }
                 }
                 if (ChunkOpenGLBackendPatch.COMMAND.equals(className)) {
@@ -612,6 +621,16 @@ public class PZOptimAgent {
                     return AsmSupport.transform(classfileBuffer, loader, "save repair clothing visuals", WorldSaveRepair::patchVisuals);
                 if ("zombie/iso/objects/IsoDeadBody".equals(className))
                     return AsmSupport.transform(classfileBuffer, loader, "save repair corpse clothing slots", WorldSaveRepair::patchSaveLoader);
+            }
+            if (className != null && className.startsWith("zombie/iso/worldgen/zombie/ClosestSelectionType$") && classfileBuffer != null) {
+                byte[] v = AsmSupport.transform(classfileBuffer, loader, "zombie density noise", VoronoiFast::patch);
+                if (v != null) PZOLogger.success("[PZO Agent] ASM-patched " + className.substring(className.lastIndexOf('/') + 1) + ".getClosest: two nearest points found in one pass");
+                return v;
+            }
+            if ("zombie/gameStates/GameLoadingState$1".equals(className) && classfileBuffer != null) {
+                byte[] w = AsmSupport.transform(classfileBuffer, loader, "GameLoadingState asset wait", ModelShadersAhead::patchAssetsWait);
+                if (w != null) PZOLogger.success("[PZO Agent] ASM-patched GameLoadingState loader: animal animation sets read while assets load");
+                return w;
             }
             if ("zombie/gameStates/GameLoadingState".equals(className) && classfileBuffer != null) {
                 byte[] gl = AsmSupport.transform(classfileBuffer, loader, "GameLoadingState shader bar", n -> {
@@ -994,9 +1013,13 @@ public class PZOptimAgent {
                     byte[] held = AhriHeldBatchPatch.transform(classfileBuffer, ring, loader);
                     if (held != null) ring = held;
                 }
-                if (!AhriWorldStatsPatch.wanted()) return ring;
-                byte[] counted = AhriWorldStatsPatch.transform(classfileBuffer, ring, loader);
-                return counted != null ? counted : ring;
+                if (AhriWorldStatsPatch.wanted()) {
+                    byte[] counted = AhriWorldStatsPatch.transform(classfileBuffer, ring, loader);
+                    if (counted != null) ring = counted;
+                }
+                byte[] cleared = AsmSupport.transform(ring != null ? ring : classfileBuffer, loader, "SpriteRenderer draw count clear", ModelDrawCounts::patch);
+                if (cleared != null) PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.render: model draw counts cleared only when used");
+                return cleared != null ? cleared : ring;
             }
             if ("zombie/entity/GameEntity".equals(className) && classfileBuffer != null) {
                 byte[] ge = AsmSupport.transform(classfileBuffer, loader, "GameEntity using player", UsingPlayerTrackerAsm::patchGameEntity);
@@ -1193,10 +1216,15 @@ public class PZOptimAgent {
             }
             if ("zombie/ZomboidFileSystem".equals(className) && classfileBuffer != null) {
                 byte[] fs = AsmSupport.transform(classfileBuffer, loader, "ZomboidFileSystem relative file names", RelativePathFastPatch::patch);
+                byte[] ids = AsmSupport.transform(fs != null ? fs : classfileBuffer, loader, "ZomboidFileSystem mod folder paths", RelativePathFastPatch::patchModIds);
+                if (ids != null) fs = ids;
                 if (fs != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched ZomboidFileSystem.getRelativeFile: plain file names resolved without the disk");
                 }
                 return fs;
+            }
+            if ("zombie/core/textures/ImageData".equals(className) && classfileBuffer != null) {
+                return AsmSupport.transform(classfileBuffer, loader, "ImageData mipmaps by the row", FastMipsPatch::patch);
             }
             if ("zombie/asset/FileTask_LoadPackImage".equals(className) && classfileBuffer != null
                 && TexturePackDiskCache.ENABLED) {
@@ -1238,6 +1266,11 @@ public class PZOptimAgent {
                     "com/pzoptimizer/TextureDownscaleGovernor", "runAsync", "(Lzombie/fileSystem/FileSystemImpl;Ljava/lang/Object;)I");
                 if (fsb != null) {
                     PZOLogger.success("[PZO Agent] Bytecode-patched FileSystemImpl: tagged texture loads downscaled on the file worker");
+                }
+                byte[] q = AsmSupport.transform(fsb != null ? fsb : classfileBuffer, loader, "FileSystemImpl tasks in flight", TextureHandoff::patchFileSystem);
+                if (q != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched FileSystemImpl.updateAsyncTransactions: up to 64 file tasks in flight while loading");
+                    fsb = q;
                 }
                 return fsb;
             }

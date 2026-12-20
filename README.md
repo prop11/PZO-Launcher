@@ -67,6 +67,19 @@ Stock Project Zomboid does nearly all of its per-frame work on one game thread. 
 
 ---
 
+## Ahri Renderer (new in 5.0)
+
+Ahri is PZO's own engine for drawing the world and characters, and for the busiest work on the game thread. It is on for everyone and has one switch: the **Ahri Renderer** card on the Graphics & CPU tab of the Optimiser settings (F10). The change takes effect on the next launch.
+
+* **Draws the world and characters itself**: work that hasn't changed since the last frame is reused instead of being rebuilt, and characters are drawn in batches.
+* **Spreads the work**: zombie and drawing preparation runs on the frame workers alongside the game thread.
+* **Faster loading**: shaders, animation sets and texture pages are prepared ahead and cached on disk, so later launches reach the world sooner.
+* **Safe fallback**: if the graphics driver crashes while Ahri is drawing, PZO hands drawing back to the game and says so on the card.
+
+If the picture looks wrong or the game becomes unstable, switch the card off and report it on [GitHub issues](https://github.com/prop11/PZO-Launcher/issues).
+
+---
+
 ## Render Optimizations
 
 ### High-Precision Timer & GC Tuning (`HighPrecisionTimer`)

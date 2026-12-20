@@ -14,6 +14,9 @@ import com.pzoptimizer.shaded.asm.tree.MethodNode;
  * - The render thread only uploads queued work when it wakes up for a new frame (SpriteRenderer.waitForReadyState waits
  *   on the frame states with no timeout), so a slow loading screen also means slow uploads. I give that wait a 2 ms
  *   timeout so the queue gets flushed as work comes in.
+ * - FileSystemImpl.updateAsyncTransactions starts at most 16 file tasks per game frame. A loading screen frame waits on
+ *   uploads, so the workers finished a batch and sat idle (55% of the vehicle texture phase). While loading I allow
+ *   64. The pixels they decode still wait behind the cap above.
  * Pixels, upload order and the textures themselves don't change.
  *
  * In game the vanilla 50 MB wait stays, except it no longer waits forever when the pixels never drain (see waitInGame).
@@ -149,6 +152,29 @@ public final class TextureHandoff {
     }
 
     private static boolean statsLogged;
+
+    private static final int VANILLA_TASKS = 16, LOAD_TASKS = 64;
+
+    /** Replaces both 16s in FileSystemImpl.updateAsyncTransactions: tasks in flight, and finished ones looked at. */
+    public static int tasksInFlight() {
+        return active && loading() ? LOAD_TASKS : VANILLA_TASKS;
+    }
+
+    static boolean patchFileSystem(ClassNode node) {
+        MethodNode m = AsmSupport.findMethod(node, "updateAsyncTransactions", "()V");
+        if (m == null) return false;
+        java.util.List<com.pzoptimizer.shaded.asm.tree.IntInsnNode> sixteens = new java.util.ArrayList<>();
+        for (var insn : m.instructions) {
+            if (insn instanceof com.pzoptimizer.shaded.asm.tree.IntInsnNode i && i.getOpcode() == com.pzoptimizer.shaded.asm.Opcodes.BIPUSH
+                    && i.operand == VANILLA_TASKS) sixteens.add(i);
+        }
+        if (sixteens.size() != 2) return false;
+        for (var i : sixteens) {
+            m.instructions.set(i, new com.pzoptimizer.shaded.asm.tree.MethodInsnNode(com.pzoptimizer.shaded.asm.Opcodes.INVOKESTATIC,
+                "com/pzoptimizer/TextureHandoff", "tasksInFlight", "()I", false));
+        }
+        return true;
+    }
 
     static boolean patchAssetManager(ClassNode node) {
         MethodNode m = AsmSupport.findMethod(node, "waitFileTask", "()V");

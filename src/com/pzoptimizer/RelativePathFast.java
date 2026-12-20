@@ -53,6 +53,18 @@ public final class RelativePathFast {
         return sb.toString();
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.nio.file.Path> NORMALIZED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** ZomboidFileSystem.normalizeToPath, remembered: the answer only depends on the text (and the working folder). */
+    public static java.nio.file.Path normalized(String path) {
+        java.nio.file.Path known = NORMALIZED.get(path);
+        if (known != null) return known;
+        java.nio.file.Path p = java.nio.file.Path.of(java.nio.file.Path.of(path).normalize().toAbsolutePath().normalize().toString().toLowerCase());
+        if (NORMALIZED.size() > 20000) NORMALIZED.clear();
+        NORMALIZED.put(path, p);
+        return p;
+    }
+
     private static boolean atHome(Object fs) {
         int h = home;
         if (h != 0) return h > 0;

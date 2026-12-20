@@ -16,9 +16,11 @@ public final class EyeProbe {
         float previous = Float.NaN;
         for (int[] image : images) {
             int texture = texture(image[0], image[1]);
-            for (int i = 0; i < 60; i++) {
+            // Reads go out 20 times a second, so the frames are spread over a second
+            for (int i = 0; i < 100; i++) {
                 EyeAdapt.render(location, texture, frame++, 0, new float[] {0f, 0f, 1f, 1f});
                 GL11C.glFinish();
+                Thread.sleep(10L);
             }
             float expected = (float) Math.log(Math.pow(image[1] / 255.0, 2.2) + 0.002); // average() and accept() each add .001
             float[] sent = new float[4];
@@ -34,11 +36,16 @@ public final class EyeProbe {
         for (ByteBuffer buffer : (ByteBuffer[]) held.get(null)) {
             if (buffer == null) throw new IllegalStateException("eye readback is not using mapped buffers");
         }
+        Field reads = EyeAdapt.class.getDeclaredField("reads");
+        reads.setAccessible(true);
+        long n = (long) reads.get(null);
+        // 4 images over about 4.4 s at 20 a second; every frame would be 400
+        if (n < 40 || n > 110) throw new IllegalStateException("eye readback ran " + n + " times, expected about 20 a second");
         if (GL11C.glGetInteger(GL21C.GL_PIXEL_PACK_BUFFER_BINDING) != 0) throw new IllegalStateException("pack buffer left bound");
         GL20C.glUseProgram(0);
         GL20C.glDeleteProgram(program);
         if (GL11C.glGetError() != GL11C.GL_NO_ERROR) throw new IllegalStateException("eye readback OpenGL error");
-        System.out.println("PASS: eye adaptation reads known brightness from its mapped buffers across image and size changes");
+        System.out.println("PASS: eye adaptation reads known brightness from its mapped buffers across image and size changes, 20 times a second");
     }
 
     private static int texture(int size, int grey) {

@@ -34,7 +34,7 @@ import zombie.debug.DebugOptions;
 import zombie.fileSystem.FileSystem;
 
 public final class TexturePackDiskCache {
-    static final LoadDiskCache CACHE = new LoadDiskCache("TexturePackBC3", 512L << 20, ".bc3");
+    static final LoadDiskCache CACHE = new LoadDiskCache("TexturePackBC3", budget(), ".bc3");
     static final boolean ENABLED = LaunchOptimization.TEXTURE_PACK_CACHE.enabled();
 
     private static final String OWNER = "com/pzoptimizer/TexturePackDiskCache";
@@ -52,6 +52,36 @@ public final class TexturePackDiskCache {
     private static volatile boolean failed;
 
     private TexturePackDiskCache() {}
+
+    // The game's own packs alone come to more than 512 MB, and pages that didn't fit were built and thrown away again
+    // on every launch
+    private static long budget() {
+        try {
+            if (ZomboidDir.sub("PZO").getAbsoluteFile().getParentFile().getUsableSpace() > 20L << 30) return 2048L << 20;
+        } catch (RuntimeException ignored) {}
+        return 512L << 20;
+    }
+
+    // Cached pages come off the disk faster than the render thread takes them
+    private static void waitForRoom() {
+        long end = System.nanoTime() + 3_000_000_000L;
+        while (pendingBytes() > PENDING_LIMIT * 3 / 4 && TextureHandoff.loading() && System.nanoTime() < end) {
+            try {
+                Thread.sleep(2L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private static long pendingBytes() {
+        synchronized (PREPARED) {
+            long bytes = 0;
+            for (Prepared waiting : PREPARED.values()) bytes += waiting.bytes();
+            return bytes;
+        }
+    }
 
     private record Source(FileSystem fs, String pack, String page, boolean mask, int flags) {
         ImageData load() throws Exception {
@@ -100,6 +130,7 @@ public final class TexturePackDiskCache {
         if (!s3tcConfirmed || failed || !eligible(flags) || !(input instanceof FileInputStream file)
                 || ImageFields.SOLID == null) return new ImageData(input, mask);
 
+        waitForRoom();
         long start = System.nanoTime();
         Path entry = null;
         var source = new Source(fs, pack, page, mask, flags);
@@ -295,15 +326,23 @@ public final class TexturePackDiskCache {
     }
 
     private static void write(Path file, ImageData image, byte[][] levels) {
-        CACHE.save(file, output -> {
-            output.writeInt(image.getWidth());
-            output.writeInt(image.getHeight());
-            output.writeBoolean(image.isSolid());
-            if (image.mask != null) {
-                ByteBuffer bits = ByteBuffer.allocate(image.mask.getWidth() * image.mask.getHeight() * Integer.BYTES);
-                image.mask.PutToByteBuffer(bits);
-                output.write(bits.array());
-            }
+        // Copied now: the image is gone by the time the writer gets to it
+        int width = image.getWidth(), height = image.getHeight();
+        boolean solid = image.isSolid();
+        byte[] mask = null;
+        if (image.mask != null) {
+            ByteBuffer bits = ByteBuffer.allocate(image.mask.getWidth() * image.mask.getHeight() * Integer.BYTES);
+            image.mask.PutToByteBuffer(bits);
+            mask = bits.array();
+        }
+        byte[] maskBits = mask;
+        long bytes = 13L + (mask == null ? 0 : mask.length);
+        for (byte[] level : levels) bytes += level.length;
+        CACHE.saveLater(file, bytes, output -> {
+            output.writeInt(width);
+            output.writeInt(height);
+            output.writeBoolean(solid);
+            if (maskBits != null) output.write(maskBits);
             for (byte[] level : levels) output.write(level);
         });
     }

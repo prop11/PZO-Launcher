@@ -76,6 +76,12 @@ public class PZOEntrypoint {
             launchGame(args);
             return;
         }
+        // The answer takes a third of a second; it arrives while the rest of this method works
+        java.util.concurrent.FutureTask<UpdateChecker.UpdateResult> update =
+            new java.util.concurrent.FutureTask<>(() -> UpdateChecker.checkForUpdatesSync(2500));
+        Thread updateThread = new Thread(update, "PZO-UpdateCheck");
+        updateThread.setDaemon(true);
+        updateThread.start();
         System.setProperty("pzo.optimized", "true");
         System.setProperty("pzo.target", "Build42");
         LogSpamShield.initialize();
@@ -147,6 +153,8 @@ public class PZOEntrypoint {
         ThreadPoolTuner.initialize();
         DriverOptimizer.initialize();
         AssetCachePrewarmer.startPrewarmingAsync();
+        // Older builds kept these; nothing reads them now
+        LoadDiskCache.dropOldFolders("TexturePackCache", "DepthMapCache");
         ClassWarmup.start();
         // Pull the native libs into the page cache and turn off LWJGL's vertex array bounds checks
         NativeLibraryPreloader.startPreloadingAsync();
@@ -186,7 +194,7 @@ public class PZOEntrypoint {
         boolean fullUpdateHandled = false;
         String resolvedNativeUrl = null;
         try {
-            UpdateChecker.UpdateResult ur = UpdateChecker.checkForUpdatesSync(2500);
+            UpdateChecker.UpdateResult ur = update.get(6, java.util.concurrent.TimeUnit.SECONDS);
             if (ur != null) {
                 resolvedNativeUrl = ur.dllDownloadUrl;
                 if (ur.hasUpdate) {

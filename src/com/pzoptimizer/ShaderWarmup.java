@@ -100,12 +100,27 @@ public final class ShaderWarmup {
         }
     }
 
+    /** End of GameLoadingState.enter, through ModelShadersAhead.loadStarted. */
+    static void loadStarted() {
+        worldLoaded();
+        early = true;
+    }
+
+    private static volatile boolean early;
+
     /** GameLoadingState.SendDone / Done, through ModelShadersAhead.worldLoaded. */
     static void worldLoaded() {
         if (!active || zombie.core.skinnedmodel.ModelManager.noOpenGL || !ShaderCache.active) return;
         long now = System.nanoTime();
         int ph = phase;
-        if ((ph == PROBE || ph == COMPILE) || (startedAt != 0 && now - startedAt < RESTART_GAP_NANOS)) return;
+        boolean again = early;
+        early = false;
+        // The wait on the loading screen counts from the end of the load
+        if (ph == PROBE || ph == COMPILE) {
+            startedAt = now;
+            return;
+        }
+        if (!again && startedAt != 0 && now - startedAt < RESTART_GAP_NANOS) return;
         readList();
         List<String> list = new ArrayList<>();
         for (String s : new TreeSet<>(listed)) if (!seen.contains(s)) list.add(s);

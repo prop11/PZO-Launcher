@@ -14,6 +14,21 @@ import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 final class RelativePathFastPatch {
     private RelativePathFastPatch() {}
 
+    // getModIdForFile tidies every mod's folder path again for every Lua file; RelativePathFast remembers them
+    static boolean patchModIds(ClassNode node) {
+        MethodNode m = AsmSupport.findMethod(node, "getModIdForFile", "(Ljava/lang/String;)Ljava/lang/String;");
+        if (m == null) return false;
+        int n = 0;
+        for (var insn : m.instructions.toArray()) {
+            if (insn instanceof MethodInsnNode c && c.getOpcode() == Opcodes.INVOKESTATIC && c.owner.equals(node.name)
+                    && c.name.equals("normalizeToPath") && c.desc.equals("(Ljava/lang/String;)Ljava/nio/file/Path;")) {
+                m.instructions.set(c, new MethodInsnNode(Opcodes.INVOKESTATIC, "com/pzoptimizer/RelativePathFast", "normalized", c.desc, false));
+                n++;
+            }
+        }
+        return n > 0;
+    }
+
     static boolean patch(ClassNode node) {
         MethodNode m = AsmSupport.findMethod(node, "getRelativeFile", "(Ljava/lang/String;)Ljava/lang/String;");
         if (m == null) return false;
