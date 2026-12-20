@@ -15,51 +15,29 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static java.lang.foreign.ValueLayout.JAVA_SHORT;
 
 /**
- * pzo_native.c's Windows OS calls done from Java with the foreign function API (Java 22+), so players whose DLL is
- * blocked by Smart App Control still get the timer, power throttling, MMCSS, priority, P-core and drive checks.
- * Only kernel32, winmm, ntdll and avrt are touched, all signed by Microsoft. Built with --release 22 into the same
+ * pzo_native.c's Windows queries done from Java with the foreign function API (Java 22+): CPU topology, the current
+ * timer resolution and the drive check. Only kernel32 and ntdll are touched, both signed by Microsoft. Built with --release 22 into the same
  * jar and only loaded by PZONative after a version check, so Java 17 never sees this class.
  */
 final class WinApi implements OsApi {
 
-    private static final int NORMAL_PRIORITY_CLASS = 0x20;
-    private static final int ABOVE_NORMAL_PRIORITY_CLASS = 0x8000;
-    private static final int HIGH_PRIORITY_CLASS = 0x80;
-    private static final int PROCESS_POWER_THROTTLING = 4;
     private static final int RELATION_PROCESSOR_CORE = 0;
     private static final int IOCTL_STORAGE_QUERY_PROPERTY = 0x2D1400;
     private static final int STORAGE_DEVICE_SEEK_PENALTY_PROPERTY = 7;
 
     private final Arena arena = Arena.global();
 
-    private final MethodHandle getCurrentProcess, getCurrentThread, setPriorityClass, setThreadPriority,
-        setThreadAffinityMask, setProcessInformation, setProcessWorkingSetSizeEx, globalMemoryStatusEx,
-        getLogicalProcessorInformationEx, getVolumePathNameW, createFileW, deviceIoControl, closeHandle,
-        setEnvironmentVariableW, timeBeginPeriod, timeEndPeriod, ntSetTimerResolution, ntQueryTimerResolution,
-        avSetMmThreadCharacteristicsW;
+    private final MethodHandle getLogicalProcessorInformationEx, getVolumePathNameW, createFileW, deviceIoControl,
+        closeHandle, setEnvironmentVariableW, ntQueryTimerResolution;
 
     private int physicalCores, performanceCores, logicalProcessors;
     private long pCoreMask;
-    private volatile boolean timerLocked;
-    private volatile int timerRes100ns = 156250;
 
     WinApi() {
         Linker linker = Linker.nativeLinker();
         SymbolLookup k32 = SymbolLookup.libraryLookup("kernel32.dll", arena);
-        SymbolLookup winmm = SymbolLookup.libraryLookup("winmm.dll", arena);
         SymbolLookup ntdll = SymbolLookup.libraryLookup("ntdll.dll", arena);
-        SymbolLookup avrt = SymbolLookup.libraryLookup("avrt.dll", arena);
 
-        getCurrentProcess = fn(linker, k32, "GetCurrentProcess", FunctionDescriptor.of(ADDRESS));
-        getCurrentThread = fn(linker, k32, "GetCurrentThread", FunctionDescriptor.of(ADDRESS));
-        setPriorityClass = fn(linker, k32, "SetPriorityClass", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
-        setThreadPriority = fn(linker, k32, "SetThreadPriority", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
-        setThreadAffinityMask = fn(linker, k32, "SetThreadAffinityMask", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG));
-        setProcessInformation = fn(linker, k32, "SetProcessInformation",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
-        setProcessWorkingSetSizeEx = fn(linker, k32, "SetProcessWorkingSetSizeEx",
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_LONG, JAVA_INT));
-        globalMemoryStatusEx = fn(linker, k32, "GlobalMemoryStatusEx", FunctionDescriptor.of(JAVA_INT, ADDRESS));
         getLogicalProcessorInformationEx = fn(linker, k32, "GetLogicalProcessorInformationEx",
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
         getVolumePathNameW = fn(linker, k32, "GetVolumePathNameW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
@@ -69,14 +47,8 @@ final class WinApi implements OsApi {
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
         closeHandle = fn(linker, k32, "CloseHandle", FunctionDescriptor.of(JAVA_INT, ADDRESS));
         setEnvironmentVariableW = fn(linker, k32, "SetEnvironmentVariableW", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
-        timeBeginPeriod = fn(linker, winmm, "timeBeginPeriod", FunctionDescriptor.of(JAVA_INT, JAVA_INT));
-        timeEndPeriod = fn(linker, winmm, "timeEndPeriod", FunctionDescriptor.of(JAVA_INT, JAVA_INT));
-        ntSetTimerResolution = fn(linker, ntdll, "NtSetTimerResolution",
-            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_BYTE, ADDRESS));
         ntQueryTimerResolution = fn(linker, ntdll, "NtQueryTimerResolution",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
-        avSetMmThreadCharacteristicsW = fn(linker, avrt, "AvSetMmThreadCharacteristicsW",
-            FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));
 
         // Same GPU driver hints initNative sets
         try {
@@ -93,14 +65,6 @@ final class WinApi implements OsApi {
 
     private MemorySegment wide(String s) {
         return arena.allocateFrom(s, StandardCharsets.UTF_16LE);
-    }
-
-    private MemorySegment process() throws Throwable {
-        return (MemorySegment) getCurrentProcess.invokeExact();
-    }
-
-    private MemorySegment thread() throws Throwable {
-        return (MemorySegment) getCurrentThread.invokeExact();
     }
 
     private void detectTopology() {
@@ -153,130 +117,14 @@ final class WinApi implements OsApi {
     }
 
     @Override
-    public boolean setTimerResolution(boolean enable) {
-        try {
-            if (enable) {
-                if (timeBeginPeriod != null) { int r = (int) timeBeginPeriod.invokeExact(1); }
-                if (ntSetTimerResolution != null) {
-                    try (Arena a = Arena.ofConfined()) {
-                        MemorySegment min = a.allocate(JAVA_INT), max = a.allocate(JAVA_INT), cur = a.allocate(JAVA_INT);
-                        if (ntQueryTimerResolution != null) { int r = (int) ntQueryTimerResolution.invokeExact(min, max, cur); }
-                        // "max" is the finest resolution, in 100 ns units; 5000 is 0.5 ms
-                        int finest = max.get(JAVA_INT, 0);
-                        int desired = finest > 5000 ? finest : 5000;
-                        MemorySegment actual = a.allocate(JAVA_INT);
-                        int status = (int) ntSetTimerResolution.invokeExact(desired, (byte) 1, actual);
-                        if (status == 0) {
-                            timerRes100ns = actual.get(JAVA_INT, 0);
-                            timerLocked = true;
-                            return true;
-                        }
-                    }
-                }
-                timerRes100ns = 10000;
-                timerLocked = true;
-                return true;
-            }
-            if (timeEndPeriod != null) { int r = (int) timeEndPeriod.invokeExact(1); }
-            if (ntSetTimerResolution != null && timerLocked) {
-                try (Arena a = Arena.ofConfined()) {
-                    MemorySegment actual = a.allocate(JAVA_INT);
-                    int ignored = (int) ntSetTimerResolution.invokeExact(5000, (byte) 0, actual);
-                    timerRes100ns = actual.get(JAVA_INT, 0);
-                }
-            }
-            timerLocked = false;
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    @Override
     public int timerResolution100ns() {
-        return timerRes100ns;
-    }
-
-    @Override
-    public boolean disablePowerThrottling() {
-        if (setProcessInformation == null) return false;
+        if (ntQueryTimerResolution == null) return 156250;
         try (Arena a = Arena.ofConfined()) {
-            // PROCESS_POWER_THROTTLING_STATE {Version 1, ControlMask EXECUTION_SPEED|IGNORE_TIMER_RESOLUTION, StateMask 0}
-            MemorySegment state = a.allocate(12, 4);
-            state.set(JAVA_INT, 0, 1);
-            state.set(JAVA_INT, 4, 0x1 | 0x4);
-            state.set(JAVA_INT, 8, 0);
-            return (int) setProcessInformation.invokeExact(process(), PROCESS_POWER_THROTTLING, state, 12) != 0;
+            MemorySegment min = a.allocate(JAVA_INT), max = a.allocate(JAVA_INT), cur = a.allocate(JAVA_INT);
+            if ((int) ntQueryTimerResolution.invokeExact(min, max, cur) != 0) return 156250;
+            return cur.get(JAVA_INT, 0);
         } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    @Override
-    public boolean setMmcss(String profile) {
-        if (avSetMmThreadCharacteristicsW == null) return false;
-        try (Arena a = Arena.ofConfined()) {
-            MemorySegment name = a.allocateFrom(profile == null || profile.isEmpty() ? "Games" : profile, StandardCharsets.UTF_16LE);
-            MemorySegment task = (MemorySegment) avSetMmThreadCharacteristicsW.invokeExact(name, a.allocate(JAVA_INT));
-            return task.address() != 0;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    @Override
-    public boolean setPriorityClass(int level) {
-        if (setPriorityClass == null) return false;
-        int cls = level == 2 ? HIGH_PRIORITY_CLASS : level == 0 ? NORMAL_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS;
-        try {
-            return (int) setPriorityClass.invokeExact(process(), cls) != 0;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    @Override
-    public boolean lockWorkingSet() {
-        if (setProcessWorkingSetSizeEx == null) return false;
-        try (Arena a = Arena.ofConfined()) {
-            // pzo_native.c raises the class to HIGH here too
-            setPriorityClass(2);
-            long gb = 1024L * 1024 * 1024;
-            long min = gb, max = 8 * gb;
-            MemorySegment status = a.allocate(64, 8);
-            status.set(JAVA_INT, 0, 64);
-            if (globalMemoryStatusEx != null && (int) globalMemoryStatusEx.invokeExact(status) != 0) {
-                long total = status.get(JAVA_LONG, 8);
-                min = total >= 8 * gb ? 2 * gb : 512L * 1024 * 1024;
-                max = total > 4 * gb ? total * 3 / 4 : total;
-            }
-            // Flags 0: soft limits, so the memory manager never suspends threads on a hard quota
-            return (int) setProcessWorkingSetSizeEx.invokeExact(process(), min, max, 0) != 0;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    @Override
-    public boolean optimizeCallingThread(int priorityLevel, boolean bindPCores, String mmcssProfile) {
-        try {
-            int p = priorityLevel >= 3 ? 15 : priorityLevel == 2 ? 2 : priorityLevel == 1 ? 1 : 0;
-            if (setThreadPriority != null) { int r = (int) setThreadPriority.invokeExact(thread(), p); }
-            if (bindPCores) bindCallingThreadToPCores();
-            if (mmcssProfile != null && !mmcssProfile.isEmpty()) setMmcss(mmcssProfile);
-            return true;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    @Override
-    public boolean bindCallingThreadToPCores() {
-        if (setThreadAffinityMask == null || pCoreMask == 0) return false;
-        try {
-            return (long) setThreadAffinityMask.invokeExact(thread(), pCoreMask) != 0;
-        } catch (Throwable t) {
-            return false;
+            return 156250;
         }
     }
 

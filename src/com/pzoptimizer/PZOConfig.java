@@ -16,7 +16,6 @@ public final class PZOConfig {
     private static volatile String viewpointStanddownMode = "AUTO";
     private static volatile boolean javaModsEnabled = true;
     private static volatile boolean fsrEnabled = false;
-    private static volatile boolean powerShieldEnabled = true;
     private static volatile boolean luaCompileCache = true;
     private static volatile boolean fastLoad = true;
     // Set when I added the Windows "High performance" GPU preference, so I know I can take it out again
@@ -79,7 +78,6 @@ public final class PZOConfig {
                 }
                 javaModsEnabled = !(content.contains("\"java_mods_enabled\":false") || content.contains("\"java_mods_enabled\": false"));
                 fsrEnabled = content.contains("\"fsr_enabled\":true") || content.contains("\"fsr_enabled\": true");
-                powerShieldEnabled = !(content.contains("\"power_shield\":false") || content.contains("\"power_shield\": false"));
                 luaCompileCache = !(content.contains("\"lua_compile_cache\":false") || content.contains("\"lua_compile_cache\": false"));
                 modPatchTakeover = !(content.contains("\"mod_patch_takeover\":false") || content.contains("\"mod_patch_takeover\": false"));
                 classWarmup = !(content.contains("\"class_warmup\":false") || content.contains("\"class_warmup\": false"));
@@ -116,11 +114,11 @@ public final class PZOConfig {
     public static synchronized void save() {
         try {
             File cfg = getConfigFile();
-            String json = String.format("{\"beta_opt_in\":%b,\"ignored_version\":\"%s\",\"isolate_conflicting_fps_mods\":%b,\"multithreading_notice_ack_version\":\"%s\",\"viewpoint_standdown_mode\":\"%s\",\"java_mods_enabled\":%b,\"fsr_enabled\":%b,\"power_shield\":%b,\"lua_compile_cache\":%b,\"fast_load\":%b,\"gpu_pref_written\":%b,\"texture_handoff\":%b,\"depth_map_parallel\":%b,\"anim_import_cache\":%b,\"shader_cache\":%b,\"remote_compat_list\":%b,\"persistent_sprite_vbo\":%b,\"require_lua_mod\":%b,\"lua_mod_auto_enable_done\":%b,\"crash_window\":%b,\"hardware_override\":\"%s\",\"compat_mode\":\"%s\",\"preserve_gc\":%b,\"mod_patch_takeover\":%b,\"class_warmup\":%b,\"approved_java_mods\":\"%s\",\"blocked_java_mods\":\"%s\"}",
+            String json = String.format("{\"beta_opt_in\":%b,\"ignored_version\":\"%s\",\"isolate_conflicting_fps_mods\":%b,\"multithreading_notice_ack_version\":\"%s\",\"viewpoint_standdown_mode\":\"%s\",\"java_mods_enabled\":%b,\"fsr_enabled\":%b,\"lua_compile_cache\":%b,\"fast_load\":%b,\"gpu_pref_written\":%b,\"texture_handoff\":%b,\"depth_map_parallel\":%b,\"anim_import_cache\":%b,\"shader_cache\":%b,\"remote_compat_list\":%b,\"persistent_sprite_vbo\":%b,\"require_lua_mod\":%b,\"lua_mod_auto_enable_done\":%b,\"crash_window\":%b,\"hardware_override\":\"%s\",\"compat_mode\":\"%s\",\"preserve_gc\":%b,\"mod_patch_takeover\":%b,\"class_warmup\":%b,\"approved_java_mods\":\"%s\",\"blocked_java_mods\":\"%s\"}",
                 betaOptIn, ignoredVersion != null ? ignoredVersion : "", isolateConflictingFpsMods,
                 multithreadingNoticeAckVersion != null ? multithreadingNoticeAckVersion : "",
                 viewpointStanddownMode != null ? viewpointStanddownMode : "AUTO",
-                javaModsEnabled, fsrEnabled, powerShieldEnabled, luaCompileCache, fastLoad, gpuPrefWritten, textureHandoff, depthMapParallel, animImportCache, shaderCache, remoteCompatList, persistentSpriteVbo, requireLuaMod, luaModAutoEnableDone, crashWindow, hardwareOverride.replace("\"", "").replace("\\", ""), compatMode, preserveGc, modPatchTakeover, classWarmup, String.join(",", approvedJavaMods), String.join(",", blockedJavaMods));
+                javaModsEnabled, fsrEnabled, luaCompileCache, fastLoad, gpuPrefWritten, textureHandoff, depthMapParallel, animImportCache, shaderCache, remoteCompatList, persistentSpriteVbo, requireLuaMod, luaModAutoEnableDone, crashWindow, hardwareOverride.replace("\"", "").replace("\\", ""), compatMode, preserveGc, modPatchTakeover, classWarmup, String.join(",", approvedJavaMods), String.join(",", blockedJavaMods));
             String options = ZomboidConfigMigrator.JsonMini.format(launchOptimizations).trim();
             Files.writeString(cfg.toPath(), json.substring(0, json.length() - 1) + ",\"ahri_held\":\"" + ahriHeldVersion + "\",\"launch_optimizations\":" + options + "}");
         } catch (Throwable ignored) {}
@@ -233,23 +231,6 @@ public final class PZOConfig {
         javaModsEnabled = enabled;
         save();
         PZOLogger.info("[PZO Config] Third-party Java mod loading set to: " + enabled + " (applies on next launch)");
-    }
-
-    /**
-     * Kernel QoS (timer, power throttling exemption, MMCSS, priority). Applied at launch, so changes take effect next
-     * time.
-     */
-    public static boolean isPowerShieldEnabled() {
-        load();
-        return powerShieldEnabled;
-    }
-
-    public static synchronized void setPowerShieldEnabled(boolean enabled) {
-        load();
-        if (powerShieldEnabled == enabled) return;
-        powerShieldEnabled = enabled;
-        save();
-        PZOLogger.info("[PZO Config] CPU power shield set to: " + enabled + " (applies on next launch)");
     }
 
     /** Online mod compatibility list (PZO System tab). Read at launch, before the Lua mod's settings exist. */

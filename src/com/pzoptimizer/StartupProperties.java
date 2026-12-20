@@ -1,9 +1,7 @@
 package com.pzoptimizer;
 
-/**
- * Puts the render and physics threads on P-cores, sets MMCSS "Games" scheduling and turns off Windows power throttling.
- */
-public class PowerThrottlingShield {
+/** A few JVM system properties set before the game starts, per OS. Thread priorities and pinning are left to Windows. */
+public class StartupProperties {
     public static void apply() {
         try {
             String os = System.getProperty("os.name", "").toLowerCase();
@@ -16,14 +14,12 @@ public class PowerThrottlingShield {
                 applyLinuxQoS();
             }
         } catch (Throwable t) {
-            PZOLogger.warn("PowerThrottlingShield notice: " + t.getMessage());
+            PZOLogger.warn("StartupProperties notice: " + t.getMessage());
         }
     }
 
     private static void applyWindowsQoS() {
         try {
-            PZONative.bindCallingThreadToPCores();
-
             System.setProperty("sun.awt.keepWorkingSetOnMinimize", "true");
             System.setProperty("sun.awt.erasebackgroundonresize", "false");
 
@@ -32,7 +28,7 @@ public class PowerThrottlingShield {
             System.setProperty("sun.java2d.opengl", "true");
             System.setProperty("sun.java2d.d3d", "false");
 
-            PZOLogger.success("PowerThrottlingShield active (Windows MMCSS Games QoS profile, P-Core affinity prioritized)");
+            PZOLogger.info("Startup properties set (Windows)");
         } catch (Throwable ignored) {}
     }
 
@@ -41,7 +37,7 @@ public class PowerThrottlingShield {
             System.setProperty("apple.awt.brushMetalLook", "false");
             System.setProperty("apple.awt.showGrowBox", "false");
             System.setProperty("apple.laf.useScreenMenuBar", "true");
-            PZOLogger.success("PowerThrottlingShield active (macOS AppNap idle suppression enabled)");
+            PZOLogger.info("Startup properties set (macOS)");
         } catch (Throwable ignored) {}
     }
 
@@ -49,7 +45,7 @@ public class PowerThrottlingShield {
         try {
             System.setProperty("sun.net.useExclusiveBind", "true");
             System.setProperty("java.net.preferIPv4Stack", "true");
-            PZOLogger.success("PowerThrottlingShield active (Linux / SteamOS throughput scheduler hints applied)");
+            PZOLogger.info("Startup properties set (Linux)");
         } catch (Throwable ignored) {}
     }
 }

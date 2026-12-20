@@ -209,9 +209,23 @@ public final class FrameWorkers {
         return run(count, ThreadingDiagnostics.track(phase, task));
     }
 
+    // Set by the slowdown check to see what the fork/join batches cost or save on this PC
+    static volatile boolean callerOnly;
+
     /** Runs task(0..count-1) on the workers and the calling thread; returns the first failure, or null. */
     public static Throwable run(int count, Task task) {
         if (count <= 0) return null;
+        if (callerOnly) {
+            Throwable first = null;
+            for (int i = 0; i < count; i++) {
+                try {
+                    task.run(i);
+                } catch (Throwable e) {
+                    if (first == null) first = e;
+                }
+            }
+            return first;
+        }
         if (count == 1) {
             try {
                 task.run(0);

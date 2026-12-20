@@ -21,22 +21,6 @@ public class EngineThreadGovernor {
         governorsOn = true;
 
         try {
-            if (PZONative.hasOsAccess() && PZOConfig.isPowerShieldEnabled()) {
-                PZONative.lockTimerResolution(true); // 0.5 ms timer resolution
-                PZONative.exemptFromPowerThrottling(); // opt out of Windows 11 EcoQoS
-                if (PZONative.isLowCoreCpu()) {
-                    PZONative.setPriorityLevel(0);
-                    PZOLogger.info("[EngineThreadGovernor] Low core count CPU: process left at NORMAL_PRIORITY_CLASS");
-                } else {
-                    PZONative.setPriorityLevel(2); // HIGH_PRIORITY_CLASS
-                    PZOLogger.success("[EngineThreadGovernor] Process set to HIGH_PRIORITY_CLASS");
-                }
-            }
-        } catch (Throwable t) {
-            PZOLogger.warn("[EngineThreadGovernor] Process lock notice: " + t.getMessage());
-        }
-
-        try {
             GCLauncherOptimizer.tuneLauncherGcIfBeneficial();
         } catch (Throwable ignored) {}
 
@@ -121,7 +105,7 @@ public class EngineThreadGovernor {
         }
     }
 
-    /** Applies the native scheduler boost on the render thread, through its invoke queue. */
+    /** Names the render thread, through its invoke queue. */
     private static void tryHookRenderThread() {
         try {
             Class<?> renderThreadClass = Class.forName("zombie.core.opengl.RenderThread");
@@ -133,15 +117,6 @@ public class EngineThreadGovernor {
                 Method queueMethod = renderThreadClass.getMethod("queueInvokeOnRenderContext", Runnable.class);
                 queueMethod.invoke(null, (Runnable) () -> {
                     try {
-                        if (PZONative.hasOsAccess()) {
-                            try {
-                                boolean lowCore = PZONative.isLowCoreCpu();
-                                PZONative.tuneCallingThread(2, true, lowCore ? "" : "Games");
-                                PZOLogger.success("[EngineThreadGovernor] RenderThread successfully optimized: Priority HIGHEST | " + (lowCore ? "MMCSS skipped (low core count)" : "MMCSS Games") + " | P-Core Affinity");
-                            } catch (Throwable t) {
-                                PZOLogger.warn("[EngineThreadGovernor] RenderThread native optimization notice: " + t.getMessage());
-                            }
-                        }
                         Thread.currentThread().setName("PZO-RenderThread");
                     } catch (Throwable t) {
                         PZOLogger.warn("[EngineThreadGovernor] RenderThread hook notice: " + t.getMessage());
@@ -153,7 +128,7 @@ public class EngineThreadGovernor {
 
     private static volatile boolean mainThreadPacerHooked = false;
 
-    /** Same for the main thread, plus the mainThreadLoop wrapper. */
+    /** Names the main thread and puts the mainThreadLoop wrapper in. */
     private static void tryHookMainThread() {
         try {
             Class<?> mainThreadClass = Class.forName("zombie.MainThread");
@@ -165,15 +140,6 @@ public class EngineThreadGovernor {
                 Method queueMethod = mainThreadClass.getMethod("queueInvokeOnMainThread", Runnable.class);
                 queueMethod.invoke(null, (Runnable) () -> {
                     try {
-                        if (PZONative.hasOsAccess()) {
-                            try {
-                                boolean lowCore = PZONative.isLowCoreCpu();
-                                PZONative.tuneCallingThread(1, true, lowCore ? "" : "Games");
-                                PZOLogger.success("[EngineThreadGovernor] MainThread successfully optimized: Priority ABOVE_NORMAL | " + (lowCore ? "MMCSS skipped (low core count)" : "MMCSS Games") + " | P-Core Affinity");
-                            } catch (Throwable t) {
-                                PZOLogger.warn("[EngineThreadGovernor] MainThread native optimization notice: " + t.getMessage());
-                            }
-                        }
                         Thread.currentThread().setName("PZO-MainSimulationThread");
                     } catch (Throwable t) {
                         PZOLogger.warn("[EngineThreadGovernor] MainThread hook notice: " + t.getMessage());
@@ -280,6 +246,7 @@ public class EngineThreadGovernor {
                 if (BenchmarkHarness.isActive()) {
                     BenchmarkHarness.tick();
                 }
+                if (SlowCheckState.ticking) SlowCheck.tick();
                 if (benchmarkOnly || (!governorsOn && !LiveProfiler.on)) return;
                 try {
                     ensureReflection();

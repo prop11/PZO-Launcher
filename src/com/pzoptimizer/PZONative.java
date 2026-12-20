@@ -170,28 +170,6 @@ public class PZONative {
         try {
             boolean avx2 = hasAvx2();
             CompatMode.noteNativeAvx2(avx2);
-            boolean compat = CompatMode.isActive();
-
-            // The JAVA tab's CPU power shield switch, read at launch
-            boolean shield = PZOConfig.isPowerShieldEnabled();
-            boolean powerShield = false;
-            if (shield) powerShield = exemptFromPowerThrottling();
-
-            boolean timerLock = false;
-            if (shield) timerLock = lockTimerResolution(true);
-
-            boolean lowCore = isLowCoreCpu();
-            boolean mmcss = false;
-            boolean prio = false;
-            if (!shield) {
-                PZOLogger.info("[PZONative] CPU power shield switched off in the JAVA tab: timer, power throttling, MMCSS and priority left as stock.");
-            } else if (!lowCore && !compat) {
-                mmcss = joinMmcss("Games");
-                prio = setPriorityLevel(1);
-            } else {
-                PZOLogger.info("[PZONative] " + (compat ? "Compatibility mode" : "Low core count CPU")
-                    + ": skipping MMCSS and raised process priority.");
-            }
 
             int physCores = physicalCores();
             int pCores = performanceCores();
@@ -205,13 +183,8 @@ public class PZONative {
                 "[PZONative] Hardware Governor Active (%s): CPU [%d Physical | %d P-Cores | %d Threads] Mask: 0x%X",
                 osAccessRoute(), physCores, pCores, logProc, pCoreMask
             ));
-            PZOLogger.success(String.format(
-                "[PZONative] Kernel QoS Active: Timer: %.2fms (Status: %s) | PowerThrottling Disabled: %s | MMCSS: %s | AVX2: %s",
-                timerMs, timerLock ? "LOCKED" : "FALLBACK",
-                powerShield ? "SUCCESS" : "N/A",
-                mmcss ? "ACTIVE" : "N/A",
-                avx2 ? "ENABLED" : "DISABLED"
-            ));
+            PZOLogger.info(String.format("[PZONative] System timer %.2f ms (left as the game and Windows set it) | AVX2: %s",
+                timerMs, avx2 ? "ENABLED" : "DISABLED"));
         } catch (Throwable t) {
             PZOLogger.warn("[PZONative] applyKernelGovernors notice: " + t.getMessage());
         }
@@ -234,15 +207,6 @@ public class PZONative {
 
     // The wrappers below use the DLL when it's loaded, else the Java fallback, else a plain default
 
-    public static boolean lockTimerResolution(boolean enable) {
-        try {
-            if (isLoaded()) return setHighPrecisionTimer(enable);
-            return os != null && os.setTimerResolution(enable);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
     /** In 100 ns units; 156250 (15.6 ms, the Windows default) when unknown. */
     public static int timerResolution100ns() {
         try {
@@ -250,52 +214,6 @@ public class PZONative {
             if (os != null) return os.timerResolution100ns();
         } catch (Throwable ignored) {}
         return 156250;
-    }
-
-    public static boolean exemptFromPowerThrottling() {
-        try {
-            if (isLoaded()) return disablePowerThrottling();
-            return os != null && os.disablePowerThrottling();
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    public static boolean joinMmcss(String profile) {
-        try {
-            if (isLoaded()) return setMMCSSProfile(profile);
-            return os != null && os.setMmcss(profile);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    /** 0 normal, 1 above normal, 2 high. */
-    public static boolean setPriorityLevel(int level) {
-        try {
-            if (isLoaded()) return setProcessPriority(level);
-            return os != null && os.setPriorityClass(level);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    public static boolean lockWorkingSet() {
-        try {
-            if (isLoaded()) return lockProcessWorkingSet();
-            return os != null && os.lockWorkingSet();
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    public static boolean tuneCallingThread(int priorityLevel, boolean bindPCores, String mmcssProfile) {
-        try {
-            if (isLoaded()) return optimizeCallingThread(priorityLevel, bindPCores, mmcssProfile);
-            return os != null && os.optimizeCallingThread(priorityLevel, bindPCores, mmcssProfile);
-        } catch (Throwable t) {
-            return false;
-        }
     }
 
     public static int physicalCores() {
@@ -345,15 +263,6 @@ public class PZONative {
      */
     public static boolean isLowCoreCpu() {
         return Runtime.getRuntime().availableProcessors() <= 4;
-    }
-
-    public static boolean bindCallingThreadToPCores() {
-        try {
-            if (isLoaded()) return bindThreadToPerformanceCores();
-            return os != null && os.bindCallingThreadToPCores();
-        } catch (Throwable t) {
-            return false;
-        }
     }
 
     public static int calculateDistancesAVX2(FloatBuffer directCoords, int count, float originX, float originY, FloatBuffer directOutDist) {

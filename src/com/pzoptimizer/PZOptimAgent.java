@@ -86,7 +86,7 @@ public class PZOptimAgent {
             PZOLogger.warn("[PZO Agent] Startup check failed: no transformer registered, agent idle.");
             return;
         }
-        if (BenchConfig.isStockBaselineRequested()) {
+        if (BenchConfig.isStockBaselineRequested() || SlowCheckState.stockLaunch()) {
             // Only the benchmark's render thread timer goes in, so stock and PZO runs get measured the same way
             inst.addTransformer(new java.lang.instrument.ClassFileTransformer() {
                 @Override
@@ -97,6 +97,8 @@ public class PZOptimAgent {
                 }
             });
             PZOLogger.info("[PZO Agent] Stock baseline benchmark run: only the benchmark frame timer is registered.");
+            // The macOS launcher skips PZOEntrypoint, so the slowdown check's main loop tick goes in from here too
+            if (SlowCheckState.stockLaunch()) EngineThreadGovernor.ensureQueueHook();
             return;
         }
         if (LuaModGuard.shouldStandDown()) {

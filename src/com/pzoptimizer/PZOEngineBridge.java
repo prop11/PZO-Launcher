@@ -257,8 +257,6 @@ public class PZOEngineBridge {
                 AttachmentCull.active = value;
             } else if ("Horde_AudioConcurrencyLimit".equals(key)) {
                 ZombieVoiceLimit.active = value;
-            } else if ("JVM_PowerShield".equals(key)) {
-                PZOConfig.setPowerShieldEnabled(value);
             } else if ("JVM_BytecodeBloodCap".equals(key)) {
                 PZOptimAgent.setBytecodeBloodCap(value);
             } else if ("Mod_PacedEventRate".equals(key) || "JVM_ModPacedEventRate".equals(key)) {
@@ -1595,6 +1593,92 @@ public class PZOEngineBridge {
                                 tableRawset.invoke(pzoTable, "makeReportBundle", reportFunc);
                             } catch (Throwable bindError) {
                                 bindFailed("makeReportBundle", bindError);
+                            }
+
+                            // Slowdown check (SlowCheck)
+                            try {
+                                Object fn = newLuaFunction(
+                                    javaFuncClass.getClassLoader(),
+                                    new Class<?>[]{javaFuncClass},
+                                    (proxy, m, mArgs) -> {
+                                        if ("call".equals(m.getName())) {
+                                            pushObj.invoke(mArgs[0], SlowCheck.start());
+                                            return 1;
+                                        }
+                                        return null;
+                                    }
+                                );
+                                tableRawset.invoke(pzoTable, "startSlowCheck", fn);
+                            } catch (Throwable bindError) {
+                                bindFailed("startSlowCheck", bindError);
+                            }
+
+                            try {
+                                Object fn = newLuaFunction(
+                                    javaFuncClass.getClassLoader(),
+                                    new Class<?>[]{javaFuncClass},
+                                    (proxy, m, mArgs) -> {
+                                        if ("call".equals(m.getName())) {
+                                            SlowCheck.cancel();
+                                            return 0;
+                                        }
+                                        return null;
+                                    }
+                                );
+                                tableRawset.invoke(pzoTable, "cancelSlowCheck", fn);
+                            } catch (Throwable bindError) {
+                                bindFailed("cancelSlowCheck", bindError);
+                            }
+
+                            try {
+                                Object fn = newLuaFunction(
+                                    javaFuncClass.getClassLoader(),
+                                    new Class<?>[]{javaFuncClass},
+                                    (proxy, m, mArgs) -> {
+                                        if ("call".equals(m.getName())) {
+                                            pushObj.invoke(mArgs[0], Boolean.valueOf(SlowCheck.running()));
+                                            return 1;
+                                        }
+                                        return null;
+                                    }
+                                );
+                                tableRawset.invoke(pzoTable, "isSlowCheckRunning", fn);
+                            } catch (Throwable bindError) {
+                                bindFailed("isSlowCheckRunning", bindError);
+                            }
+
+                            try {
+                                Object fn = newLuaFunction(
+                                    javaFuncClass.getClassLoader(),
+                                    new Class<?>[]{javaFuncClass},
+                                    (proxy, m, mArgs) -> {
+                                        if ("call".equals(m.getName())) {
+                                            pushObj.invoke(mArgs[0], SlowCheck.pendingReport());
+                                            return 1;
+                                        }
+                                        return null;
+                                    }
+                                );
+                                tableRawset.invoke(pzoTable, "getSlowCheckReport", fn);
+                            } catch (Throwable bindError) {
+                                bindFailed("getSlowCheckReport", bindError);
+                            }
+
+                            try {
+                                Object fn = newLuaFunction(
+                                    javaFuncClass.getClassLoader(),
+                                    new Class<?>[]{javaFuncClass},
+                                    (proxy, m, mArgs) -> {
+                                        if ("call".equals(m.getName())) {
+                                            SlowCheck.reportSeen();
+                                            return 0;
+                                        }
+                                        return null;
+                                    }
+                                );
+                                tableRawset.invoke(pzoTable, "slowCheckReportSeen", fn);
+                            } catch (Throwable bindError) {
+                                bindFailed("slowCheckReportSeen", bindError);
                             }
 
                             tableRawset.invoke(pzoTable, "bindFailures", String.join(",", bindFailures));

@@ -58,8 +58,8 @@ public class PZOEntrypoint {
         }
         Object clearance = IncompatibleModGuard.clearance();
 
-        if (BenchConfig.isStockBaselineRequested()) {
-            PZOLogger.info("[PZO] Stock baseline benchmark run: no PZO patches or governors, harness only.");
+        if (BenchConfig.isStockBaselineRequested() || SlowCheckState.stockLaunch()) {
+            PZOLogger.info("[PZO] Stock baseline run (benchmark or slowdown check): no PZO patches or governors.");
             BenchmarkHarness.checkLaunchParams(args);
             EngineThreadGovernor.initializeQueueOnly("Stock baseline");
             launchGame(args);
@@ -145,7 +145,7 @@ public class PZOEntrypoint {
             PZOLogger.success("[PZO Unstable Engine] RenderFrustumCuller & ZOcclusionCuller Armed");
             PZOLogger.success("[PZO Unstable Engine] EnhancedRenderTelemetry Active");
         }
-        PowerThrottlingShield.apply();
+        StartupProperties.apply();
         LuaInterpreterAccelerator.apply();
         FastPathCache.normalize("media/textures");
         LogRotationGuard.checkAndRotateLogs();
