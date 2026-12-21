@@ -11,25 +11,48 @@ public final class AhriCrashCheck {
 
     public static void main(String[] args) {
         boolean again = args[1].equals("again");
-        // The first run ends by switching the card off and on, so the second one draws again
         boolean held = args[0].startsWith("held") && !again;
-        check(LaunchOptimization.AHRI_RENDERER.enabled() && AhriGame.on(), "Ahri is on by default");
-        check(LaunchOptimization.DRAW_PLAN.enabled() && LaunchOptimization.FIXED_SIMULATION.enabled(), "Ahri Game stays on");
+        boolean gameHeld = args[0].equals("held-game") && !again;
+        check(LaunchOptimization.AHRI_RENDERER.enabled(), "Ahri card is on by default");
+        check(AhriGame.on() != gameHeld, "Ahri Game recovery");
+        check(LaunchOptimization.DRAW_PLAN.enabled() != gameHeld && LaunchOptimization.FIXED_SIMULATION.enabled() != gameHeld,
+            "game work follows the recovery stage");
         for (LaunchOptimization o : DRAWING) check(o.enabled() != held, o + " held=" + held);
         check(AhriCrashGuard.isHeld() == held && AhriCrashGuard.isDrawing() != held, "guard state");
+        check(AhriCrashGuard.isGameHeld() == gameHeld, "game hold state");
         if (held) check("held".equals(ModApi.dispatch("ahri", null, null, null)), "state for the card");
         check(!AhriFramePresentation.requested(), "the frame generation probe needs its launch flag");
 
         CrashFlag.begin();
         if (held) {
             check(UpdateChecker.CURRENT_VERSION.equals(PZOConfig.getAhriHeldVersion()), "the hold is saved");
+            check(UpdateChecker.CURRENT_VERSION.equals(PZOConfig.getAhriGameHeldVersion()) == gameHeld, "game hold saved");
             LaunchOptimization.save("JVM_AhriRenderer", true);
             check(!PZOConfig.getAhriHeldVersion().isEmpty(), "the settings sent at every start don't lift the hold");
-            LaunchOptimization.save("JVM_AhriRenderer", false);
-            LaunchOptimization.save("JVM_AhriRenderer", true);
-            check(PZOConfig.getAhriHeldVersion().isEmpty(), "switching the card off and on lifts it");
+            if (args[1].equals("held-again")) {
+                LaunchOptimization.save("JVM_AhriRenderer", false);
+                LaunchOptimization.save("JVM_AhriRenderer", true);
+                check(PZOConfig.getAhriHeldVersion().isEmpty() && PZOConfig.getAhriGameHeldVersion().isEmpty(),
+                    "switching the card off and on lifts both holds");
+            }
         }
+        if (args[0].equals("fresh") && !again) checkFreezeWatch();
         System.out.println("PASS ahricrash: " + args[0] + " " + args[1]);
+    }
+
+    private static void checkFreezeWatch() {
+        var progress = new FreezeWatch.Progress();
+        long limit = FreezeWatch.STALL_NS;
+        check(!progress.stalled(false, 1, 0), "no monitoring in the menu");
+        check(!progress.stalled(false, 1, limit * 2), "slow loading is ignored");
+        check(!progress.stalled(true, 1, limit * 3), "entering game starts timer");
+        check(!progress.stalled(true, 1, limit * 4 - 1), "short freeze is ignored");
+        check(progress.stalled(true, 1, limit * 4), "stalled frame is captured");
+        check(!progress.stalled(true, 1, limit * 5), "no repeated capture of the same frame");
+        check(!progress.stalled(true, 2, limit * 5), "progress rearms monitor");
+        check(progress.stalled(true, 2, limit * 6), "later freeze is captured");
+        check(!progress.stalled(false, 2, limit * 7), "leaving gameplay resets monitor");
+        System.out.println("PASS freeze monitor: progress, threshold, recovery, menus and one capture per stall");
     }
 
     private static void check(boolean ok, String what) {

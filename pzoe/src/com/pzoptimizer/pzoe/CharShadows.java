@@ -1,8 +1,11 @@
 package com.pzoptimizer.pzoe;
 
+import com.pzoptimizer.FrameWorkers;
 import com.pzoptimizer.pzoe.weather.WeatherLook;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import zombie.characters.IsoGameCharacter;
@@ -39,12 +42,22 @@ public final class CharShadows {
     // Vehicle shadows row on the card
     static volatile boolean vehicles = true;
 
-    private static final Snapshot EMPTY = new Snapshot(0, 0, 0, new float[0]);
+    private static final MaskWork EMPTY = new MaskWork(new Snapshot(0, 0, 0, new float[0]));
     private static final View[] views = {new View(), new View(), new View(), new View()};
 
     // Shadow position is relative to this viewport's atlas origin. Negative darkness denotes local light. Width < 0
     // marks a vehicle. The last four fields hold facing and either body-box extents or character pose and full reach.
     record Snapshot(int originX, int originY, int count, float[] casters) {}
+
+    private static final class MaskWork {
+        final Snapshot snapshot;
+        FrameWorkers.Job job;
+        CharacterShadowMask.Raster raster;
+
+        MaskWork(Snapshot snapshot) {
+            this.snapshot = snapshot;
+        }
+    }
 
     private static final class View {
         final IsoGameCharacter[] who = new IsoGameCharacter[MAX];
@@ -63,12 +76,20 @@ public final class CharShadows {
         IsoPlayer viewer;
         int count;
         long lastPick;
-        volatile Snapshot published = EMPTY;
-        // Stamped on a worker as soon as a snapshot is published; the render thread only uploads it
-        volatile CharacterShadowMask.Raster prepared;
+        volatile MaskWork published = EMPTY;
+        // LOS depends on the target square and light tile, and is shared by nearby casters for this frame.
+        final IdentityHashMap<IsoGridSquare, HashMap<Long, Boolean>> visibility = new IdentityHashMap<>();
+        final ArrayList<HashMap<Long, Boolean>> visibilityMaps = new ArrayList<>();
+        int visibilityUsed;
         volatile int texels;
         final java.util.concurrent.atomic.AtomicBoolean building = new java.util.concurrent.atomic.AtomicBoolean();
         CharacterShadowMask builder;
+
+        void resetVisibility() {
+            visibility.clear();
+            for (int i = 0; i < visibilityUsed; i++) visibilityMaps.get(i).clear();
+            visibilityUsed = 0;
+        }
 
         void clear() {
             count = 0;
@@ -81,7 +102,7 @@ public final class CharShadows {
             Arrays.fill(lampRooms, null);
             lampCount = 0;
             published = EMPTY;
-            prepared = null;
+            resetVisibility();
         }
     }
 
@@ -113,6 +134,7 @@ public final class CharShadows {
                 return;
             }
             long now = System.nanoTime();
+            view.resetVisibility();
             if (view.viewer != player || now - view.lastPick >= 250_000_000L) {
                 view.viewer = player;
                 view.lastPick = now;
@@ -183,7 +205,7 @@ public final class CharShadows {
                         }
                     }
                 }
-                if (torch(cell, square, x, y, c.getZ(), darkness)) {
+                if (torch(view, cell, square, x, y, c.getZ(), darkness)) {
                     dx = torchHit[0];
                     dy = torchHit[1];
                     length = torchHit[2];
@@ -196,12 +218,13 @@ public final class CharShadows {
             for (int i = 0; i < view.carCount; i++) {
                 if (car(view, view.cars[i], playerIndex, originX, originY, sun, day, out, n * STRIDE)) n++;
             }
-            Snapshot previous = view.published;
+            Snapshot previous = view.published.snapshot;
             if (n == 0) view.published = EMPTY;
             else if (previous.originX != originX || previous.originY != originY || previous.count != n
                     || !Arrays.equals(previous.casters, 0, n * STRIDE, out, 0, n * STRIDE)) {
-                view.published = new Snapshot(originX, originY, n, Arrays.copyOf(out, n * STRIDE));
-                prepare(view, view.published);
+                MaskWork work = new MaskWork(new Snapshot(originX, originY, n, Arrays.copyOf(out, n * STRIDE)));
+                prepare(view, work);
+                view.published = work;
             }
         } catch (Throwable t) {
             view.clear();
@@ -424,7 +447,7 @@ public final class CharShadows {
     // direction x, y, length, darkness of the strongest torch on the last character asked
     private static final float[] torchHit = new float[4];
 
-    private static boolean torch(IsoCell cell, IsoGridSquare square, float x, float y, float z, float lampDarkness) {
+    private static boolean torch(View view, IsoCell cell, IsoGridSquare square, float x, float y, float z, float lampDarkness) {
         float best = Math.max(0.03f, lampDarkness);
         boolean found = false;
         for (int i = 0, n = torches.size(); i < n; i++) {
@@ -445,7 +468,7 @@ public final class CharShadows {
             }
             float falloff = 1f - d / t.dist;
             float k = 0.88f * cone * Math.min(1f, t.strength * falloff * (1.65f - 0.65f * falloff));
-            if (k <= best || !lightReaches(cell, square, t.x, t.y)) continue;
+            if (k <= best || !lightReaches(view, cell, square, t.x, t.y)) continue;
             best = k;
             found = true;
             torchHit[0] = vx / d;
@@ -485,7 +508,7 @@ public final class CharShadows {
             float r = lamps[o + 3];
             if (distanceSq < 0.35f * 0.35f || distanceSq >= r * r) continue;
             float k = lamps[o + 4] * (1f - (float) Math.sqrt(distanceSq) / r);
-            if (k > bestK && (square == null || lightReaches(cell, square, lamps[o], lamps[o + 1]))) {
+            if (k > bestK && (square == null || lightReaches(view, cell, square, lamps[o], lamps[o + 1]))) {
                 bestK = k;
                 best = o;
             }
@@ -493,24 +516,35 @@ public final class CharShadows {
         return best;
     }
 
-    private static boolean lightReaches(IsoCell cell, IsoGridSquare square, float lightX, float lightY) {
+    private static boolean lightReaches(View view, IsoCell cell, IsoGridSquare square, float lightX, float lightY) {
         int x = (int) Math.floor(lightX), y = (int) Math.floor(lightY);
+        HashMap<Long, Boolean> cached = view.visibility.get(square);
+        if (cached == null) {
+            if (view.visibilityUsed == view.visibilityMaps.size()) view.visibilityMaps.add(new HashMap<>());
+            cached = view.visibilityMaps.get(view.visibilityUsed++);
+            view.visibility.put(square, cached);
+        }
+        long key = (long) x << 32 | (y & 0xffffffffL);
+        Boolean visible = cached.get(key);
+        if (visible != null) return visible;
         LosUtil.TestResults result = LosUtil.lineClear(cell, x, y, square.z, square.x, square.y, square.z, false);
-        return result != LosUtil.TestResults.Blocked && result != LosUtil.TestResults.ClearThroughClosedDoor;
+        boolean reaches = result != LosUtil.TestResults.Blocked && result != LosUtil.TestResults.ClearThroughClosedDoor;
+        cached.put(key, reaches);
+        return reaches;
     }
 
     /** Returns the packed floor slots for this chunk and writes atlas offsets for affected chunks. */
     private static volatile long workerHits, renderStamps;
 
-    // Main thread. One job at a time per view; a snapshot published while one runs is stamped by the render thread.
-    private static void prepare(View view, Snapshot snapshot) {
+    // The render thread can claim the queued job itself or join a running job, so each snapshot is stamped once.
+    private static void prepare(View view, MaskWork work) {
         int texels = view.texels;
         if (texels == 0 || !view.building.compareAndSet(false, true)) return;
         try {
-            com.pzoptimizer.FrameWorkers.background(1, index -> {
+            work.job = FrameWorkers.background(1, index -> {
                 try {
                     if (view.builder == null || view.builder.texelsPerSquare() != texels) view.builder = CharacterShadowMask.builder(texels);
-                    view.prepared = view.builder.raster(snapshot);
+                    work.raster = view.builder.raster(work.snapshot);
                 } finally {
                     view.building.set(false);
                 }
@@ -522,7 +556,8 @@ public final class CharShadows {
 
     static int bind(int player, int worldX, int worldY, int minLevel, int[] offset) {
         if (!active()) return 0;
-        Snapshot snapshot = views[player].published;
+        MaskWork work = views[player].published;
+        Snapshot snapshot = work.snapshot;
         if (snapshot.count == 0) return 0;
         int x = worldX / CHUNK - snapshot.originX, y = worldY / CHUNK - snapshot.originY;
         if (x < 0 || x >= CharacterShadowMask.CHUNKS || y < 0 || y >= CharacterShadowMask.CHUNKS) return 0;
@@ -533,8 +568,9 @@ public final class CharShadows {
                 views[player].texels = mask.texelsPerSquare();
             }
             if (snapshot != mask.current()) {
-                CharacterShadowMask.Raster ready = views[player].prepared;
-                if (ready != null && ready.snapshot == snapshot && ready.texelsPerSquare == mask.texelsPerSquare()) {
+                if (work.job != null) work.job.join();
+                CharacterShadowMask.Raster ready = work.raster;
+                if (ready != null && ready.texelsPerSquare == mask.texelsPerSquare()) {
                     mask.apply(ready);
                     workerHits++;
                 } else {
@@ -558,7 +594,7 @@ public final class CharShadows {
     }
 
     static String stateText() {
-        return "charShadows=" + views[0].published.count + ";charShadowCars=" + views[0].carCount + ";charShadowWanted=" + (wanted ? 1 : 0) + ";charShadowLights=" + views[0].lampCount
+        return "charShadows=" + views[0].published.snapshot.count + ";charShadowCars=" + views[0].carCount + ";charShadowWanted=" + (wanted ? 1 : 0) + ";charShadowLights=" + views[0].lampCount
             + ";charShadowSun=" + lastSun + ";charShadowStamps=" + workerHits + "/" + renderStamps + (lastError != null ? ";charShadowError=" + lastError : "");
     }
 }

@@ -33,6 +33,7 @@ final class CharacterShadowMask {
     private final byte[] pixels;
     private final ByteBuffer upload;
     private CharShadows.Snapshot current;
+    private Raster uploadedRaster;
     private int texture;
 
     CharacterShadowMask(int maxTextureSize) {
@@ -156,14 +157,29 @@ final class CharacterShadowMask {
         try {
             if (texture == 0) allocateTexture();
             else GL11.glBindTexture(GL11.GL_TEXTURE_2D, texture);
+            Raster previous = uploadedRaster;
+            uploadedRaster = null;
             for (int r = 0; r < raster.rects.size(); r++) {
                 int[] rect = raster.rects.get(r);
                 byte[] bytes = raster.data.get(r);
+                int rowBytes = rect[3] * 2;
+                int firstRow = 0, endRow = rect[4];
+                if (previous != null && r < previous.rects.size() && Arrays.equals(rect, previous.rects.get(r))) {
+                    byte[] old = previous.data.get(r);
+                    int first = Arrays.mismatch(old, bytes);
+                    if (first < 0) continue;
+                    firstRow = first / rowBytes;
+                    // Trim unchanged rows at the end of the region, including fully unchanged masks above.
+                    while (endRow > firstRow + 1 && Arrays.mismatch(old, (endRow - 1) * rowBytes, endRow * rowBytes,
+                            bytes, (endRow - 1) * rowBytes, endRow * rowBytes) < 0) endRow--;
+                }
                 upload.clear();
-                upload.put(bytes).flip();
-                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, (rect[0] % COLS) * side + rect[1], (rect[0] / COLS) * side + rect[2],
-                    rect[3], rect[4], GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, upload);
+                upload.put(bytes, firstRow * rowBytes, (endRow - firstRow) * rowBytes).flip();
+                GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, (rect[0] % COLS) * side + rect[1],
+                    (rect[0] / COLS) * side + rect[2] + firstRow, rect[3], endRow - firstRow,
+                    GL30.GL_RG, GL11.GL_UNSIGNED_BYTE, upload);
             }
+            uploadedRaster = raster;
             System.arraycopy(raster.chunkLevels, 0, chunkLevels, 0, chunkLevels.length);
             System.arraycopy(raster.slots, 0, slots, 0, slots.length);
             current = raster.snapshot;

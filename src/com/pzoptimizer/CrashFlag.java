@@ -86,7 +86,8 @@ final class CrashFlag {
     private static void write(File flag, String state) {
         try {
             String text = "state=" + state + "\ntime=" + System.currentTimeMillis() + "\npid=" + ProcessHandle.current().pid()
-                + "\nversion=" + UpdateChecker.CURRENT_VERSION + "\nahri=" + (AhriCrashGuard.isDrawing() ? 1 : 0) + "\n";
+                + "\nversion=" + UpdateChecker.CURRENT_VERSION + "\nahri=" + (AhriCrashGuard.isDrawing() ? 1 : 0)
+                + "\nahri_game=" + (AhriGame.on() ? 1 : 0) + "\n";
             Files.writeString(flag.toPath(), text, StandardCharsets.UTF_8);
         } catch (Throwable ignored) {}
     }

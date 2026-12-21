@@ -86,7 +86,10 @@ final class CrashWindow {
         if (!r.alsoSeen.isEmpty()) b.append("Also seen: ").append(String.join("; ", r.alsoSeen)).append('\n');
         if (!r.advice.isEmpty()) b.append("\nWhat to do: ").append(r.advice).append('\n');
         if (AhriCrashGuard.isHeldNow()) {
-            b.append("\nThe Ahri Renderer's drawing has been turned off so you can play. To try it again, switch its card off and on in the F10 window.\n");
+            b.append(AhriCrashGuard.isGameHeld()
+                ? "\nAhri drawing and game-thread optimizations have been turned off for compatibility."
+                : "\nAhri drawing has been turned off for compatibility. Its game-thread optimizations are still active.");
+            b.append(" Switch the Ahri card off and on in the F10 window to retry it.\n");
         }
         b.append('\n');
         switch (r.verdict) {

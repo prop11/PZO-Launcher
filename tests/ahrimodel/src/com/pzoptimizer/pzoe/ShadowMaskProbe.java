@@ -45,6 +45,20 @@ public final class ShadowMaskProbe {
                         }
                     }
                     checked++;
+                    // Keep the atlas region fixed and change its coverage, then submit identical coverage again.
+                    // Both the changed-row upload and the unchanged-region skip must match a full upload.
+                    float[] dimmed = snapshot.casters().clone();
+                    for (int i = 6; i < dimmed.length; i += CharShadows.STRIDE) dimmed[i] *= 0.5f;
+                    for (int repeat = 0; repeat < 2; repeat++) {
+                        var changed = new CharShadows.Snapshot(snapshot.originX(), snapshot.originY(), snapshot.count(), dimmed);
+                        old.update(changed);
+                        render.update(changed);
+                        uploadOnly.apply(builder.raster(changed));
+                        byte[] full = pixels(old.texture());
+                        require(Arrays.equals(full, pixels(render.texture())), "partial row upload changed mask");
+                        require(Arrays.equals(full, pixels(uploadOnly.texture())), "worker partial row upload changed mask");
+                        checked++;
+                    }
                 }
             } finally {
                 GL11C.glDeleteTextures(new int[] {old.texture(), render.texture(), uploadOnly.texture()});

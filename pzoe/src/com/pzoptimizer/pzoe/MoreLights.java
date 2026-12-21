@@ -2,6 +2,9 @@ package com.pzoptimizer.pzoe;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.nio.FloatBuffer;
+import java.util.Arrays;
+import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL20;
 import zombie.characters.IsoGameCharacter;
 import zombie.characters.IsoPlayer;
@@ -30,6 +33,9 @@ public final class MoreLights {
     static final int MAX = 3, FLOATS = MAX * 8;
 
     static volatile boolean wanted;
+    private static final ThreadLocal<float[]> scratch = ThreadLocal.withInitial(() -> new float[FLOATS]);
+    // Render thread only, and only needed for characters with additional lights.
+    private static FloatBuffer uniformBuffer;
 
     private MoreLights() {}
 
@@ -53,28 +59,30 @@ public final class MoreLights {
 
     /** In ModelSlotRenderData.init just before its lights are worked out, on the thread that builds it. */
     public static void slot(ModelSlotRenderData data, ModelManager.ModelSlot slot) {
-        if (!wanted || data.character == null) return;
-        float[] first = null;
+        if (!wanted || data.character == null || data.modelData.isEmpty()) return;
+        float[] values = scratch.get();
+        int count = 0;
+        try {
+            count = collect(data, slot, values, 0);
+        } catch (Throwable problem) {
+            wanted = false;
+            com.pzoptimizer.PZOLogger.warn("[MoreLights] off: " + problem);
+        }
+        values[3] = count;
         for (var part : data.modelData) {
-            float[] pack = ModelSnow.packOf(part, true);
-            if (first == null) {
-                first = pack;
-                int count = 0;
-                try {
-                    count = collect(data, slot, pack, ModelSnow.P_MORE);
-                } catch (Throwable problem) {
-                    wanted = false;
-                    com.pzoptimizer.PZOLogger.warn("[MoreLights] off: " + problem);
-                }
-                pack[ModelSnow.P_MORE + 3] = count;
-            } else {
-                System.arraycopy(first, ModelSnow.P_MORE, pack, ModelSnow.P_MORE, FLOATS);
-            }
+            // Most characters have no overwritten lights. Do not allocate a pack just to store zero.
+            float[] pack = ModelSnow.packOf(part, count != 0);
+            if (pack == null) continue;
+            int offset = ModelSnow.P_MORE;
+            int previous = (int) pack[offset + 3];
+            if (count == 0 && previous == 0) continue;
+            int used = count * 8;
+            if (used != 0) System.arraycopy(values, 0, pack, offset, used);
+            if (previous > count) Arrays.fill(pack, offset + used, offset + previous * 8, 0f);
         }
     }
 
     private static int collect(ModelSlotRenderData data, ModelManager.ModelSlot slot, float[] out, int at) {
-        java.util.Arrays.fill(out, at, at + FLOATS, 0f);
         IsoGameCharacter character = data.character;
         IsoGridSquare square = character.getCurrentSquare();
         float angle = data.animPlayerAngle;
@@ -84,7 +92,7 @@ public final class MoreLights {
         if (lights == null || FBORenderCell.instance.isBlackedOutBuildingSquare(square)) return 0;
         FrameLightInfo[] all = (FrameLightInfo[]) Fields.FRAME_LIGHTS.get(lights);
         if (all == null) return 0;
-        float cos = org.joml.Math.cos(-angle), sin = org.joml.Math.sin(-angle);
+        float cos = 0f, sin = 0f;
         int count = 0;
         for (int i = all.length - MAX; i < all.length; i++) {
             FrameLightInfo light = all[i];
@@ -115,9 +123,16 @@ public final class MoreLights {
             x -= data.x;
             y -= data.y;
             z -= data.z;
-            float distance = (float) Math.sqrt(x * x + y * y + z * z);
+            if (r + g + b <= 0f) continue;
+            float distanceSq = x * x + y * y + z * z;
+            if (distanceSq >= (float) light.radius * light.radius) continue;
+            float distance = (float) Math.sqrt(distanceSq);
             float near = 1f - distance / light.radius;
-            if (!(near > 0f) || r + g + b <= 0f) continue;
+            if (!(near > 0f)) continue;
+            if (count == 0) {
+                cos = org.joml.Math.cos(-angle);
+                sin = org.joml.Math.sin(-angle);
+            }
             if (distance < 1e-4f) {
                 x = y = 0f;
                 z = distance = 1f;
@@ -127,9 +142,11 @@ public final class MoreLights {
             out[to] = -(x * cos - y * sin) / distance;
             out[to + 1] = z / distance;
             out[to + 2] = (x * sin + y * cos) / distance;
+            out[to + 3] = 0f;
             out[to + 4] = Math.min(1f, r * near);
             out[to + 5] = Math.min(1f, g * near);
             out[to + 6] = Math.min(1f, b * near);
+            out[to + 7] = 0f;
             count++;
         }
         return count;
@@ -141,15 +158,19 @@ public final class MoreLights {
 
     /** Render thread, Ahri's program bound. last = what this program was sent before, NaN first if nothing. */
     static void upload(int location, float[] pack, float[] last) {
-        float count = pack == null ? 0f : pack[ModelSnow.P_MORE + 3];
+        float count = !wanted || pack == null ? 0f : pack[ModelSnow.P_MORE + 3];
         if (count == 0f && last[3] == 0f) return;
         if (count == 0f) {
             GL20.glUniform4f(location, 0f, 0f, 0f, 0f);
             last[3] = 0f;
             return;
         }
-        if (java.util.Arrays.equals(pack, ModelSnow.P_MORE, ModelSnow.P_MORE + FLOATS, last, 0, FLOATS)) return;
-        System.arraycopy(pack, ModelSnow.P_MORE, last, 0, FLOATS);
-        GL20.glUniform4fv(location, last);
+        int used = (int) count * 8;
+        if (Arrays.equals(pack, ModelSnow.P_MORE, ModelSnow.P_MORE + used, last, 0, used)) return;
+        System.arraycopy(pack, ModelSnow.P_MORE, last, 0, used);
+        if (uniformBuffer == null) uniformBuffer = BufferUtils.createFloatBuffer(FLOATS);
+        uniformBuffer.clear();
+        uniformBuffer.put(last, 0, used).flip();
+        GL20.glUniform4fv(location, uniformBuffer);
     }
 }

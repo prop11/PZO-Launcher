@@ -65,6 +65,10 @@ public final class ReportBundle {
                 String log = PZOLogger.getLogFilePath();
                 if (log != null) addFile(z, new File(log), "pzo_engine.log", steamName);
                 addFile(z, new File(luaDir, PZOLogger.PREVIOUS_LOG_NAME), PZOLogger.PREVIOUS_LOG_NAME, steamName);
+                File freeze = new File(luaDir, FreezeWatch.FILE_NAME);
+                if (freeze.isFile() && freeze.lastModified() >= System.currentTimeMillis() - CRASH_LOG_MAX_AGE_MS) {
+                    addFile(z, freeze, "crash/" + FreezeWatch.FILE_NAME, steamName);
+                }
                 addText(z, "mod_lists.txt", scrubText(ModLists.describe(), steamName));
                 for (String n : new String[] {"MPOptim_Settings.ini", "MPOptim_CustomPresets.ini", "pzo_config.json",
                         "pzo_status.json", "pzo_update.json", "PZO_mod_compat.txt"}) {

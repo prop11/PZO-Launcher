@@ -141,8 +141,8 @@ enum LaunchOptimization {
             var enabled = EnumSet.noneOf(LaunchOptimization.class);
             // The slowdown check's second launch measures PZO without Ahri, whatever the card says
             boolean ahri = !SlowCheckState.ahriOffLaunch() && AHRI_RENDERER.active(PZOConfig.launchOptimization(AHRI_RENDERER));
-            boolean game = AHRI_GAME.active(ahri);
             boolean draw = ahri && !AhriCrashGuard.holds();
+            boolean game = AHRI_GAME.active(ahri && !AhriCrashGuard.isGameHeld());
             for (LaunchOptimization option : values()) {
                 // The Ahri card alone turns its passes on or off; only a launch property overrides one for testing
                 boolean saved = option == AHRI_RENDERER ? ahri : option == AHRI_GAME ? game

@@ -85,13 +85,26 @@ public final class MoreLightsCheck {
         }
         MoreLights.wanted = true;
         near.clear();
+        for (int i = 0; i < 5; i++) near.add(light(i));
+        var pooled = build(zombie, 0f);
+        require(ModelSnow.packOf(pooled.modelData.get(0), false)[ModelSnow.P_MORE + 3] == 2f, "expected two extra lights");
+        near.clear();
         for (int i = 0; i < 3; i++) near.add(light(i));
-        require(ModelSnow.packOf(build(zombie, 0f).modelData.get(0), true)[ModelSnow.P_MORE + 3] == 0f, "three lights fit, nothing to add");
+        require(ModelSnow.packOf(build(zombie, 0f).modelData.get(0), false) == null, "no extra lights should allocate no pack");
+        var reused = build(zombie, 0f, pooled);
+        for (var part : reused.modelData) {
+            float[] pack = ModelSnow.packOf(part, false);
+            for (int i = ModelSnow.P_MORE; i < ModelSnow.PACK_LENGTH; i++) require(pack[i] == 0f, "stale extra light in pooled model");
+        }
         System.out.println("PASS: all 5 lights reach a character once in " + orders + " orders and 3 facings; with the card off the game"
             + " leaves out the nearest lamp in " + stockMissesNearest + " of " + orders);
     }
 
     private static ModelSlotRenderData build(IsoZombie zombie, float angle) throws Exception {
+        return build(zombie, angle, null);
+    }
+
+    private static ModelSlotRenderData build(IsoZombie zombie, float angle, ModelSlotRenderData reuse) throws Exception {
         var lights = new ModelInstance.PlayerData();
         update.invoke(lights, zombie, true);
         var model = (ModelInstance) unsafe.allocateInstance(ModelInstance.class);
@@ -107,8 +120,9 @@ public final class MoreLightsCheck {
             var from = lights.effectLightsMain[i];
             data.effectLights[i].set(from.x, from.y, from.z, from.r, from.g, from.b, from.radius);
         }
-        data.modelData.add(new ModelInstanceRenderData());
-        data.modelData.add(new ModelInstanceRenderData());
+        for (int i = 0; i < 2; i++) {
+            data.modelData.add(reuse == null ? new ModelInstanceRenderData() : reuse.modelData.get(i));
+        }
         MoreLights.slot(data, slot);
         return data;
     }

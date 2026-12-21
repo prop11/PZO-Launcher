@@ -91,31 +91,7 @@ public final class ModelSnow {
         if (GoreModel.wanted || GoreFx.vehicleOn || com.pzoptimizer.pzoe.gore.GoreCore.woundsLook) GoreModel.frame(now);
         if (now - lastCheckNs > 1_000_000_000L) {
             lastCheckNs = now;
-            boolean c = ShaderPatchHost.liveTextContains(MARK_CHARS);
-            boolean v = ShaderPatchHost.liveTextContains(MARK_VEHICLES);
-            boolean w = ShaderPatchHost.liveTextContains(MARK_WET);
-            boolean r = ShaderPatchHost.liveTextContains(MARK_WEAR);
-            boolean k = ShaderPatchHost.liveTextContains(MARK_CLIP);
-            boolean lk = ShaderPatchHost.liveTextContains(MARK_LOOK);
-            waterlineWanted = ShaderPatchHost.liveTextContains(MARK_WATER);
-            if (!waterlineWanted) waterlines.clear();
-            lightWanted = lk && ShaderPatchHost.liveTextContains(MARK_MLIGHT);
-            lookWanted = lk;
-            boolean ml = ShaderPatchHost.liveTextContains(MoreLights.MARK);
-            MoreLights.wanted = ml;
-            materialWanted = lk && ShaderPatchHost.liveTextContains(MARK_MATERIAL);
-            charsWanted = c;
-            vehiclesWanted = v;
-            wetWanted = w;
-            wearWanted = r;
-            clipWanted = k;
-            if (!k) clip.clear();
-            boolean any = c || v || w || r || k || lk || ml || waterlineWanted;
-            if (!any && wanted) {
-                state.clear();
-                tracked = 0;
-            }
-            wanted = any;
+            refreshSettings();
         }
         // The snow line eases every frame toward where the snow is, so it doesn't step as a character walks into a drift
         float fdt = lastFrameNs == 0 ? 0f : Math.min(0.1f, (now - lastFrameNs) / 1e9f);
@@ -124,7 +100,8 @@ public final class ModelSnow {
             float k = Math.min(1f, fdt * 6f);
             for (float[] e : clip.values()) e[0] += (e[1] - e[0]) * k;
         }
-        if (!wanted || now - lastTrackNs < 250_000_000L) return;
+        if ((!charsWanted && !vehiclesWanted && !wetWanted && !wearWanted && !clipWanted && !waterlineWanted)
+                || now - lastTrackNs < 250_000_000L) return;
         float dt = lastTrackNs == 0 ? 0f : Math.min(1f, (now - lastTrackNs) / 1e9f);
         lastTrackNs = now;
         if (zombie.GameTime.isGamePaused()) dt = 0f;
@@ -133,6 +110,39 @@ public final class ModelSnow {
         } catch (Throwable t) {
             PZOLogger.warn("[ModelSnow] track: " + t);
         }
+    }
+
+    // The shared shader wrappers also mention disabled effects in #ifdef guards. Only their definitions enable work.
+    private static boolean enabledMarker(String marker) {
+        return ShaderPatchHost.liveTextContains("#define " + marker + " 1");
+    }
+
+    static void refreshSettings() {
+        boolean c = enabledMarker(MARK_CHARS);
+        boolean v = enabledMarker(MARK_VEHICLES);
+        boolean w = enabledMarker(MARK_WET);
+        boolean r = enabledMarker(MARK_WEAR);
+        boolean k = enabledMarker(MARK_CLIP);
+        boolean lk = enabledMarker(MARK_LOOK);
+        waterlineWanted = enabledMarker(MARK_WATER);
+        if (!waterlineWanted) waterlines.clear();
+        lightWanted = lk && enabledMarker(MARK_MLIGHT);
+        lookWanted = lk;
+        boolean ml = enabledMarker(MoreLights.MARK);
+        MoreLights.wanted = ml;
+        materialWanted = lk && enabledMarker(MARK_MATERIAL);
+        charsWanted = c;
+        vehiclesWanted = v;
+        wetWanted = w;
+        wearWanted = r;
+        clipWanted = k;
+        if (!k) clip.clear();
+        boolean any = c || v || w || r || k || lk || ml || waterlineWanted;
+        if (!any && wanted) {
+            state.clear();
+            tracked = 0;
+        }
+        wanted = any;
     }
 
     private static void track(float dt) {
@@ -467,7 +477,8 @@ public final class ModelSnow {
 
     // Main thread, end of AnimatedModelInstanceRenderData.initModel: the instance's value, from its character or vehicle
     public static void initModel(AnimatedModel.AnimatedModelInstanceRenderData data, ModelInstance mi) {
-        if ((!wanted && !GoreModel.wanted) || data == null || mi == null
+        boolean modelValues = charsWanted || vehiclesWanted || wetWanted || wearWanted || clipWanted || lookWanted || waterlineWanted;
+        if ((!modelValues && !GoreModel.wanted) || data == null || mi == null
                 || com.pzoptimizer.RenderPrep.preparingCharacterModel()) return;
         try {
             Object owner = null;
@@ -475,7 +486,7 @@ public final class ModelSnow {
                 owner = m.object != null ? m.object : m.character;
             }
             GoreModel.initModel(data, mi, owner);
-            if (!wanted) return;
+            if (!modelValues) return;
             float a = 0f, ice = 0f, kind = 0f, wet = 0f, grime = 0f, rust = 0f;
             boolean known = inSlot && owner != null && owner == slotOwner;
             float[] s = owner == null ? null : known ? slotSnow : state.get(owner);

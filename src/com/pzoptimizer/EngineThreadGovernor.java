@@ -233,6 +233,7 @@ public class EngineThreadGovernor {
                 }
             } catch (Throwable ignored) {}
             reflectionInit = true;
+            FreezeWatch.start(Thread.currentThread());
         }
 
         @Override

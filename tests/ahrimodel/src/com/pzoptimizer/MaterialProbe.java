@@ -23,12 +23,22 @@ final class MaterialProbe {
     static void check(List<String> everyPatch) throws Exception {
         for (String id : everyPatch) ShaderPatchHost.setOn(id, List.of(CARDS).contains(id));
         ShaderPatchHost.commit();
+        var model = Class.forName("com.pzoptimizer.pzoe.ModelSnow");
+        var refresh = model.getDeclaredMethod("refreshSettings");
+        refresh.setAccessible(true);
+        var materialWanted = model.getDeclaredField("materialWanted");
+        materialWanted.setAccessible(true);
+        refresh.invoke(null);
+        require(com.pzoptimizer.pzoe.MoreLights.limit() == 5 && materialWanted.getBoolean(null), "enabled material/light heads must enable their work");
         int program = link();
-        for (String id : CARDS) ShaderPatchHost.setOn(id, id.equals("PZOE_RimLight"));
+        for (String id : CARDS) ShaderPatchHost.setOn(id, id.equals("PZOE_RimLight") || id.equals("PZOE_ModelLookPost"));
         ShaderPatchHost.commit();
+        refresh.invoke(null);
+        require(com.pzoptimizer.pzoe.MoreLights.limit() == 4 && !materialWanted.getBoolean(null), "always-on wrappers must not activate disabled effects");
         int plain = link();
         for (String id : everyPatch) ShaderPatchHost.setOn(id, true);
         ShaderPatchHost.commit();
+        refresh.invoke(null);
 
         var camera = new Matrix4f().setOrtho(-42.75f, 42.75f, -42.75f, 42.75f, -100f, 100f);
         float f = (float) Math.sqrt(2048.0);

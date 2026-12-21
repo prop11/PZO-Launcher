@@ -62,7 +62,8 @@ public final class GoreModel {
     static void frame(long now) {
         if (now - lastCheckNs < 1_000_000_000L) return;
         lastCheckNs = now;
-        wanted = ShaderPatchHost.liveTextContains(MARK) || ShaderPatchHost.liveTextContains(MARK_VEH);
+        wanted = ShaderPatchHost.liveTextContains("#define " + MARK + " 1")
+            || ShaderPatchHost.liveTextContains("#define " + MARK_VEH + " 1");
         if (wanted) worldHours = GoreMap.hours();
     }
 

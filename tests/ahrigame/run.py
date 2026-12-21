@@ -24,7 +24,10 @@ CRASH_CASES = [
     ("held-driver", {}, DRIVER),
     ("held-own-native-call", {}, OWN),
     ("clean", {"state": "clean"}, None),
-    ("killed", {}, None),
+    ("held-killed", {}, None),
+    ("held-game", {"ahri": "0", "ahri_game": "1"}, None),
+    ("off-game-only", {"ahri": "0", "ahri_game": "1"}, None),
+    ("off-both", {"ahri": "0", "ahri_game": "0"}, None),
     ("other-module", {}, GAME),
     ("other-thread", {}, ELSEWHERE),
     ("ahri-was-off", {"ahri": "0"}, DRIVER),
@@ -70,14 +73,18 @@ def main():
             lua = home / "Zomboid" / "Lua"
             lua.mkdir(parents=True)
             # Frame generation saved on by a tester: the engine no longer knows the setting
-            (lua / "pzo_config.json").write_text(json.dumps({"launch_optimizations": {"JVM_AhriFrameGeneration": True}}), encoding="utf-8")
             version = re.search(r'CURRENT_VERSION = "([^"]+)"', (repo / "src/com/pzoptimizer/UpdateChecker.java").read_text())[1]
+            config = {"launch_optimizations": {"JVM_AhriFrameGeneration": True}}
+            if case == "held-game":
+                config["ahri_held"] = version
+            (lua / "pzo_config.json").write_text(json.dumps(config), encoding="utf-8")
             if session is not None:
                 fields = {"state": "running", "time": "1000000000000", "pid": "999999999", "version": version, "ahri": "1", **session}
                 (lua / "pzo_session.txt").write_text("".join(f"{k}={v}\n" for k, v in fields.items()), encoding="utf-8")
             if log:
                 (home / "hs_err_pid999999999.log").write_text(log, encoding="utf-8", newline="")
-            for step in ("first", "again"):
+            steps = ("first", "held-again", "again") if case.startswith("held") else ("first", "again")
+            for step in steps:
                 code = run([java, "--enable-native-access=ALL-UNNAMED", f"-Duser.home={home}",
                             "-cp", os.pathsep.join(map(str, [classes, *base])), "com.pzoptimizer.AhriCrashCheck",
                             case, step], cwd=home, timeout=120).returncode
