@@ -97,6 +97,10 @@ public final class DiagnoserCheck {
         String died = "Windows crash record 2026-12-21 02:42:31: ProjectZomboid64.exe (pid 1) crashed in unknown 0.0.0.0, exception 0xc0000005";
         Diagnoser.Result low = Diagnoser.diagnose(console.toFile(), engine.toFile(), List.of(), List.of(died, warning));
         if (!low.ruleId.equals("low_video_memory")) throw new AssertionError(low.ruleId);
+        Diagnoser.Result ahri = Diagnoser.diagnose(console.toFile(), engine.toFile(), List.of(),
+            List.of(died, warning, AhriCrashGuard.NULL_CALL_NOTE));
+        if (!ahri.ruleId.equals("ahri_null_call_crash") || !ahri.advice.contains("Threaded optimization to Off"))
+            throw new AssertionError(ahri.ruleId + ": " + ahri.advice);
 
         if (args.length == 3) {
             check(Path.of(args[1]), Path.of(args[2]), List.of(), Diagnoser.Verdict.UNKNOWN, "");

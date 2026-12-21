@@ -157,7 +157,7 @@
       "files": ["windows"],
       "pattern": "^Ahri was drawing when the last session crashed",
       "title": "The game crashed while the Ahri Renderer was drawing",
-      "advice": "Ahri may be the cause. Please send the report file. The game should run without Ahri's drawing in the meantime."
+      "advice": "If you have an NVIDIA card, open NVIDIA Control Panel, Manage 3D settings, Program Settings, choose Project Zomboid (ProjectZomboid64.exe) and set Threaded optimization to Off. This fixed the same crash for another player. Then switch the Ahri Renderer off and on again in the PZO window (F10) and restart the game. Until then the game runs without Ahri's drawing. If it still crashes, or you have another card, please send the report file."
     },
     {
       "id": "low_video_memory",

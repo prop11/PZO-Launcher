@@ -50,10 +50,10 @@ final class WinApi implements OsApi {
         ntQueryTimerResolution = fn(linker, ntdll, "NtQueryTimerResolution",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
 
-        // Same GPU driver hints initNative sets
+        // initNative also asks for threaded optimization. I leave that to the driver here: with it on, Ahri crashed an
+        // NVIDIA T400
         try {
-            int r1 = (int) setEnvironmentVariableW.invokeExact(wide("__GL_THREADED_OPTIMIZATIONS"), wide("1"));
-            int r2 = (int) setEnvironmentVariableW.invokeExact(wide("__GL_YIELD"), wide("NOTHING"));
+            int r = (int) setEnvironmentVariableW.invokeExact(wide("__GL_YIELD"), wide("NOTHING"));
         } catch (Throwable ignored) {}
 
         detectTopology();
