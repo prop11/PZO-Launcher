@@ -25,16 +25,23 @@ Instead of replacing game classes on disk or relying on decompiled class overrid
 
 ## Benchmarks
 
-![PZO 5.0.3 vs stock Project Zomboid frame rates](docs/workshop/benchmark_5.png)
+![PZO and PZO + PZOE vs stock Project Zomboid frame rates](docs/workshop/benchmark_5_5.png)
 
-| Scenario | Stock avg FPS | PZO avg FPS | Gain | 1% low FPS (stock -> PZO) |
-|---|---|---|---|---|
-| Storm at night, zoom 200% | 110 | 287 | +162% | 41 -> 96 (+135%) |
-| Clear day, zoom 200% | 205 | 380 | +85% | 52 -> 92 (+74%) |
-| Storm at night, zoom 100% | 298 | 350 | +17% | 88 -> 126 (+43%) |
-| Clear day, zoom 100% | 410 | 474 | +16% | 47 -> 60 (+27%) |
+| Average FPS (vs stock) | Stock | PZO | PZO + PZOE, all enhancements on |
+|---|---|---|---|
+| Storm at night, zoom 200% | 110 | 497 (+353%) | 287 (+162%) |
+| Clear day, zoom 200% | 205 | 575 (+180%) | 380 (+85%) |
+| Storm at night, zoom 100% | 298 | 887 (+197%) | 350 (+17%) |
+| Clear day, zoom 100% | 410 | 852 (+108%) | 474 (+16%) |
 
-Measured with PZO's in-engine benchmark harness: a 40-tile walk through a zombie horde on the same save, one run each (stock 6 Dec 2026, PZO 5.0.3 on 21 Dec 2026). Ryzen 7 7800X3D, Radeon RX 7900 XTX, 3440x1440, Build 42.23.
+| 1% low FPS (vs stock) | Stock | PZO | PZO + PZOE, all enhancements on |
+|---|---|---|---|
+| Storm at night, zoom 200% | 41 | 110 (+169%) | 96 (+135%) |
+| Clear day, zoom 200% | 52 | 108 (+106%) | 92 (+74%) |
+| Storm at night, zoom 100% | 88 | 146 (+65%) | 126 (+43%) |
+| Clear day, zoom 100% | 47 | 68 (+43%) | 60 (+27%) |
+
+Measured with PZO's in-engine benchmark harness: a 40-tile walk through a zombie horde on the same save, one run each in December 2026. PZO is 5.5, PZO + PZOE was measured on 5.0.3, stock is Build 42.23 RC2. Frame generation was off. Ryzen 7 7800X3D, Radeon RX 7900 XTX, 3440x1440.
 
 ### Older run: PZO 1.5.8.1 on Build 42.22
 
