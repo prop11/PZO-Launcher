@@ -20,7 +20,7 @@ public final class ChunkOpenGLBackend {
     }
 
     public static void finishChunk(GenericSpriteRenderState state, int first) {
-        if (ChunkOpenGLBackendPatch.commandReady && state == activeState() && !ViewpointStanddownGovernor.ownViewNow()) {
+        if (ChunkOpenGLBackendPatch.commandReady && !AhriBenchSwitches.stockWorld && state == activeState() && !ViewpointStanddownGovernor.ownViewNow()) {
             markChunk(state, first);
         }
     }

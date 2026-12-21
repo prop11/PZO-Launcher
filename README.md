@@ -25,7 +25,20 @@ Instead of replacing game classes on disk or relying on decompiled class overrid
 
 ## Benchmarks
 
-![PZO vs stock Project Zomboid frame rates](docs/benchmark_b42_22_pzo_158.svg)
+![PZO 5.0.3 vs stock Project Zomboid frame rates](docs/workshop/benchmark_5.png)
+
+| Scenario | Stock avg FPS | PZO avg FPS | Gain | 1% low FPS (stock -> PZO) |
+|---|---|---|---|---|
+| Storm at night, zoom 200% | 110 | 287 | +162% | 41 -> 96 (+135%) |
+| Clear day, zoom 200% | 205 | 380 | +85% | 52 -> 92 (+74%) |
+| Storm at night, zoom 100% | 298 | 350 | +17% | 88 -> 126 (+43%) |
+| Clear day, zoom 100% | 410 | 474 | +16% | 47 -> 60 (+27%) |
+
+Measured with PZO's in-engine benchmark harness: a 40-tile walk through a zombie horde on the same save, one run each (stock 6 Dec 2026, PZO 5.0.3 on 21 Dec 2026). Ryzen 7 7800X3D, Radeon RX 7900 XTX, 3440x1440, Build 42.23.
+
+### Older run: PZO 1.5.8.1 on Build 42.22
+
+![PZO 1.5.8.1 vs stock Project Zomboid frame rates](docs/benchmark_b42_22_pzo_158.svg)
 
 | Scenario | Zoom | Stock avg FPS | PZO avg FPS | Gain | 1% low FPS (stock -> PZO) |
 |---|---|---|---|---|---|
@@ -74,6 +87,7 @@ Ahri is PZO's own engine for drawing the world and characters, and for the busie
 * **Draws the world and characters itself**: work that hasn't changed since the last frame is reused instead of being rebuilt, and characters are drawn in batches.
 * **Spreads the work**: zombie and drawing preparation runs on the frame workers alongside the game thread.
 * **Faster loading**: shaders, animation sets and texture pages are prepared ahead and cached on disk, so later launches reach the world sooner.
+* **Frame generation (experimental, off by default)**: shows an extra picture between real frames without holding real frames or input back. Turn it on in the same card and cap your FPS at half your monitor's refresh rate or less with the game's Framerate option.
 * **Safe fallback**: if the graphics driver crashes while Ahri is drawing, PZO hands drawing back to the game and says so on the card.
 
 If the picture looks wrong or the game becomes unstable, switch the card off and report it on [GitHub issues](https://github.com/prop11/PZO-Launcher/issues).

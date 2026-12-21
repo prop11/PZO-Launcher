@@ -27,7 +27,7 @@ public final class AhriTreeBatch {
         pushed = false;
         try {
             VBORenderer vbor = VBORenderer.getInstance();
-            if (failed || stencil || transparent || ViewpointStanddownGovernor.ownViewNow()) {
+            if (failed || stencil || transparent || AhriBenchSwitches.stockWorld || ViewpointStanddownGovernor.ownViewNow()) {
                 close(vbor);
                 return;
             }

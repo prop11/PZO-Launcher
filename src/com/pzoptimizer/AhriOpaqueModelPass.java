@@ -115,7 +115,7 @@ public final class AhriOpaqueModelPass {
         clientWaiting = clientPushed = false;
     }
 
-    private static void stockNext() {
+    static void stockNext() {
         if (!clientWaiting) return;
         clientWaiting = false;
         GL11.glPushClientAttrib(clientMask);
@@ -761,7 +761,7 @@ public final class AhriOpaqueModelPass {
         }
     }
 
-    private static final class Access {
+    static final class Access {
         static final VarHandle HANDLE = field(VertexBufferObject.class, "handle", VertexBufferObject.Vbo.class);
         static final VarHandle FORMAT = field(VertexBufferObject.class, "vertexFormat", VertexBufferObject.VertexFormat.class);
         static final VarHandle TEXTURE_DIRTY = field(SmartTexture.class, "dirty", boolean.class);

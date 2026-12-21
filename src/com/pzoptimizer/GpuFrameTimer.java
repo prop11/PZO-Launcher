@@ -55,9 +55,11 @@ public final class GpuFrameTimer {
 
     public static void displayUpdate(boolean processMessages) {
         MemoryLog.frame();
+        if (AhriCompositionPatch.ON) AhriComposition.beforeSwap();
         boolean copied = AhriFramePresentation.capture();
         if (!copied && !recording && !LiveProfiler.on) {
             Display.update(processMessages);
+            if (AhriCompositionPatch.GENERATE) AhriFrameGeneration.afterRealFrame();
             return;
         }
         long t = System.nanoTime();
@@ -72,6 +74,7 @@ public final class GpuFrameTimer {
             presentCount++;
         }
         if (recording) recordPresent(t, real, extraStart, extra, copied);
+        if (AhriCompositionPatch.GENERATE) AhriFrameGeneration.afterRealFrame();
     }
 
     private static synchronized void recordPresent(long start, long real, long extraStart, long extra, boolean copied) {

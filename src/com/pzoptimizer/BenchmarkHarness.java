@@ -44,12 +44,17 @@ import zombie.ui.UIManager;
  * name,route,tiles,speed,dir,time,weather,threat (e.g. horde_storm,square,40,8,W,12,storm,1). Between segments the
  * player goes back to the start tile and gets the next segment's time, weather and threat before settling.
  * An optional ninth field turns parts of Ahri off for that segment only, joined with +: stockmodels (characters drawn
- * by the game), streamedpalette (zombie bones uploaded one by one), heldbatch (a batch per character). That
- * compares both ways in one launch.
+ * by the game), streamedpalette (zombie bones uploaded one by one), heldbatch (a batch per character), stockworld (chunk, tree and
+ * shared buffer draws the game's way). That compares both ways in one launch.
+ *
+ * parity=1 takes extra screenshots of the paused scene with Ahri on and off, so bench/ahri_parity.py can compare the
+ * same frame drawn both ways. chase=1 lets zombies follow the player without
+ * attacking. smooth=1 moves the route in fractions of a tile. fgcapture=N keeps N world images in a row per route (AhriFrameCapture). horde=N puts N extra zombies around the start tile,
+ * vehicles=N rows of parked cars, previews=N character previews on screen.
  */
 public final class BenchmarkHarness {
 
-    private enum Phase { OFF, MENU, LOADING, WARMUP, SETTLE, ROUTE, SHOT_NOUI, SHOT_UI, DONE }
+    private enum Phase { OFF, MENU, LOADING, WARMUP, SETTLE, ROUTE, SHOT_NOUI, PARITY, SHOT_UI, DONE }
 
     private static final String CONFIG_FILE = "pzo-bench.txt";
     private static final long WARMUP_NS = 15_000_000_000L;
@@ -82,6 +87,7 @@ public final class BenchmarkHarness {
     // route=line: one straight leg of routeTiles in routeDir (fast travel, like driving through a town);
     // route=square (default): the 4-leg loop back to the start tile
     private static boolean lineRoute;
+    private static boolean hordePending, captured;
     private static char routeDir = 'W';
     private static float timeOfDay = 12.0f;
     // weather=storm: heavy rain, full fog and cloud, strong wind, and a lightning flash every 2 s, all forced
@@ -244,6 +250,22 @@ public final class BenchmarkHarness {
                 notes.add("Lua method lookup cache " + (methodCacheForced ? "on" : "off") + " (methodcache=" + cfg.get("methodcache") + ")");
             }
             alifeScene = "1".equals(cfg.get("alife_scene"));
+            parity = "1".equals(cfg.get("parity"));
+            if (parity && AhriCompositionPatch.ON) {
+                PARITY_SHOTS = Arrays.copyOf(WORLD_SHOTS, WORLD_SHOTS.length + UI_SHOTS.length);
+                System.arraycopy(UI_SHOTS, 0, PARITY_SHOTS, WORLD_SHOTS.length, UI_SHOTS.length);
+            }
+            if (cfg.containsKey("fgcapture")) captureFrames = Integer.parseInt(cfg.get("fgcapture").trim());
+            smooth = "1".equals(cfg.get("smooth"));
+            chase = "1".equals(cfg.get("chase"));
+            if (cfg.containsKey("horde")) horde = Integer.parseInt(cfg.get("horde").trim());
+            if (cfg.containsKey("vehicles")) vehicles = Integer.parseInt(cfg.get("vehicles").trim());
+            if (cfg.containsKey("previews")) previews = Integer.parseInt(cfg.get("previews").trim());
+            if (parity && previews > 0) {
+                int at = PARITY_SHOTS.length;
+                PARITY_SHOTS = Arrays.copyOf(PARITY_SHOTS, at + PREVIEW_SHOTS.length);
+                System.arraycopy(PREVIEW_SHOTS, 0, PARITY_SHOTS, at, PREVIEW_SHOTS.length);
+            }
             if ("1".equals(cfg.get("luasample"))) {
                 long us = cfg.containsKey("luasample_us") ? Long.parseLong(cfg.get("luasample_us").trim()) : 1000L;
                 LuaSampler.start(us);
@@ -471,6 +493,8 @@ public final class BenchmarkHarness {
         AhriBenchSwitches.stockModels = off.contains("stockmodels");
         AhriBenchSwitches.streamedPalette = off.contains("streamedpalette");
         AhriBenchSwitches.slotBatches = off.contains("heldbatch");
+        AhriBenchSwitches.stockWorld = off.contains("stockworld");
+        AhriBenchSwitches.stockComposition = off.contains("stockcomposition");
     }
 
     private static String segmentName() {
@@ -508,6 +532,73 @@ public final class BenchmarkHarness {
             notes.add("A-Life perf scene: " + (r.length > 0 ? r[0] : "?"));
         } catch (Throwable t) {
             notes.add("A-Life perf scene failed: " + t);
+        }
+    }
+
+    // Every other shot is Ahri's own, so what moves by itself while paused shows up as the noise level
+    private static final String[] WORLD_SHOTS = {"ahri0", "ahri1", "stockmodels", "ahri2", "stockworld", "ahri3", "stock", "ahri4"};
+    private static final String[] UI_SHOTS = {"ui_ahri0", "ui_ahri1", "ui_stockcomposition", "ui_ahri2"};
+    private static final String[] PREVIEW_SHOTS = {"ui_ahri3", "ui_ahri4", "ui_stockmodels", "ui_ahri5"};
+    private static String[] PARITY_SHOTS = WORLD_SHOTS;
+    private static int captureFrames;
+    private static boolean parity, smooth, chase;
+    private static int parityStep, horde, vehicles, previews;
+
+    private static String parityShot(int step) {
+        return shotName(false).replace("_noui.png", "_parity_" + PARITY_SHOTS[step] + ".png");
+    }
+
+    private static void applyParityStep(int step) {
+        String shot = PARITY_SHOTS[step];
+        AhriBenchSwitches.stockModels = shot.endsWith("stockmodels") || shot.equals("stock");
+        AhriBenchSwitches.stockWorld = shot.equals("stockworld") || shot.equals("stock");
+        AhriBenchSwitches.stockComposition = shot.equals("ui_stockcomposition");
+        UIManager.setVisibleAllUI(shot.startsWith("ui_"));
+    }
+
+    // The same models in the same places every run; damage and colour still vary by launch
+    private static void spawnVehicles() {
+        try {
+            Object[] r = runLua("local kinds = {'Base.CarNormal', 'Base.PickUpTruck', 'Base.Van', 'Base.SUV', 'Base.CarStationWagon', "
+                + "'Base.SportsCar', 'Base.StepVan', 'Base.CarLightsPolice'} "
+                + "local n, i, cell = 0, 0, getCell() "
+                + "for ring = 0, 30 do for col = -3, 3 do if n < " + vehicles + " and i < 400 then i = i + 1 "
+                + "local y = (ring % 2 == 0 and 1 or -1) * (4 + 6 * math.floor(ring / 2)) "
+                + "local sq = cell:getGridSquare(" + (int) startX + " + col * 5, " + (int) startY + " + y, 0) "
+                + "if sq then local ok, v = pcall(addVehicleDebug, kinds[n % #kinds + 1], IsoDirections.N, 0, sq) "
+                + "if ok and v then n = n + 1 end end end end end "
+                + "return n");
+            notes.add("extra vehicles: " + (r.length > 0 ? r[0] : "?"));
+        } catch (Throwable t) {
+            notes.add("extra vehicles failed: " + t);
+        }
+    }
+
+    private static void showPreviews() {
+        try {
+            runLua("for i = 0, " + (previews - 1) + " do "
+                + "local p = ISUI3DModel:new(40 + (i % 8) * 260, 60 + math.floor(i / 8) * 420, 240, 400) "
+                + "p:initialise() p:instantiate() p:setState('idle') p:setCharacter(getPlayer()) "
+                + "p:setDirection(i % 2 == 0 and IsoDirections.S or IsoDirections.E) p:setIsometric(i % 4 > 1) p:addToUIManager() end "
+                + "return true");
+            notes.add("character previews: " + previews);
+        } catch (Throwable t) {
+            notes.add("character previews failed: " + t);
+        }
+    }
+
+    private static void spawnHorde() {
+        try {
+            Object[] r = runLua("local n = 0 "
+                + "for i = 1, " + horde + " do "
+                + "local a, d = i * 2.399963, 3 + 11 * math.sqrt(i / " + horde + ") "
+                + "local z = addZombiesInOutfit(math.floor(" + startX + " + math.cos(a) * d), math.floor(" + startY
+                + " + math.sin(a) * d), " + startZ + ", 1, nil, 50) "
+                + "if z then n = n + z:size() end end "
+                + "return n");
+            notes.add("extra zombies: " + (r.length > 0 ? r[0] : "?"));
+        } catch (Throwable t) {
+            notes.add("extra zombies failed: " + t);
         }
     }
 
@@ -639,7 +730,7 @@ public final class BenchmarkHarness {
                 case 'S': ly += d; break;
                 default: lx -= d; break;
             }
-            GameCompat.teleport(p, lx, ly, startZ);
+            place(p, lx, ly);
             return false;
         }
         float total = routeTiles * 4.0f;
@@ -656,8 +747,26 @@ public final class BenchmarkHarness {
             case 2: x += routeTiles - o; y += routeTiles; break;
             default: y += routeTiles - o; break;
         }
-        GameCompat.teleport(p, x, y, startZ);
+        place(p, x, y);
         return false;
+    }
+
+    // teleportTo only knows whole tiles, so the camera jumps a tile at a time. smooth=1 walks in between
+    private static void place(IsoPlayer p, float x, float y) {
+        if (smooth) {
+            FixedSimulation.beforeStep = () -> placeExactly(p, x, y);
+            return;
+        }
+        GameCompat.teleport(p, x, y, startZ);
+    }
+
+    private static void placeExactly(IsoPlayer p, float x, float y) {
+        if (phase != Phase.ROUTE) return;
+        GameCompat.teleport(p, x, y, startZ);
+        p.setX(x);
+        p.setY(y);
+        p.setLastX(x);
+        p.setLastY(y);
     }
 
     private static String shotName(boolean ui) {
@@ -678,7 +787,7 @@ public final class BenchmarkHarness {
             }
             String state = stateName();
             // Re-asserted every frame while measuring: a mouse-wheel scroll would otherwise change the scene
-            if (phase == Phase.SETTLE || phase == Phase.ROUTE || phase == Phase.SHOT_NOUI || phase == Phase.SHOT_UI) {
+            if (phase == Phase.SETTLE || phase == Phase.ROUTE || phase == Phase.SHOT_NOUI || phase == Phase.PARITY || phase == Phase.SHOT_UI) {
                 applyZoom();
             }
             if (phase.ordinal() >= Phase.WARMUP.ordinal()) {
@@ -698,7 +807,8 @@ public final class BenchmarkHarness {
                     finish(false);
                     return;
                 }
-                keepUnpaused(now);
+                // The screenshots pause the game themselves
+                if (phase.ordinal() < Phase.SHOT_NOUI.ordinal()) keepUnpaused(now);
             }
             switch (phase) {
                 case MENU:
@@ -758,13 +868,24 @@ public final class BenchmarkHarness {
                             startZ = forcedStartZ;
                         }
                         notes.add(String.format(Locale.ROOT, "start tile %.0f,%.0f,%d", startX, startY, startZ));
+                        // God mode doesn't hold with every mod in a save, and one drag-down puts up the death screen for the
+                        // rest of the run. Only the bench copy of the save sees this
+                        zombie.SandboxOptions.instance.lore.zombiesDragDown.setValue(false);
                         normalizeScene();
                         enter(Phase.WARMUP);
                         if (alifeScene) startALifeScene();
+                        hordePending = horde > 0 || vehicles > 0 || previews > 0;
                     }
                     break;
                 case WARMUP:
                     GameCompat.teleport(IsoPlayer.players[0], startX, startY, startZ);
+                    // The squares around a forced start tile have to stream in first
+                    if (hordePending && now - phaseStart > WARMUP_NS / 2) {
+                        hordePending = false;
+                        if (vehicles > 0) spawnVehicles();
+                        if (horde > 0) spawnHorde();
+                        if (previews > 0) showPreviews();
+                    }
                     if (now - phaseStart > WARMUP_NS) {
                         if (presentationTest) {
                             PerformanceSettings.instance.setFramerate(60);
@@ -789,15 +910,25 @@ public final class BenchmarkHarness {
                         gameWaitNs = 0;
                         gameWaitFrames = 0;
                         GpuFrameTimer.start();
+                        if (LaunchOptimization.AHRI_FRAME_GENERATION.enabled()) AhriFrameGeneration.startMeasuring();
+                        captured = false;
                         enter(Phase.ROUTE);
                     }
                     break;
                 case ROUTE:
                     stormTick(now);
                     sampleFrame(now);
+                    if (captureFrames > 0 && !captured && now - phaseStart > 3_000_000_000L) {
+                        captured = true;
+                        String seg = segmentName();
+                        AhriFrameCapture.start(new File(outDir, "frames_" + (seg == null ? "" : seg + "_") + "z"
+                            + Math.round(zooms[zoomIndex] * 100)), captureFrames);
+                    }
                     if (moveAlongRoute(now - phaseStart)) {
                         frameEvent = null;
                         recordZoom();
+                        IsoPlayer shown = IsoPlayer.players[0];
+                        if (shown.isDead() || shown.isPlayingDeathSound()) notes.add("character died during " + shotName(false));
                         setPaused(true);
                         UIManager.setVisibleAllUI(false);
                         enter(Phase.SHOT_NOUI);
@@ -809,8 +940,30 @@ public final class BenchmarkHarness {
                         notes.add(String.format(Locale.ROOT, "zoom %.2f: camera zoom at screenshot %.3f, player %.1f,%.1f",
                             zooms[zoomIndex], Core.getInstance().getZoom(0), IsoPlayer.players[0].getX(), IsoPlayer.players[0].getY()));
                         Core.getInstance().TakeFullScreenshot(shotName(false));
-                        UIManager.setVisibleAllUI(true);
-                        enter(Phase.SHOT_UI);
+                        if (parity) {
+                            parityStep = 0;
+                            applyParityStep(0);
+                            enter(Phase.PARITY);
+                        } else {
+                            UIManager.setVisibleAllUI(true);
+                            enter(Phase.SHOT_UI);
+                        }
+                    }
+                    break;
+                case PARITY:
+                    GameCompat.teleport(IsoPlayer.players[0], startX, startY, startZ);
+                    if (now - phaseStart > 400_000_000L) {
+                        if (parityStep == 0) notes.add("parity shots paused: " + zombie.GameTime.isGamePaused());
+                        Core.getInstance().TakeFullScreenshot(parityShot(parityStep));
+                        if (++parityStep < PARITY_SHOTS.length) {
+                            applyParityStep(parityStep);
+                            enter(Phase.PARITY);
+                        } else {
+                            if (!plan.isEmpty()) applySegment(plan.get(segIndex));
+                            else applyParityStep(0);
+                            UIManager.setVisibleAllUI(true);
+                            enter(Phase.SHOT_UI);
+                        }
                     }
                     break;
                 case SHOT_UI:
@@ -924,7 +1077,8 @@ public final class BenchmarkHarness {
         try {
             // The unforced setters check a debug/admin role capability and switch the cheat OFF without it
             if (!p.isGodMod()) GameCompat.setBenchmarkCheat(p, true, true);
-            if (p.isInvisible() == threat) GameCompat.setBenchmarkCheat(p, false, !threat);
+            boolean seen = threat || chase;
+            if (p.isInvisible() == seen) GameCompat.setBenchmarkCheat(p, false, !seen);
             if (p.isZombiesDontAttack() == threat) p.getCheats().set(zombie.characters.CheatType.ZOMBIES_DONT_ATTACK, !threat);
             if (p.getBodyDamage() != null && (p.getBodyDamage().isInfected() || p.getBodyDamage().getHealth() < 90.0f)) {
                 p.getBodyDamage().setInfected(false);
@@ -976,6 +1130,13 @@ public final class BenchmarkHarness {
             w.println("  \"fsr_requested\": " + WorldUpscalerGovernor.isRequestedAtLaunch() + ",");
             if (Boolean.getBoolean("pzo.ahriModelDiagnostics")) {
                 w.println("  \"ahri_models\": " + AhriOpaqueModelPass.diagnosticJson() + ",");
+                w.println("  \"ahri_submission\": " + AhriModelSubmission.diagnosticJson() + ",");
+            }
+            if (AhriCompositionPatch.ON) {
+                w.println("  \"ahri_composition\": " + AhriComposition.diagnosticJson() + ",");
+                if (LaunchOptimization.AHRI_FRAME_GENERATION.enabled()) {
+                    w.println("  \"frame_generation\": " + AhriFrameGeneration.diagnosticJson() + ",");
+                }
             }
             if (AhriWorldStatsPatch.wanted()) {
                 w.println("  \"ahri_world\": " + AhriWorldStats.diagnosticJson() + ",");

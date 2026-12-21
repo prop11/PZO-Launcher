@@ -17,9 +17,19 @@ public final class OpaqueProbeAgent {
                     treesPatched = true;
                     return trees;
                 }
+                if (AhriModelSubmissionPatch.MODEL.equals(name) || AhriModelSubmissionPatch.ANIMATED.equals(name)) {
+                    byte[] submitted = AhriModelSubmissionPatch.transform(name, bytes, loader);
+                    if (submitted == null || !AsmSupport.changedMethodNames(bytes, submitted).equals(AhriModelSubmissionPatch.MODEL.equals(name)
+                            ? Set.of("DrawVehicle") : Set.of("DrawCharSingular", "Render"))) {
+                        throw new AssertionError("Unexpected vehicle or preview rewrite");
+                    }
+                    return submitted;
+                }
                 if (!AhriOpaqueModelPatch.OWNER.equals(name)) return null;
                 byte[] result = AhriOpaqueModelPatch.transform(bytes, bytes, loader);
-                if (result == null || !AsmSupport.changedMethodNames(bytes, result).equals(Set.of("performRenderCharacter", "render"))) {
+                if (result != null) result = AsmSupport.transform(result, loader, "vehicle batch", AhriModelSubmissionPatch::slot);
+                if (result == null || !AsmSupport.changedMethodNames(bytes, result).equals(
+                        Set.of("performRenderCharacter", "render", "renderVehicle"))) {
                     throw new AssertionError("Unexpected opaque model rewrite");
                 }
                 System.out.println("Verified the Build 42 character model queue hook");

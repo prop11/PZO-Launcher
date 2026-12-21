@@ -93,7 +93,8 @@ public final class OpaqueProbe {
         require(window!=0,"hidden GL context");
         try {
             GLFW.glfwMakeContextCurrent(window);
-            GL.createCapabilities();
+            // PZOE asks the game's window what the driver can do
+            org.lwjglx.opengl.Display.capabilities = GL.createCapabilities();
             require(GL.getCapabilities().OpenGL45,"OpenGL 4.5");
             GL11.glViewport(0,0,64,64);
             GL11.glClearColor(0,0,0,1);
@@ -215,6 +216,7 @@ public final class OpaqueProbe {
             OpaqueProbe.draw(renderer, List.of(tinted),new Matrix4f(),colorLights,0,1f,null);
             require(pixel(16,32)==0x402010,"light uniform leaked into ambient-only slot");
             require(GL11.glGetError()==GL11.GL_NO_ERROR,"OpenGL error after light pass");
+            SubmissionProbe.check();
             SkinProbe.check(renderer, a, image, idx);
             AdapterProbe.check(args, renderer, verts, idx, left, right);
             rejectedPin(args[0]);

@@ -63,7 +63,7 @@ public final class AhriVboSubmission {
 
     private static boolean canDrawArrays() {
         var capabilities = GL.getCapabilities();
-        if (!capabilities.OpenGL31 || ViewpointStanddownGovernor.ownViewNow()) return false;
+        if (!capabilities.OpenGL31 || AhriBenchSwitches.stockWorld || ViewpointStanddownGovernor.ownViewNow()) return false;
         // A state query on every flush can make a threaded driver wait. Neither the game nor PZO turns primitive
         // restart on, so I only look again once a second, in case another mod does.
         long now = System.nanoTime();

@@ -192,8 +192,13 @@ public final class FixedSimulation {
         }
     }
 
+    // Benchmark only: moves the player as part of the step, so the frames between two steps can glide
+    static volatile Runnable beforeStep;
+
     public static void updateState(GameStateMachine states) {
         if (!step) return;
+        Runnable move = beforeStep;
+        if (move != null) move.run();
         if (!active) {
             states.update();
             return;

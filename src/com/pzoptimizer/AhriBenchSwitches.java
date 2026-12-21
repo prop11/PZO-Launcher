@@ -6,6 +6,10 @@ package com.pzoptimizer;
  */
 final class AhriBenchSwitches {
     static volatile boolean stockModels, streamedPalette, slotBatches;
+    // Chunk binding, tree batches and array draws all the game's way
+    static volatile boolean stockWorld;
+    // UI drawn straight on the world image
+    static volatile boolean stockComposition;
 
     private AhriBenchSwitches() {}
 }

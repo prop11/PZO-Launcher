@@ -288,6 +288,15 @@ public class PZOptimAgent {
                     byte[] opaque = AhriOpaqueModelPatch.transform(classfileBuffer,
                         specific != null ? specific : classfileBuffer, loader);
                     if (opaque != null) specific = opaque;
+                    byte[] vehicles = AsmSupport.transform(specific != null ? specific : classfileBuffer, loader,
+                        "Ahri vehicle batch", AhriModelSubmissionPatch::slot);
+                    if (vehicles != null) specific = vehicles;
+                }
+                if ((AhriModelSubmissionPatch.MODEL.equals(className) || AhriModelSubmissionPatch.ANIMATED.equals(className))
+                        && classfileBuffer != null && LaunchOptimization.AHRI_OPAQUE_MODELS.enabled()) {
+                    byte[] submitted = AhriModelSubmissionPatch.transform(className,
+                        specific != null ? specific : classfileBuffer, loader);
+                    if (submitted != null) specific = submitted;
                 }
                 if (className != null && classfileBuffer != null && ScriptSplit.TARGETS.contains(className)) {
                     byte[] split = AsmSupport.transform(specific != null ? specific : classfileBuffer, loader,
@@ -309,6 +318,10 @@ public class PZOptimAgent {
                 if (CACHE_TEXTURE_FILTERS) {
                     byte[] filters = redirectTextureFilterWrites(specific != null ? specific : classfileBuffer);
                     if (filters != null) specific = filters;
+                }
+                if (AhriCompositionPatch.ON) {
+                    byte[] blended = redirectBlendCalls(specific != null ? specific : classfileBuffer);
+                    if (blended != null) specific = blended;
                 }
                 if (fsrRenderScaleHooks) {
                     byte[] scaled = applyRenderScaleRedirects(className, specific != null ? specific : classfileBuffer);
@@ -400,6 +413,19 @@ public class PZOptimAgent {
                 byte[] patched = redirectCallSites(result, 0xB8, "org/lwjgl/opengl/" + gl, "glTextureParameteri",
                     "(III)V", owner, "glTextureParameteri", "(III)V", null);
                 if (patched != null) result = patched;
+            }
+            return result == original ? null : result;
+        }
+
+        private byte[] redirectBlendCalls(byte[] original) {
+            if (!containsAscii(original, "glBlendFunc")) return null;
+            byte[] result = original;
+            for (String gl : new String[] {"GL11", "GL14", "GL30", "GL32", "GL33", "GL43", "GL44", "GL11C", "GL14C"}) {
+                for (String[] call : new String[][] {{"glBlendFunc", "(II)V"}, {"glBlendFuncSeparate", "(IIII)V"}}) {
+                    byte[] patched = redirectCallSites(result, 0xB8, "org/lwjgl/opengl/" + gl, call[0], call[1],
+                        "com/pzoptimizer/AhriBlend", call[0], call[1], null);
+                    if (patched != null) result = patched;
+                }
             }
             return result == original ? null : result;
         }
@@ -1125,6 +1151,11 @@ public class PZOptimAgent {
                 if (rt != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched RenderThread: render frame timing for benchmarks and the profiler");
                 }
+                if (AhriCompositionPatch.GENERATE) {
+                    byte[] input = AsmSupport.transform(rt != null ? rt : classfileBuffer, loader, "Ahri input before the extra frame", AhriCompositionPatch::patchRenderLoop);
+                    if (input != null) rt = input;
+                    AhriCompositionPatch.inputReady = rt != null && input != null;
+                }
                 return rt;
             }
             if ("zombie/scripting/ScriptParser".equals(className) && classfileBuffer != null) {
@@ -1178,6 +1209,10 @@ public class PZOptimAgent {
                 }
                 byte[] lists = AsmSupport.transform(is != null ? is : classfileBuffer, loader, "IngameState mod drawing lists", ModDrawListsPatch::patchIngame);
                 if (lists != null) is = lists;
+                if (AhriCompositionPatch.GENERATE) {
+                    byte[] next = AsmSupport.transform(is != null ? is : classfileBuffer, loader, "Ahri next frame positions", AhriCompositionPatch::patchIngame);
+                    if (next != null) is = next;
+                }
                 return is;
             }
             if ("zombie/core/textures/TextureIDAssetManager".equals(className) && classfileBuffer != null) {
@@ -1276,10 +1311,13 @@ public class PZOptimAgent {
                 }
                 return fsb;
             }
-            if ("zombie/core/textures/MultiTextureFBO2".equals(className) && classfileBuffer != null && LaunchOptimization.ZOOM_EASE.enabled()) {
-                byte[] ease = AsmSupport.transform(classfileBuffer, loader, "MultiTextureFBO2 zoom ease", ZoomEasePatch::patch);
+            if (AhriCompositionPatch.SCREEN.equals(className) && classfileBuffer != null) {
+                byte[] ease = LaunchOptimization.ZOOM_EASE.enabled()
+                    ? AsmSupport.transform(classfileBuffer, loader, "MultiTextureFBO2 zoom ease", ZoomEasePatch::patch) : null;
                 if (ease != null) PZOLogger.success("[PZO Agent] ASM-patched MultiTextureFBO2.update: manual zoom eases over 300 ms");
-                return ease;
+                byte[] composed = AhriCompositionPatch.ON
+                    ? AhriCompositionPatch.transform(ease != null ? ease : classfileBuffer, loader) : null;
+                return composed != null ? composed : ease;
             }
             if ("zombie/core/skinnedmodel/DeadBodyAtlas$RenderJob".equals(className) && classfileBuffer != null) {
                 byte[] body = AsmSupport.transform(classfileBuffer, loader, "DeadBodyAtlas body sprite flush", BodySpriteFlush::patch);

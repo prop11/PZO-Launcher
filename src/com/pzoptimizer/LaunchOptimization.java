@@ -56,6 +56,10 @@ enum LaunchOptimization {
     AHRI_OPAQUE_MODELS("AhriOpaqueModels", "ahriOpaqueModels", false),
     AHRI_TREE_BATCHING("AhriTreeBatching", "ahriTreeBatching", false),
     AHRI_GAME("AhriGame", "ahriGame", false),
+    // World image and UI kept apart until the swap, which frame generation turns on by itself. Launch property only
+    AHRI_COMPOSITION("AhriComposition", "ahriComposition", false),
+    // A row on the Ahri card. Early testers can still have the old JVM_AhriFrameGeneration saved as on, so the key is new
+    AHRI_FRAME_GENERATION("AhriFrameGen", "ahriFrameGeneration", false),
     // Written into ProjectZomboid64.json for the next launch, only on Java 25 or newer (JvmRuntime)
     COMPACT_HEADERS("CompactHeaders", "compactHeaders", false),
     MOD_LUA_PERFORMANCE("ModLuaPerformance", "modLuaPerformance", true, true),
@@ -112,6 +116,10 @@ enum LaunchOptimization {
         };
     }
 
+    private boolean frameGeneration() {
+        return this == AHRI_COMPOSITION || this == AHRI_FRAME_GENERATION;
+    }
+
     // Ahri Game's launch options with no card of their own: same result, less work
     private boolean followsAhriGame() {
         return switch (this) {
@@ -146,9 +154,9 @@ enum LaunchOptimization {
             for (LaunchOptimization option : values()) {
                 // The Ahri card alone turns its passes on or off; only a launch property overrides one for testing
                 boolean saved = option == AHRI_RENDERER ? ahri : option == AHRI_GAME ? game
-                    : option.ahriRendererPass() ? draw : option.followsAhriGame() ? game
+                    : option == AHRI_COMPOSITION ? false : option.ahriRendererPass() ? draw : option.followsAhriGame() ? game
                     : PZOConfig.launchOptimization(option) && (game || !option.needsAhriGame());
-                if (option.active(saved)) enabled.add(option);
+                if (option.active(saved) && (draw || !option.frameGeneration())) enabled.add(option);
             }
             AhriCrashGuard.drawing(enabled.stream().anyMatch(LaunchOptimization::ahriRendererPass));
             return enabled;
