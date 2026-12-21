@@ -32,6 +32,12 @@ CRASH_CASES = [
     ("other-thread", {}, ELSEWHERE),
     ("ahri-was-off", {"ahri": "0"}, DRIVER),
     ("older-version", {"version": "4.7.2"}, DRIVER),
+    # AhriCrashCheck gives these their Windows records
+    ("held-null", {}, None),
+    ("held-null-updated", {"version": "4.7.2"}, None),
+    ("held-null-old-hold", {"state": "clean", "ahri": "0"}, None),
+    ("null-ahri-off", {"ahri": "0", "ahri_game": "0"}, None),
+    ("other-old-hold", {"state": "clean", "ahri": "0"}, None),
 ]
 
 
@@ -53,6 +59,7 @@ def main():
         listing.write_text("".join(f'"{p.as_posix()}"\n' for p in sources), encoding="utf-8")
         run([javac, "--release", "17", "-nowarn", "-XDsuppressNotes", "-cp", os.pathsep.join(map(str, base)),
              "-d", str(classes), "@" + str(listing)], check=True)
+        (classes / "com/pzoptimizer/diagnose_rules.json").write_bytes((repo / "diagnose_rules.json").read_bytes())
         check_lua(repo, args.pzo_lua)
         options = re.findall(r'^    [A-Z_0-9]+\("(\w+)", "', (repo / "src/com/pzoptimizer/LaunchOptimization.java").read_text(), re.M)
         for ahri in (True, False):
@@ -77,6 +84,8 @@ def main():
             config = {"launch_optimizations": {"JVM_AhriFrameGeneration": True}}
             if case == "held-game":
                 config["ahri_held"] = version
+            if case.endswith("old-hold"):
+                config["ahri_held"] = "4.7.2"
             (lua / "pzo_config.json").write_text(json.dumps(config), encoding="utf-8")
             if session is not None:
                 fields = {"state": "running", "time": "1000000000000", "pid": "999999999", "version": version, "ahri": "1", **session}

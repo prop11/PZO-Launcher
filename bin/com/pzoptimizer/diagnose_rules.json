@@ -2,7 +2,7 @@
   "version": 1,
   "_doc": [
     "Rules shared by the Java engine (Diagnoser.java) and the Discord bot's /diagnose. The Java engine clears console stack traces from PZO's obsolete Capability.Admin permission check before applying these rules.",
-    "Inputs: 'console' = the last 4 MB of console.txt, 'engine' = pzo_engine.log of the crashed session (pzo_engine.prev.log when read at the next launch), 'hs_err' = each hs_err_pid*.log, only the lines above the first '---------------  P R O C E S S' header (the crashing thread). 'windows' = Windows' own crash records of the game (Application Error, event 1000), one line each, crash/windows_events.txt in a report zip; a line reads 'Windows crash record <time>: <exe> (pid <n>) crashed in <module> <version>, exception 0x<code> (<name>), offset 0x<n>, module <path>', and a graphics driver's own low memory warning 'Graphics memory warning <time>: <source> event <id>: <text>'.",
+    "Inputs: 'console' = the last 4 MB of console.txt, 'engine' = pzo_engine.log of the crashed session (pzo_engine.prev.log when read at the next launch), 'hs_err' = each hs_err_pid*.log, only the lines above the first '---------------  P R O C E S S' header (the crashing thread). 'windows' = Windows' own crash records of the game (Application Error, event 1000), one line each, crash/windows_events.txt in a report zip; a line reads 'Windows crash record <time>: <exe> (pid <n>) crashed in <module> <version>, exception 0x<code> (<name>), offset 0x<n>, module <path>', and a graphics driver's own low memory warning 'Graphics memory warning <time>: <source> event <id>: <text>'. PZO adds the line 'Ahri was drawing when the last session crashed' after a crash through a null pointer with Ahri on.",
     "A rule is tried against every line of each input in 'files'. 'pattern' is a regex that must work in both Java and Python (search, not full match). 'flags': 'i' = ignore case. 'tail_lines' limits console/engine to their last N lines.",
     "'mod_group' is the capture group holding a mod's name. 'kind': 'rewritten_frame' has no pattern: it matches a stack frame (class.method followed by an opening bracket) whose class.method is listed on a '[PZO Rewrites] class: method, method' line of 'engine'. Its 'ignore_frames' lists class.method names that never count, for rewritten methods every stack on a thread goes through.",
     "The verdict is the matched rule with the highest 'priority'; for that rule the last matching line is the evidence. Other matched rules are listed as 'also seen'. No match = verdict 'unknown'.",
@@ -149,6 +149,15 @@
       "pattern": "(?:^# C\\s+\\[|crashed in )(ZNetJNI64|PZBullet64|PZBulletNoOpenGL64|PZPopMan64|PZPathFind64|PZClipper64|Lighting64|RakNet64|fmod\\w*|lwjgl\\w*)\\.",
       "title": "The crash happened inside one of the game's own native libraries",
       "advice": "Verify the game files in Steam first. If it keeps happening, send the report file."
+    },
+    {
+      "id": "ahri_null_call_crash",
+      "verdict": "pzo_possible",
+      "priority": 53,
+      "files": ["windows"],
+      "pattern": "^Ahri was drawing when the last session crashed",
+      "title": "The game crashed while the Ahri Renderer was drawing",
+      "advice": "Ahri may be the cause. Please send the report file. The game should run without Ahri's drawing in the meantime."
     },
     {
       "id": "low_video_memory",

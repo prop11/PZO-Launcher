@@ -23,7 +23,7 @@ Ahri is on by default since 19 December 2026. The **Graphics > Ahri Renderer** c
 
 ## Robustness
 
-- If the last session drew with Ahri and died in the graphics driver, or inside one of Ahri's own native calls, Ahri's drawing half stays off and the game draws its own way. Ahri Game stays on. The card and the crash window say so. It lasts until PZO is updated or the player switches the card off and on. [Crash guard](../src/com/pzoptimizer/AhriCrashGuard.java), checked by `tests/ahrigame`.
+- If the last session drew with Ahri and died in the graphics driver, or inside one of Ahri's own native calls, Ahri's drawing half stays off and the game draws its own way. Ahri Game stays on. The card and the crash window say so. After a crash through a null pointer (Windows record: module unknown, offset 0x0) it lasts until the player switches the card off and on, through updates too. Otherwise it lasts until PZO is updated or the player switches the card off and on. [Crash guard](../src/com/pzoptimizer/AhriCrashGuard.java), checked by `tests/ahrigame`.
 - Intel integrated graphics never get persistently mapped buffers (issue #94), zombie palette pages included.
 
 - An error in Ahri's own model code turns the model pass off for the rest of the session and logs it once. Draws already queued for that slot are lost for one frame. Every later model draws through the stock path, and errors from the game's own draw calls still reach the game unchanged.

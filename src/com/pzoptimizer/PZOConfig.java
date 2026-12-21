@@ -46,7 +46,7 @@ public final class PZOConfig {
     private static volatile boolean modPatchTakeover = true;
     private static volatile boolean classWarmup = true;
     private static final Map<String, Boolean> launchOptimizations = new LinkedHashMap<>();
-    // Ahri recovery is scoped to one PZO version, see AhriCrashGuard.
+    // The PZO version Ahri is held for, or AhriCrashGuard.UNTIL_SWITCHED.
     private static String ahriHeldVersion = "";
     private static String ahriGameHeldVersion = "";
     private static final java.util.Set<String> approvedJavaMods = new java.util.LinkedHashSet<>();

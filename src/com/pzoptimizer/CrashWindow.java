@@ -25,9 +25,11 @@ final class CrashWindow {
     static void check(CrashFlag.Status st) {
         if (st == null || !st.crashed) return;
         File zomboid = PZOEngineBridge.getZomboidDir();
+        List<String> records = new java.util.ArrayList<>(st.windowsEvents);
+        if (AhriCrashGuard.crashNote() != null) records.add(AhriCrashGuard.crashNote());
         // main() runs before the game reopens console.txt, so it still holds the crashed session
         Diagnoser.Result r = Diagnoser.diagnose(new File(zomboid, "console.txt"),
-            new File(zomboid, "Lua" + File.separator + PZOLogger.PREVIOUS_LOG_NAME), st.crashLogs, st.windowsEvents);
+            new File(zomboid, "Lua" + File.separator + PZOLogger.PREVIOUS_LOG_NAME), st.crashLogs, records);
         PZOLogger.warn("[PZO] The last session did not close cleanly. Diagnosis: " + r.headline()
             + (r.evidence.isEmpty() ? "" : " | " + ReportBundle.scrub(clip(r.evidence, 300), null)));
 
@@ -89,7 +91,8 @@ final class CrashWindow {
             b.append(AhriCrashGuard.isGameHeld()
                 ? "\nAhri drawing and game-thread optimizations have been turned off for compatibility."
                 : "\nAhri drawing has been turned off for compatibility. Its game-thread optimizations are still active.");
-            b.append(" Switch the Ahri card off and on in the F10 window to retry it.\n");
+            b.append(AhriCrashGuard.heldUntilSwitched() ? " It stays off, also after PZO updates, until you switch the Ahri card off and on in the F10 window.\n"
+                : " Switch the Ahri card off and on in the F10 window to retry it.\n");
         }
         b.append('\n');
         switch (r.verdict) {

@@ -86,6 +86,7 @@ public final class ReportBundle {
                     addFile(z, crash, "crash/" + crash.getName(), steamName);
                 }
                 java.util.List<String> records = WindowsCrashEvents.since(System.currentTimeMillis() - CRASH_LOG_MAX_AGE_MS, "");
+                if (AhriCrashGuard.crashNote() != null) records.add(AhriCrashGuard.crashNote());
                 if (!records.isEmpty()) {
                     addText(z, "crash/windows_events.txt", scrubText(String.join("\n", records) + "\n", steamName));
                 }
