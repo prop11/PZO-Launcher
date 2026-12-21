@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--variants", help="interpolator settings to try, like \"RATIO 0.6,SINGLE 1;NO_MOVERS\"")
     ap.add_argument("--ahead-only", action="store_true", help="skip the in-between images, much quicker")
     ap.add_argument("--sprint", action="store_true", help="only the made up sprint, with --variants and --dump")
+    ap.add_argument("--pacing-only", action="store_true", help="only the simulated frame times, no OpenGL")
     ap.add_argument("--trace", action="store_true", help="show where OpenGL errors come from")
     ap.add_argument("frames", type=Path, nargs="*")
     args = ap.parse_args()
@@ -50,7 +51,7 @@ def main():
             if args.frames else ["com.pzoptimizer.SprintProbe" if args.sprint else "com.pzoptimizer.FrameGenCheck"]
         return run([str(args.game / "jre64" / "bin" / "java.exe"), "--enable-native-access=ALL-UNNAMED", "-Xmx2g", f"-Dstep={args.step}", "-Dpzo.ahriFrameGeneration=true",
                     *([f"-Ddump={args.dump.resolve()}"] if args.dump else []),
-                    *([f"-Dvariants={args.variants}"] if args.variants else []), *(["-DaheadOnly=true"] if args.ahead_only else []), *(["-Dtrace=1"] if args.trace else []),
+                    *([f"-Dvariants={args.variants}"] if args.variants else []), *(["-DaheadOnly=true"] if args.ahead_only else []), *(["-Dtrace=1"] if args.trace else []), *(["-DpacingOnly=true"] if args.pacing_only else []),
                     "-Duser.home=" + str(tmp / "home"), "-cp", os.pathsep.join(map(str, [classes, game_jar])),
                     *probe],
                    cwd=args.game).returncode

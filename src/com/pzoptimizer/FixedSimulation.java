@@ -98,7 +98,7 @@ public final class FixedSimulation {
             && GameWindow.states.current instanceof IngameState && currentCell != null && player != null
             && !player.isDead() && player.getVehicle() == null && !GameTime.isGamePaused()
             && !ViewpointStanddownGovernor.ownViewNow()
-            && (PerformanceSettings.instance.isFramerateUncapped() || PerformanceSettings.getLockFPS() > 60);
+            && (AhriFrameCap.unlimited() || AhriFrameCap.lockFps() > 60);
         if (!active || currentCell != cell) {
             poses.clear();
             sample = 0;

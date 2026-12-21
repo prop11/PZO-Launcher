@@ -303,6 +303,11 @@ public class PZOptimAgent {
                         "script delimiter split", ScriptSplit::patch);
                     if (split != null) specific = split;
                 }
+                if (AhriCompositionPatch.GENERATE && className != null && classfileBuffer != null && AhriFrameCapPatch.TARGETS.contains(className)) {
+                    byte[] capped = AsmSupport.transform(specific != null ? specific : classfileBuffer, loader,
+                        "frame generation FPS limit", AhriFrameCapPatch::patch);
+                    if (capped != null) specific = capped;
+                }
             } finally {
                 AsmSupport.REDEFINING.remove();
             }

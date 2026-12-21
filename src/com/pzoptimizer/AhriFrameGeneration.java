@@ -5,6 +5,9 @@ import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Locale;
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.glfw.GLFWVidMode;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL11C;
@@ -25,9 +28,9 @@ import zombie.input.GameKeyboard;
 import zombie.input.Mouse;
 
 /**
- * Shows one made image after every real one. The real frame goes out the moment it's done, as without this. The made one
- * follows about half a frame later: the same image with the camera, characters and vehicles moved to where they are by
- * then. The game thread knows that before it draws the next frame (nextFrame), long before that frame can be seen.
+ * Shows one or two made images after a real one. The real frame goes out the moment it's done, as without this. The made
+ * ones fill the time to the next (AhriFramePacer): the same image with the camera, characters and vehicles moved to where
+ * they are by then. The game thread knows that before it draws the next frame (nextFrame), long before that frame can be seen.
  *
  * A real frame never waits for a made one. If the next is ready first, the made one is dropped.
  *
@@ -36,7 +39,7 @@ import zombie.input.Mouse;
 public final class AhriFrameGeneration {
     private static final AhriFramePacer pacer = new AhriFramePacer();
     private static AhriInterpolator interpolator;
-    private static boolean failed;
+    private static volatile boolean failed;
     private static volatile boolean measuring;
     private static String logged = "";
     private static long loggedNs, refreshNs, refreshAsked;
@@ -52,6 +55,12 @@ public final class AhriFrameGeneration {
     private static final AhriFrame target = new AhriFrame();
     private static boolean polled;
     private static long drawNs = 1_000_000L;
+    private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
+    private static int refreshHz = 60;
+    private static boolean told;
+    private static long toldNs;
+    // For the made frames after one real frame: when that was shown, how late the graphics card was done with it
+    private static long fence, late, lastShown;
 
     private static final class Access {
         static final MethodHandle RENDER_WORK;
@@ -69,25 +78,39 @@ public final class AhriFrameGeneration {
 
     private AhriFrameGeneration() {}
 
+    static boolean failed() {
+        return failed || AhriComposition.failed();
+    }
+
     /** Game thread, right before it draws a frame: all positions in it are final. */
     public static void nextFrame() {
-        if (failed || AhriComposition.failed()) return;
+        if (failed()) return;
+        AhriFrameCap.drawing();
         filling = (filling + 1) % coming.length;
         AhriFrame frame = coming[filling];
         frame.capture(AhriComposition.nextNumber());
         next = frame;
     }
 
-    /** Render thread, right after a real frame was shown. */
-    static void afterRealFrame() {
+    /** Render thread, right after a real frame was shown. swapStart: when its swap began. */
+    static void afterRealFrame(long swapStart) {
         if (failed || !AhriCompositionPatch.inputReady) return;
         try {
             // Compiling takes a moment, better at the first world image than in the middle of moving
             if (interpolator == null && AhriComposition.ready(1)) prepare();
             long shown = System.nanoTime();
-            long hold = pacer.plan(shown, RenderThread.getWaitTime(), shortestInterval(), usable());
+            lastShown = shown;
+            long refresh = refreshInterval();
+            boolean vsync = Core.getInstance().getOptionVSync(), usable = usable();
+            if (vsync) {
+                askWindows(shown);
+                swapped(swapStart, shown);
+            }
+            if (AhriFrameCap.live.justHeld()) pacer.startOver();
+            int count = pacer.plan(shown, RenderThread.getWaitTime(), refresh, vsync, usable);
             report(shown);
-            if (hold == 0) {
+            if (AhriComposition.ready(1)) AhriFrameCap.live.shown(shown, refreshHz, vsync, usable, count);
+            if (count == 0) {
                 single++;
                 madeNs = 0;
                 return;
@@ -97,21 +120,31 @@ public final class AhriFrameGeneration {
             Mouse.poll();
             GameKeyboard.poll();
             polled = true;
-            long due = await(shown, hold);
-            if (due == 0) {
-                dropped++;
-                madeNs = 0;
-            } else {
-                long start = System.nanoTime();
-                if (aim(pacer.moment())) {
+            fence = GL32C.glFenceSync(GL32C.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            GL11C.glFlush();
+            late = 0;
+            try {
+                for (int i = 0; i < count; i++) {
+                    if (!await(shown + pacer.due(i), vsync ? 0 : pacer.due(0) / 2)) {
+                        dropped++;
+                        madeNs = 0;
+                        break;
+                    }
+                    long start = System.nanoTime();
+                    if (!aim(pacer.moment(i))) break;
                     draw();
                     AhriComposition.drawLayer();
                     long swap = System.nanoTime();
                     Display.swapBuffers();
+                    long end = System.nanoTime();
+                    if (vsync) swapped(swap, end);
                     generated++;
                     drawNs += (swap - start - drawNs) / 8;
-                    sample(shown, swap, System.nanoTime() - start);
+                    sample(shown, swap, end - start, i == 0);
                 }
+            } finally {
+                if (fence != 0) GL32C.glDeleteSync(fence);
+                fence = 0;
             }
             pacer.free(System.nanoTime() - shown);
         } catch (Throwable error) {
@@ -136,34 +169,45 @@ public final class AhriFrameGeneration {
         return true;
     }
 
+    private static void askWindows(long now) {
+        if (now - toldNs < 500_000_000L) return;
+        toldNs = now;
+        long began = WindowsRefresh.began(refreshHz);
+        told = began != Long.MIN_VALUE;
+        if (told) pacer.refreshBegan(began);
+    }
+
+    // A swap that took a while waited for the monitor, so it returned right as a refresh began
+    private static void swapped(long start, long end) {
+        if (!told && end - start > 1_000_000L) pacer.refreshed(end, refreshNs);
+    }
+
     /**
-     * Waits until it's time to draw the made frame, doing what the render thread does while it waits: jobs other threads
-     * hand it. Counted from when the graphics card is done with the real frame. 0 when the next real frame came first.
+     * Waits until it's time to draw a made frame, doing what the render thread does while it waits: jobs other threads
+     * hand it. The time counts from when the graphics card is done with the real frame, at most slip later. With vsync
+     * (slip 0) the refresh won't wait for that. False when the next real frame came first.
      */
-    private static long await(long shown, long hold) throws Throwable {
-        long due = shown + hold - drawNs, latest = due + hold / 2;
-        long fence = GL32C.glFenceSync(GL32C.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        GL11C.glFlush();
+    private static boolean await(long at, long slip) throws Throwable {
+        long due = at + late - drawNs;
         var states = SpriteRenderer.instance.states;
-        try {
-            boolean onScreen = false;
-            while (true) {
-                if (!onScreen) {
-                    int done = GL32C.glClientWaitSync(fence, 0, 0L);
-                    onScreen = done == GL32C.GL_ALREADY_SIGNALED || done == GL32C.GL_CONDITION_SATISFIED;
-                    if (onScreen) due = Math.max(due, Math.min(latest, System.nanoTime() + hold - drawNs));
+        while (true) {
+            if (fence != 0) {
+                int done = GL32C.glClientWaitSync(fence, 0, 0L);
+                if (done == GL32C.GL_ALREADY_SIGNALED || done == GL32C.GL_CONDITION_SATISFIED) {
+                    GL32C.glDeleteSync(fence);
+                    fence = 0;
+                    late = Math.min(slip, System.nanoTime() - lastShown);
+                    due = at + late - drawNs;
                 }
-                long left = due - System.nanoTime();
-                synchronized (states) {
-                    if (states.getReady() != null || !(boolean) Access.RENDER_WORK.invokeExact()) return 0;
-                    // Woken as soon as the game thread hands over a frame or a job
-                    if (left > 1_700_000L) states.wait(onScreen ? (left - 700_000L) / 1_000_000L : 1L);
-                }
-                if (left <= 0) return onScreen ? due : 0;
-                if (left <= 1_700_000L) Thread.onSpinWait();
             }
-        } finally {
-            GL32C.glDeleteSync(fence);
+            long left = due - System.nanoTime();
+            synchronized (states) {
+                if (states.getReady() != null || !(boolean) Access.RENDER_WORK.invokeExact()) return false;
+                // Woken as soon as the game thread hands over a frame or a job
+                if (left > 1_700_000L) states.wait(fence == 0 ? (left - 700_000L) / 1_000_000L : 1L);
+            }
+            if (left <= 0) return fence == 0;
+            if (left <= 1_700_000L) Thread.onSpinWait();
         }
     }
 
@@ -181,17 +225,49 @@ public final class AhriFrameGeneration {
         polled = false;
     }
 
-    // With vsync a second image per frame has to fit in the refresh rate, or the swaps would hold the game back
-    private static long shortestInterval() {
+    private static long refreshInterval() {
         long now = System.nanoTime();
         if (refreshAsked == 0 || now - refreshAsked > 1_000_000_000L) {
             refreshAsked = now;
-            var mode = Display.getDesktopDisplayMode();
-            int hz = mode == null ? 0 : mode.getFrequency();
-            if (hz <= 0) hz = 60;
-            refreshNs = 1_000_000_000L / hz;
+            int hz = windowHz();
+            if (hz <= 0) {
+                var mode = Display.getDesktopDisplayMode();
+                hz = mode == null ? 0 : mode.getFrequency();
+            }
+            refreshHz = hz <= 0 ? 60 : hz;
+            refreshNs = 1_000_000_000L / refreshHz;
         }
-        return Core.getInstance().getOptionVSync() ? refreshNs * 2 * 49 / 50 : refreshNs;
+        return refreshNs;
+    }
+
+    // The monitor most of the window is on, the desktop mode is always the main one's. Not every Linux desktop says
+    // where a window is, so there I don't ask
+    private static int windowHz() {
+        long window = Display.getWindow();
+        if (window == 0 || !WINDOWS) return 0;
+        long full = GLFW.glfwGetWindowMonitor(window);
+        if (full != 0) {
+            GLFWVidMode mode = GLFW.glfwGetVideoMode(full);
+            return mode == null ? 0 : mode.refreshRate();
+        }
+        PointerBuffer monitors = GLFW.glfwGetMonitors();
+        if (monitors == null || monitors.limit() < 2) return 0;
+        int[] x = new int[1], y = new int[1], w = new int[1], h = new int[1], left = new int[1], top = new int[1];
+        GLFW.glfwGetWindowPos(window, x, y);
+        GLFW.glfwGetWindowSize(window, w, h);
+        long most = 0;
+        int hz = 0;
+        for (int i = 0; i < monitors.limit(); i++) {
+            GLFWVidMode mode = GLFW.glfwGetVideoMode(monitors.get(i));
+            if (mode == null) continue;
+            GLFW.glfwGetMonitorPos(monitors.get(i), left, top);
+            long wide = Math.min(x[0] + w[0], left[0] + mode.width()) - Math.max(x[0], left[0]);
+            long high = Math.min(y[0] + h[0], top[0] + mode.height()) - Math.max(y[0], top[0]);
+            if (wide <= 0 || high <= 0 || wide * high <= most) continue;
+            most = wide * high;
+            hz = mode.refreshRate();
+        }
+        return hz;
     }
 
     private static void prepare() {
@@ -246,11 +322,11 @@ public final class AhriFrameGeneration {
             ? "on, real frames every " + String.format(Locale.ROOT, "%.1f", pacer.interval() / 1e6) + " ms" : "not now, " + logged));
     }
 
-    private static void sample(long real, long made, long cost) {
+    private static void sample(long real, long made, long cost, boolean first) {
         if (measuring) {
             int at = samples++ % toMade.length;
-            toMade[at] = made - real;
-            toReal[at] = madeNs == 0 ? 0 : real - madeNs;
+            toMade[at] = first ? made - real : 0;
+            toReal[at] = !first || madeNs == 0 ? 0 : real - madeNs;
             costs[at] = cost;
         }
         madeNs = made;

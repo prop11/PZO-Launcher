@@ -191,7 +191,7 @@ public class EngineThreadGovernor {
         private static boolean viewpointLogged = false;
 
         private static void paceToNextFrame() {
-            if (pacerReflectionFailed || zombie.core.PerformanceSettings.instance.isFramerateUncapped()) return;
+            if (pacerReflectionFailed || AhriFrameCap.unlimited()) return;
             // A 3D camera mod with its own fixed tick hands out its tick rate as lockFPS and draws frames between game
             // updates, so sleeping to lockFPS here locked it to 30 FPS. Stock just spins, so while that tick runs I
             // leave it be.
@@ -209,7 +209,7 @@ public class EngineThreadGovernor {
                     gwCurrentTime = lookup.findStaticVarHandle(zombie.GameWindow.class, "currentTime", long.class);
                     gwAccumulator = lookup.findStaticVarHandle(zombie.GameWindow.class, "accumulator", long.class);
                 }
-                int lockFps = zombie.core.PerformanceSettings.getLockFPS();
+                int lockFps = AhriFrameCap.lockFps();
                 if (lockFps <= 0) return;
                 long desiredDt = 1_000_000_000L / lockFps;
                 long currentTime = (long) gwCurrentTime.get();
@@ -241,6 +241,7 @@ public class EngineThreadGovernor {
             try {
                 target.run();
             } finally {
+                if (AhriCompositionPatch.GENERATE) AhriFrameCap.turnDone();
                 LuaEventPatches.frameEnd();
                 MapLoadScriptPacer.loopEnd();
                 GameThreadQueue.drain();

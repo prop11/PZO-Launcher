@@ -558,8 +558,8 @@ public final class MapLoadScriptPacer {
         long cap = 0;
         try {
             zombie.core.PerformanceSettings ps = zombie.core.PerformanceSettings.instance;
-            if (ps != null && !ps.isFramerateUncapped()) {
-                int fps = zombie.core.PerformanceSettings.getLockFPS();
+            if (ps != null && !AhriFrameCap.unlimited()) {
+                int fps = AhriFrameCap.lockFps();
                 if (fps > 0) cap = 1_000_000_000L / fps;
             }
             zombie.core.Core core = zombie.core.Core.getInstance();

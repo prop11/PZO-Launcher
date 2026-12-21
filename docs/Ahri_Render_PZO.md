@@ -4,7 +4,7 @@ Status as of 17 December 2026
 
 Ahri is PZO's OpenGL renderer for Project Zomboid Build 42. The goal is for Ahri to own render queues, shaders, GPU resource lifetimes and draw submission. Zomboid supplies the world and model data. Compatibility adapters expose the material inputs and ordering that mods depend on. Individual draws can still use the stock renderer where Ahri lacks support for their render state, shader or mod hooks.
 
-Ahri is on by default since 19 December 2026. The **Graphics & CPU > Ahri Renderer** card turns it off on the next launch. Frame generation is a row on that card since 5.5, off by default. The older marked-copy presentation probe only runs with the `-pzo_frame_present_probe` launch flag.
+Ahri is on by default since 19 December 2026. The **Graphics > Ahri Renderer** card turns it off on the next launch. Frame generation is a row on that card since 5.5, off by default. The older marked-copy presentation probe only runs with the `-pzo_frame_present_probe` launch flag.
 
 ## Implemented work
 
@@ -195,7 +195,15 @@ Off by default, switched by the Frame generation row on the Ahri card (`JVM_Ahri
 - An earlier version showed the made image first and held the real one back. That cost up to half a frame of input delay.
 - `AhriFramePacer` waits only while the render thread would have been idle, and switches off with a log line
   (`[Ahri] Frame generation: ...`) when there is too little of that. Also off when paused, after a camera jump, under 15 FPS,
-  and when the monitor already shows a real frame each refresh. With vsync both images have to fit in the refresh rate.
+  and when the monitor already shows a real frame each refresh. Up to two made frames follow a real one.
+- Without vsync the made frames split the time to the next real frame evenly. With vsync only a refresh that no real frame
+  reaches gets one, and one a second is left out so nothing stays queued in the driver. `WindowsRefresh` asks Windows when
+  refreshes begin. Elsewhere a swap that had to wait tells.
+- `AhriFrameCap` limits real FPS while it runs: about half the refresh rate from 100 Hz up. Below that, half only while the PC
+  can't hold two thirds of the refresh rate. A limit that leads to no made frames is lifted and retried later. It never writes the
+  player's limit. The game loop and the code that scales chances by the limit ask `AhriFrameCap` instead.
+- Simulated on 60 and 75 Hz (25 to 62 FPS): new image in 93 to 100% of refreshes. Real frames are seen 0 to 2.5 ms later on
+  average, 3 to 6 ms with vsync on a driver that queues two images (99th percentile about 18 ms). Not yet run in the game.
 - Picture, horde captures, 17 to 22 ms ahead, PSNR in dB: day z1 30.4 (guessing 24.7, waiting for the next picture 31.8,
   nothing made 19.6). Storm z1 39.4 against 41.2 for nothing made: thick fog, which does not move with the camera.
 - Still visible: a few specks in dense crowds, limbs stay in the last pose, stretched pixels at the leading screen edge.

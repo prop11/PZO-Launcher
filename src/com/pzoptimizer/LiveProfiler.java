@@ -379,8 +379,8 @@ public final class LiveProfiler {
         Arrays.fill(recParts, 0);
         recGcMax = 0;
         try {
-            recUncapped = zombie.core.PerformanceSettings.instance.isFramerateUncapped();
-            recLockFps = zombie.core.PerformanceSettings.getLockFPS();
+            recUncapped = AhriFrameCap.unlimited();
+            recLockFps = AhriFrameCap.lockFps();
         } catch (Throwable t) {
             recUncapped = true;
             recLockFps = 0;
@@ -504,7 +504,7 @@ public final class LiveProfiler {
         // TG: the game's frame limit (0 = none) and the screen's refresh rate
         int lock = 0;
         try {
-            lock = zombie.core.PerformanceSettings.instance.isFramerateUncapped() ? 0 : zombie.core.PerformanceSettings.getLockFPS();
+            lock = AhriFrameCap.unlimited() ? 0 : AhriFrameCap.lockFps();
         } catch (Throwable ignored) {
         }
         sb.append("TG\t").append(lock).append('\t').append(SmartFpsCap.refreshHz()).append('\n');

@@ -83,4 +83,4 @@ Compare stock draw order with legacy batching disabled against the ordered palet
 
 The patched classes verified against Build 42.23 on its bundled Zulu 25 runtime. An earlier offscreen Windows test linked both scalar palette shaders against the stock fragment shader and checked uniform parity and interpolation by transform feedback on a Radeon RX 7900 XTX. The new cross-slot shader passed offline GLSL validation. No in-world horde comparison or Linux/macOS validation has been completed.
 
-The PZO control menu has Ordered Zombie Model Batching under Graphics & CPU and Half-Rate Bones for Distant Zombies, Baked Poses for Far Zombies, and Flat Pictures for Far Zombies under Hordes & Combat. The baked card requires ordered batching. These are restart settings. The JVM threshold overrides remain available.
+The PZO control menu has Ordered Zombie Model Batching, Half-Rate Bones for Distant Zombies, Baked Poses for Far Zombies, and Flat Pictures for Far Zombies under Zombies > Animation (turn on expert settings). The baked card requires ordered batching. These are restart settings. The JVM threshold overrides remain available.

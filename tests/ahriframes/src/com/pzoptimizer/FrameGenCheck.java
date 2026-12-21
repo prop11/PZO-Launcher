@@ -17,6 +17,7 @@ import org.lwjgl.opengl.GL43C;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjglx.opengl.Display;
 import zombie.core.Core;
+import zombie.core.PerformanceSettings;
 
 /** Frame generation without the game: pacing on made up frame times, made up scenes, and the real path in a hidden window. */
 final class FrameGenCheck {
@@ -28,6 +29,8 @@ final class FrameGenCheck {
     public static void main(String[] args) {
         try {
             pacing();
+            hooks();
+            if (Boolean.getBoolean("pacingOnly")) System.exit(failures == 0 ? 0 : 1);
             GLFW.glfwInit();
             GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
             long window = GLFW.glfwCreateWindow(W, H, "Ahri frame generation", 0, 0);
@@ -50,92 +53,219 @@ final class FrameGenCheck {
 
     // ---- pacing
 
-    private record Run(double realMs, double shares, double dropped, double toMade, double toReal, double delay, double worstDelay, int stops, String reason) {}
+    /** What the player gets: fresh = share of refreshes that show something new, late = real frame handed over to seen. */
+    private record Run(double realMs, double shares, double fresh, double late, double lateMost, double lockedShare, int locks, int stops, String reason) {}
+
+    /** The monitor. With vsync each image gets a refresh of its own, and a swap returns once at most queue are waiting. */
+    private static final class Screen {
+        final double refresh, offset = 3.7;
+        final boolean vsync;
+        final int queue;
+        final java.util.TreeMap<Long, Boolean> shown = new java.util.TreeMap<>();
+        long last = -1;
+
+        Screen(double hz, boolean vsync, int queue) {
+            refresh = 1000 / hz;
+            this.vsync = vsync;
+            this.queue = queue;
+        }
+
+        // Returns {swap returned, on the monitor}
+        double[] show(double at) {
+            long next = (long) Math.ceil((at - offset) / refresh);
+            if (vsync) next = Math.max(next, last + 1);
+            last = next;
+            shown.put(next, true);
+            return new double[] {vsync ? Math.max(at, offset + (next - queue) * refresh) : at, offset + next * refresh};
+        }
+
+        double began(double at) {
+            return offset + Math.floor((at - offset) / refresh) * refresh;
+        }
+
+        double fresh(double from, double to) {
+            long a = (long) Math.ceil((from - offset) / refresh), b = (long) Math.floor((to - offset) / refresh);
+            return shown.subMap(a, true, b, true).size() / (double) (b - a + 1);
+        }
+    }
+
+    private record Setup(boolean on, boolean limit, double game, double render, double cap, double jitter, double hz, int saysHz, boolean vsync, int queue, boolean hiccups) {
+        // A driver that queues two never makes a swap wait here, so there only the system knows when a refresh begins
+        boolean told() {
+            return vsync && queue > 1;
+        }
+    }
 
     /**
      * The game's two threads: the game thread builds a frame, waits for the free slot, hands it over. The render thread
-     * waits for one, draws it, shows it, and then maybe a made one. cap: shortest game thread frame. Times in ms.
+     * waits for one, draws it, shows it, and then maybe made ones. cap: the player's own limit. Times in ms.
      */
-    private static Run simulate(boolean on, double game, double render, double cap, double jitter, double refreshMs, int frames, boolean hiccups) {
+    private static Run simulate(Setup s, double seconds) {
         var random = new Random(7);
-        double[] build = new double[frames + 1], draw = new double[frames + 1];
-        for (int i = 0; i <= frames; i++) {
-            build[i] = game * Math.max(0.5, 1 + jitter * random.nextGaussian());
-            draw[i] = render * Math.max(0.5, 1 + jitter * random.nextGaussian());
-            // Now and then something else gets in the way
-            if (hiccups && i % 90 == 89) build[i] *= 4;
-            if (hiccups && i % 130 == 129) draw[i] *= 4;
-        }
         var pacer = new AhriFramePacer();
-        double started = 0, built = build[0], taken = 0, renderFree = 0, lastMade = 0, first = 0, last = 0;
-        double[] toMade = new double[frames], toReal = new double[frames], delay = new double[frames];
-        int made = 0, wanted = 0, dropped = 0, counted = 0;
-        for (int i = 0; i < frames; i++) {
-            boolean count = i > frames / 2;
+        var limit = new AhriFrameCap();
+        var screen = new Screen(s.hz, s.vsync, s.queue);
+        long refresh = 1_000_000_000L / s.saysHz;
+        double end = seconds * 1000, half = end / 2, started = 0, built = s.game, taken = 0, renderFree = 0, first = 0, last = 0, lateSum = 0, locked = 0;
+        var late = new java.util.ArrayList<Double>();
+        int made = 0, real = 0, locks = 0;
+        boolean held = false;
+        for (int i = 0; last < end; i++) {
+            double draw = s.render * Math.max(0.5, 1 + s.jitter * random.nextGaussian());
+            if (s.hiccups && i % 130 == 129) draw *= 4;
             // The slot is free once the render thread took the frame before
             double pushed = Math.max(built, taken);
             taken = Math.max(pushed, renderFree);
-            double idle = taken - renderFree, shown = taken + draw[i];
-            started = Math.max(pushed, started + cap);
-            built = started + build[i + 1];
-            long hold = on ? pacer.plan((long) (shown * MS) + 1, (long) (idle * MS), (long) (refreshMs * MS), true) : 0;
-            renderFree = shown + 0.05;
-            if (hold > 0) {
-                double due = shown + hold / MS;
-                if (count) wanted++;
-                if (built < due) {
-                    if (count) dropped++;
-                    renderFree = Math.max(renderFree, built);
-                } else {
-                    renderFree = due + 0.6;
-                    if (count) {
-                        toMade[made] = hold / MS;
-                        toReal[made++] = shown - lastMade;
-                    }
-                    lastMade = due;
-                }
-                pacer.free((long) ((renderFree - shown) * MS));
+            double idle = taken - renderFree, swap = taken + draw;
+            double[] seen = screen.show(swap);
+            double shown = seen[0];
+            limit.worked((long) (pushed * MS) + 1, (long) ((pushed - started) * MS));
+            int cap = s.limit ? limit.cap((long) (pushed * MS) + 1) : 0;
+            if (cap > 0 != held) {
+                held = !held;
+                if (held) locks++;
             }
-            if (i == frames / 2) first = shown;
+            double wait = cap == 0 ? s.cap : Math.max(s.cap, 1000.0 / cap);
+            started = Math.max(pushed, started + wait);
+            double build = s.game * Math.max(0.5, 1 + s.jitter * random.nextGaussian());
+            // Now and then something else gets in the way
+            if (s.hiccups && i % 90 == 89) build *= 4;
+            built = started + build;
+            boolean count = shown > half;
+            renderFree = shown + 0.05;
+            if (s.on) {
+                long now = (long) (shown * MS) + 1;
+                if (s.told()) {
+                    if (i % 30 == 0) pacer.refreshBegan((long) (screen.began(shown) * MS));
+                } else if (s.vsync && shown - swap > 1) pacer.refreshed(now, refresh);
+                if (limit.justHeld()) pacer.startOver();
+                int n = pacer.plan(now, (long) (idle * MS), refresh, s.vsync, true);
+                limit.shown(now, s.saysHz, s.vsync, true, n);
+                for (int k = 0; k < n; k++) {
+                    double due = Math.max(renderFree, shown + pacer.due(k) / MS);
+                    if (built < due) {
+                        renderFree = Math.max(renderFree, built);
+                        break;
+                    }
+                    double done = screen.show(due)[0];
+                    if (s.vsync && !s.told() && done - due > 1) pacer.refreshed((long) (done * MS), refresh);
+                    renderFree = done + 0.6;
+                    if (count) made++;
+                }
+                if (n > 0) pacer.free((long) ((renderFree - shown) * MS));
+            }
+            if (count) {
+                if (real++ == 0) first = shown;
+                late.add(seen[1] - pushed);
+                lateSum += seen[1] - pushed;
+                if (held) locked += shown - last;
+            }
             last = shown;
-            if (count) delay[counted++] = shown - pushed;
         }
-        double sum = 0;
-        for (double d : delay) sum += d;
-        double[] a = Arrays.copyOf(toMade, made), b = Arrays.copyOf(toReal, made), d = Arrays.copyOf(delay, counted);
-        Arrays.sort(a);
-        Arrays.sort(b);
-        Arrays.sort(d);
-        return new Run((last - first) / counted, made / (double) counted, wanted == 0 ? 0 : dropped / (double) wanted, made == 0 ? 0 : a[made / 2],
-            made == 0 ? 0 : b[made / 2], sum / counted, d[counted * 99 / 100], pacer.stops, pacer.reason);
+        late.sort(null);
+        return new Run((last - first) / (real - 1), made / (double) real, screen.fresh(first, last - 50), lateSum / real, late.get(late.size() * 99 / 100),
+            locked / (last - first), locks, pacer.stops, pacer.reason);
     }
 
     private static void pacing() {
         Object[][] cases = {
-            // name, game ms, render ms, cap ms, jitter, refresh ms, wanted: 1 on, 0 off, -1 either
-            {"30 FPS, light drawing", 33.0, 8.0, 0.0, 0.05, 6.9, 1},
-            {"45 FPS, half the time drawing", 22.0, 11.0, 0.0, 0.08, 6.9, 1},
-            {"60 FPS cap", 9.0, 5.0, 16.667, 0.1, 6.9, 1},
-            {"60 FPS cap, heavy drawing", 12.0, 13.5, 16.667, 0.05, 6.9, -1},
-            {"60 FPS cap with hiccups", 9.0, 5.0, 16.667, 0.1, 6.9, 1},
-            {"40 FPS with hiccups", 25.0, 6.0, 0.0, 0.1, 6.9, 1},
-            {"90 FPS", 11.0, 4.0, 0.0, 0.1, 6.9, 1},
-            {"drawing is the slow part", 9.0, 16.0, 0.0, 0.05, 6.9, 0},
-            {"both threads full", 14.0, 13.8, 0.0, 0.05, 6.9, 0},
-            {"200 FPS on a 144 Hz monitor", 5.0, 2.0, 0.0, 0.05, 6.9, 0},
-            {"12 FPS", 83.0, 8.0, 0.0, 0.05, 6.9, 0},
+            // name, game ms, render ms, cap ms, jitter, wanted: 1 on, 0 off, -1 either
+            {"30 FPS, light drawing", 33.0, 8.0, 0.0, 0.05, 1},
+            {"45 FPS, half the time drawing", 22.0, 11.0, 0.0, 0.08, 1},
+            {"60 FPS cap", 9.0, 5.0, 16.667, 0.1, 1},
+            {"60 FPS cap, heavy drawing", 12.0, 13.5, 16.667, 0.05, -1},
+            {"60 FPS cap with hiccups", 9.0, 5.0, 16.667, 0.1, 1},
+            {"40 FPS with hiccups", 25.0, 6.0, 0.0, 0.1, 1},
+            {"90 FPS", 11.0, 4.0, 0.0, 0.1, 1},
+            {"drawing is the slow part", 9.0, 16.0, 0.0, 0.05, 0},
+            {"both threads full", 14.0, 13.8, 0.0, 0.05, 0},
+            {"200 FPS on a 144 Hz monitor", 5.0, 2.0, 0.0, 0.05, 0},
+            {"12 FPS", 83.0, 8.0, 0.0, 0.05, 0},
         };
         for (Object[] c : cases) {
-            double game = (double) c[1], render = (double) c[2], cap = (double) c[3], jitter = (double) c[4], refresh = (double) c[5];
+            double game = (double) c[1], render = (double) c[2], cap = (double) c[3], jitter = (double) c[4];
             boolean hiccups = c[0].toString().endsWith("hiccups");
-            Run off = simulate(false, game, render, cap, jitter, refresh, 6000, hiccups), on = simulate(true, game, render, cap, jitter, refresh, 6000, hiccups);
-            double lost = on.realMs / off.realMs - 1, later = on.delay - off.delay;
-            int wanted = (int) c[6];
-            boolean ok = lost < 0.01 && later < 0.15 && on.worstDelay - off.worstDelay < 0.7
+            Run off = simulate(new Setup(false, false, game, render, cap, jitter, 144, 144, false, 1, hiccups), 100);
+            Run on = simulate(new Setup(true, false, game, render, cap, jitter, 144, 144, false, 1, hiccups), 100);
+            double lost = on.realMs / off.realMs - 1, later = on.late - off.late;
+            int wanted = (int) c[5];
+            boolean ok = lost < 0.01 && later < 0.3 && on.lateMost - off.lateMost < 1.5
                 && (wanted != 1 || on.shares > 0.9 && on.stops == 0) && (wanted != 0 || on.shares < 0.05);
-            check(ok, String.format("%s: real frame %.2f -> %.2f ms, reaches the screen %+.2f ms later (99%% %+.2f), made after %.0f%% of them (%.0f%% dropped), real to made %.1f ms, made to real %.1f ms (%s)",
-                c[0], off.realMs, on.realMs, later, on.worstDelay - off.worstDelay, on.shares * 100, on.dropped * 100, on.toMade, on.toReal, on.reason));
+            check(ok, c[0] + ": " + compare(off, on));
         }
+        slowMonitors();
+        limits();
+    }
+
+    private static String compare(Run off, Run on) {
+        return String.format("%.1f -> %.1f real FPS, new image in %.0f%% -> %.0f%% of refreshes, real frames seen %+.2f ms later (99%% %+.2f), %.2f made each, limited %.0f%% of the time (%d times), %d stops (%s)",
+            1000 / off.realMs, 1000 / on.realMs, off.fresh * 100, on.fresh * 100, on.late - off.late, on.lateMost - off.lateMost, on.shares, on.lockedShare * 100, on.locks, on.stops, on.reason);
+    }
+
+    // 60 and 75 Hz, 25 to 62 FPS, light drawing: everything between real frames should be filled
+    private static void slowMonitors() {
+        for (int hz : new int[] {60, 75}) for (boolean vsync : new boolean[] {false, true}) for (int queue = 1; queue <= (vsync ? 2 : 1); queue++) {
+            for (int fps : new int[] {25, 32, 37, 42, 45, 50, 55, 62}) {
+                Run off = simulate(new Setup(false, false, 1000.0 / fps, 5, 0, 0.06, hz - 0.06, hz, vsync, queue, false), 120);
+                Run on = simulate(new Setup(true, true, 1000.0 / fps, 5, 0, 0.06, hz - 0.06, hz, vsync, queue, false), 120);
+                double most = Math.min(1, fps * 1.0 / hz);
+                boolean slow = fps < hz * 0.62, lockOk = slow ? on.locks == 1 : fps < hz * 0.72 ? on.locks <= 3 : on.locks == 0;
+                double floor = fps > hz ? off.fresh - 0.01 : 0.93;
+                double wantedMs = on.lockedShare > 0.5 ? Math.max(1000.0 / (hz / 2), off.realMs) : off.realMs;
+                boolean ok = on.fresh >= floor && lockOk && (on.lockedShare > 0.05 && on.lockedShare < 0.95 || on.realMs < wantedMs * 1.03) && on.late - off.late < 0.35 * 1000 / hz;
+                check(ok, hz + " Hz " + (vsync ? "vsync, " + queue + " queued" : "no vsync") + ", " + fps + " FPS: " + compare(off, on));
+            }
+        }
+    }
+
+    private static void limits() {
+        int[][] table = {{120, 60, 58}, {144, 72, 70}, {165, 82, 80}, {240, 120, 118}, {60, 30, 29}, {75, 37, 58}};
+        for (int[] t : table) if (t[0] >= 100) check(AhriFrameCap.half(t[0], true) == t[1] && AhriFrameCap.half(t[0], false) == t[2],
+            t[0] + " Hz is limited to " + AhriFrameCap.half(t[0], true) + " with vsync and " + AhriFrameCap.half(t[0], false) + " without");
+        for (boolean vsync : new boolean[] {false, true}) {
+            Run fast = simulate(new Setup(true, true, 5, 3, 0, 0.06, 144, 144, vsync, 1, false), 60);
+            check(fast.locks == 1 && fast.lockedShare > 0.95 && fast.fresh > 0.95, "200 FPS on 144 Hz" + (vsync ? ", vsync: " : ": ") + compare(fast, fast));
+            Run own = simulate(new Setup(true, true, 5, 3, 1000.0 / 45, 0.06, 144, 144, vsync, 1, false), 60);
+            check(Math.abs(1000 / own.realMs - 45) < 0.5, "a lower limit of the player's stays" + (vsync ? ", vsync: " : ": ") + compare(own, own));
+            // Too much drawing for made frames at any limit: the limit must not stay
+            Run full = simulate(new Setup(true, true, 5, 27, 0, 0.03, 60, 60, vsync, 1, false), 600);
+            check(full.lockedShare < 0.15, "all drawing, limit doesn't help" + (vsync ? ", vsync: " : ": ") + compare(full, full));
+        }
+    }
+
+    // ---- the FPS limit in the game's own classes
+
+    private static void hooks() throws Exception {
+        for (String name : AhriFrameCapPatch.TARGETS) {
+            var node = new com.pzoptimizer.shaded.asm.tree.ClassNode();
+            try (var in = PerformanceSettings.class.getResourceAsStream("/" + name + ".class")) {
+                new com.pzoptimizer.shaded.asm.ClassReader(in.readAllBytes()).accept(node, 0);
+            }
+            check(AhriFrameCapPatch.patch(node), name + " asks for the limit in place");
+        }
+        check(!AhriFrameCapPatch.TARGETS.contains("zombie/core/Core"), "the options file keeps the player's own limit");
+        long now = System.nanoTime();
+        AhriCompositionPatch.inputReady = true;
+        PerformanceSettings.setLockFPS(144);
+        for (int i = 0; i < 100; i++) {
+            long at = now - (99 - i) * 20_000_000L;
+            AhriFrameCap.live.shown(at, 144, true, true, 1);
+            AhriFrameCap.live.worked(at, 5_000_000L);
+        }
+        PerformanceSettings.instance.setFramerateUncapped(true);
+        check(!AhriFrameCap.uncapped(PerformanceSettings.instance) && AhriFrameCap.lockFps() == 72, "an uncapped game runs at " + AhriFrameCap.lockFps());
+        PerformanceSettings.setLockFPS(45);
+        PerformanceSettings.instance.setFramerateUncapped(false);
+        check(AhriFrameCap.lockFps() == 45, "a player's 45 stays 45");
+        check(PerformanceSettings.getLockFPS() == 45 && !PerformanceSettings.instance.isFramerateUncapped(), "the player's setting is untouched");
+        Thread.sleep(600);
+        PerformanceSettings.setLockFPS(144);
+        check(!AhriFrameCap.uncapped(PerformanceSettings.instance) && AhriFrameCap.lockFps() == 144, "no limit without world images, like in menus");
+        int hz = 0;
+        long began = Long.MIN_VALUE;
+        for (int h = 24; h < 500 && began == Long.MIN_VALUE; h++) began = WindowsRefresh.began(hz = h);
+        System.out.println(began == Long.MIN_VALUE ? "note: Windows told no refresh time here"
+            : String.format("note: Windows says %d Hz or close, last refresh %.1f ms ago", hz, (System.nanoTime() - began) / 1e6));
     }
 
     // ---- made up scenes
@@ -410,7 +540,7 @@ final class FrameGenCheck {
             if (early) zombie.core.SpriteRenderer.instance.states.setReady(zombie.core.SpriteRenderer.instance.states.getPopulating());
             before = state();
             long from = System.nanoTime();
-            AhriFrameGeneration.afterRealFrame();
+            AhriFrameGeneration.afterRealFrame(System.nanoTime());
             busy = System.nanoTime() - from;
             if (early) {
                 zombie.core.SpriteRenderer.instance.states.setReady(null);

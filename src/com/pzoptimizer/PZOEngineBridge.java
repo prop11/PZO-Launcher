@@ -31,6 +31,11 @@ public class PZOEngineBridge {
         return true;
     }
 
+    /** The FPS limit the game runs at, frame generation's included. 0 for none. */
+    public static int getFrameLimit() {
+        return AhriFrameCap.unlimited() ? 0 : AhriFrameCap.lockFps();
+    }
+
     public static boolean isWindowActive() {
         try {
             Class<?> displayCls = Class.forName("org.lwjglx.opengl.Display");
@@ -846,6 +851,24 @@ public class PZOEngineBridge {
                                 tableRawset.invoke(pzoTable, "isWindowActive", isWindowActiveFunc);
                             } catch (Throwable bindError) {
                                 bindFailed("isWindowActive", bindError);
+                            }
+
+                            // getFrameLimit
+                            try {
+                                Object getFrameLimitFunc = newLuaFunction(
+                                    javaFuncClass.getClassLoader(),
+                                    new Class<?>[]{javaFuncClass},
+                                    (proxy, m, mArgs) -> {
+                                        if ("call".equals(m.getName())) {
+                                            pushObj.invoke(mArgs[0], Double.valueOf(getFrameLimit()));
+                                            return 1;
+                                        }
+                                        return null;
+                                    }
+                                );
+                                tableRawset.invoke(pzoTable, "getFrameLimit", getFrameLimitFunc);
+                            } catch (Throwable bindError) {
+                                bindFailed("getFrameLimit", bindError);
                             }
 
                             // getOptimizedRAM

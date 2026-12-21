@@ -12,7 +12,6 @@ import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.MethodNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import java.util.Arrays;
-import zombie.core.PerformanceSettings;
 import zombie.core.textures.Texture;
 import zombie.iso.IsoCamera;
 import zombie.iso.IsoCell;
@@ -83,7 +82,7 @@ public final class RainSplashGovernor {
         }
 
         int baseChance = (int) (5.0F / intensity) * 100;
-        int lockFPS = PerformanceSettings.getLockFPS();
+        int lockFPS = AhriFrameCap.lockFps();
         int divisor = (int) (baseChance * (lockFPS / 30.0F));
         if (divisor < 1) divisor = 1;
 

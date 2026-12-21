@@ -15,7 +15,6 @@ import zombie.GameWindow;
 import zombie.Lua.LuaManager;
 import zombie.characters.IsoPlayer;
 import zombie.core.Core;
-import zombie.core.PerformanceSettings;
 import zombie.core.opengl.RenderThread;
 import zombie.iso.IsoCamera;
 import zombie.network.GameClient;
@@ -104,8 +103,8 @@ final class SlowCheck {
         s.put("java", System.getProperty("java.version", ""));
         s.put("ahri", Boolean.toString(LaunchOptimization.AHRI_RENDERER.enabled()));
         s.put("workers", Integer.toString(FrameWorkers.workerCount()));
-        s.put("cap", PerformanceSettings.instance.isFramerateUncapped() ? "uncapped"
-            : Integer.toString(PerformanceSettings.getLockFPS()));
+        s.put("cap", AhriFrameCap.unlimited() ? "uncapped"
+            : Integer.toString(AhriFrameCap.lockFps()));
         s.put("vsync", Boolean.toString(Core.getInstance().getOptionVSync()));
         s.put("zoom", String.format(Locale.ROOT, "%.2f", Core.getInstance().getZoom(0)));
         s.put("mods", Integer.toString(activeModCount()));

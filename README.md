@@ -89,12 +89,12 @@ Stock Project Zomboid does nearly all of its per-frame work on one game thread. 
 
 ## Ahri Renderer (new in 5.0)
 
-Ahri is PZO's own engine for drawing the world and characters, and for the busiest work on the game thread. It is on for everyone and has one switch: the **Ahri Renderer** card on the Graphics & CPU tab of the Optimiser settings (F10). The change takes effect on the next launch.
+Ahri is PZO's own engine for drawing the world and characters, and for the busiest work on the game thread. It is on for everyone and has one switch: the **Ahri Renderer** card on the Graphics page of the Optimiser settings (F10). The change takes effect on the next launch.
 
 * **Draws the world and characters itself**: work that hasn't changed since the last frame is reused instead of being rebuilt, and characters are drawn in batches.
 * **Spreads the work**: zombie and drawing preparation runs on the frame workers alongside the game thread.
 * **Faster loading**: shaders, animation sets and texture pages are prepared ahead and cached on disk, so later launches reach the world sooner.
-* **Frame generation (experimental, off by default)**: shows an extra picture between real frames without holding real frames or input back. Turn it on in the same card and cap your FPS at half your monitor's refresh rate or less with the game's Framerate option.
+* **Frame generation (experimental, off by default)**: shows extra pictures between real frames without holding real frames or input back. Turn it on in the same card. PZO picks the FPS limit it needs for your monitor by itself, 60 and 75 Hz included.
 * **Safe fallback**: if the graphics driver crashes while Ahri is drawing, PZO hands drawing back to the game and says so on the card.
 
 If the picture looks wrong or the game becomes unstable, switch the card off and report it on [GitHub issues](https://github.com/prop11/PZO-Launcher/issues).
@@ -174,10 +174,10 @@ Engineered for dedicated server nodes and 3rd-party game hosts (Indifferent Broc
 
 ## In-Game Controls & Telemetry
 
-When using the [PZO Steam Workshop Mod](https://steamcommunity.com/sharedfiles/filedetails/?id=3787481250), press **F10** in-game to open the **PZO Control Center** or **F9** for the live performance HUD:
+When using the [PZO Steam Workshop Mod](https://steamcommunity.com/sharedfiles/filedetails/?id=3787481250), press **F10** in-game for the **PZO settings** or **F9** for the **profiler**:
 
-* **Tab 7 ([+] JVM Engine)**: Live toggles for Quarter-Res Fog, Persistent VBOs, Multi-Core SIMD, and Background GC.
-* **Live Telemetry HUD**: Monitors exact frame times, VRAM saved, persistent buffer memory, bone transforms bypassed, and chunk streamer latency in real time.
+* **Settings (F10)**: presets, your most used settings and quick actions on Home, then one page each for graphics, loading and memory, zombies, driving, cleanup and mods. Select a setting to see what it does, what it costs and whether it is recommended for your PC.
+* **Profiler (F9)**: frame times, what each mod's scripts cost, slow moments, errors and mod problems.
 
 ---
 
