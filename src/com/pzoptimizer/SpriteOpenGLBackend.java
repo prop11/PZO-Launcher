@@ -35,6 +35,8 @@ public final class SpriteOpenGLBackend {
         int bytes = written.position() * (indices ? Short.BYTES : Float.BYTES);
         // Reuse the game's buffer names. Orphan their storage so earlier draws can finish on the GPU.
         GL15C.glBufferData(target, staging.capacity(), GL15C.GL_STREAM_DRAW);
+        if (!indices) MemoryLog.uploads++;
+        MemoryLog.uploadedBytes += staging.capacity();
         if (bytes != 0) {
             staging.limit(bytes);
             try {

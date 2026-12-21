@@ -18,7 +18,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The game's crashes as Windows recorded them (Application log, "Application Error" event 1000).
+ * The game's crashes as Windows recorded them (Application log, "Application Error" event 1000), and what the graphics
+ * drivers logged ({@link DriverEvents}).
  *
  * Some native crashes never reach the JVM's crash handler: a fast fail (0xc0000409), heap corruption or a crash on a
  * driver thread end the process with no hs_err log and nothing in console.txt. Windows still logs which module it died
@@ -27,7 +28,10 @@ import java.util.regex.Pattern;
  */
 final class WindowsCrashEvents {
 
+    static final String CRASH = "Windows crash record ";
+
     private static final int MAX_EVENTS = 20;
+    private static final int MAX_DRIVER_EVENTS = 200;
     private static final long TIMEOUT_SEC = 5;
 
     private static final Pattern EVENT = Pattern.compile("<Event[\\s>].*?</Event>", Pattern.DOTALL);
@@ -47,15 +51,18 @@ final class WindowsCrashEvents {
         long age = Math.max(60_000L, System.currentTimeMillis() - sinceMs + 60_000L);
         Set<String> exes = gameExeNames();
         String xml = query(age, exes);
-        if (xml == null) return out;
         long wantPid = parsePid(pid);
-        Matcher ev = EVENT.matcher(xml);
+        Matcher ev = EVENT.matcher(xml == null ? "" : xml);
         while (ev.find()) {
             Map<String, String> d = fields(ev.group());
             String app = d.getOrDefault("AppName", "");
             if (exes.stream().noneMatch(app::equalsIgnoreCase)) continue;
             if (wantPid >= 0 && parsePid(d.get("ProcessId")) != wantPid) continue;
             out.add(line(d));
+        }
+        for (String[] q : DriverEvents.queries(age)) {
+            String found = wevtutil(q[0], q[1], MAX_DRIVER_EVENTS);
+            if (found != null) out.addAll(DriverEvents.lines(found, sinceMs, wantPid, exes));
         }
         return out;
     }
@@ -67,13 +74,16 @@ final class WindowsCrashEvents {
             if (e.indexOf('\'') >= 0) continue;
             apps.append(apps.length() == 0 ? "" : " or ").append("Data[@Name='AppName']='").append(e).append('\'');
         }
+        return wevtutil("Application",
+            "*[System[Provider[@Name='Application Error'] and (EventID=1000) and TimeCreated[timediff(@SystemTime) <= " + ageMs + "]]]"
+                + (apps.length() == 0 ? "" : " and *[EventData[" + apps + "]]"), MAX_EVENTS);
+    }
+
+    private static String wevtutil(String log, String query, int max) {
         File tmp = null;
         try {
             tmp = File.createTempFile("pzo_wer", ".xml");
-            Process p = new ProcessBuilder("wevtutil", "qe", "Application",
-                "/q:*[System[Provider[@Name='Application Error'] and (EventID=1000) and TimeCreated[timediff(@SystemTime) <= " + ageMs + "]]]"
-                    + (apps.length() == 0 ? "" : " and *[EventData[" + apps + "]]"),
-                "/f:xml", "/rd:true", "/c:" + MAX_EVENTS)
+            Process p = new ProcessBuilder("wevtutil", "qe", log, "/q:" + query, "/f:xml", "/rd:true", "/c:" + max)
                 .redirectErrorStream(true).redirectOutput(tmp).start();
             if (!p.waitFor(TIMEOUT_SEC, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
@@ -104,7 +114,7 @@ final class WindowsCrashEvents {
         String code = d.getOrDefault("ExceptionCode", "").toLowerCase(Locale.ROOT).replaceFirst("^0x", "");
         String name = exceptionName(code);
         String modVer = d.getOrDefault("ModuleVersion", "");
-        StringBuilder b = new StringBuilder("Windows crash record ");
+        StringBuilder b = new StringBuilder(CRASH);
         b.append(shownTime(d.get("_time"))).append(": ")
             .append(d.getOrDefault("AppName", "?")).append(" (pid ").append(parsePid(d.get("ProcessId"))).append(')')
             .append(" crashed in ").append(d.getOrDefault("ModuleName", "?"))
@@ -162,7 +172,7 @@ final class WindowsCrashEvents {
         }
     }
 
-    private static String unescape(String s) {
+    static String unescape(String s) {
         return s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
     }
 }

@@ -54,6 +54,7 @@ public final class GpuFrameTimer {
     }
 
     public static void displayUpdate(boolean processMessages) {
+        MemoryLog.frame();
         boolean copied = AhriFramePresentation.capture();
         if (!copied && !recording && !LiveProfiler.on) {
             Display.update(processMessages);

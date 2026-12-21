@@ -72,6 +72,10 @@ public final class PersistentSpriteVbo {
 
     private PersistentSpriteVbo() {}
 
+    static boolean isActive() {
+        return !slots.isEmpty();
+    }
+
     /** End of SpriteRenderer$RingBuffer.create(): moves the ring's buffers to persistent storage. */
     public static void register(GLVertexBufferObject[] vbo, GLVertexBufferObject[] ibo) {
         try {

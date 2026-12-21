@@ -79,7 +79,7 @@
       "priority": 80,
       "files": ["hs_err", "windows"],
       "flags": "i",
-      "pattern": "(?:^# C\\s+\\[|crashed in )(nvoglv64|nvwgf2umx|atio6axx|atig6pxx|amdxc64|ig\\w*icd64|libnvidia-glcore|libGLX_nvidia|libgallium)",
+      "pattern": "(?:^# C\\s+\\[|crashed in )(nvoglv64|nvwgf2umx|atio6axx|atig6pxx|amdxc64|ig\\w*icd64|libnvidia-glcore|libGLX_nvidia|libgallium)|^NVIDIA OpenGL driver error",
       "title": "The crash happened inside the graphics driver",
       "advice": "Update the graphics driver, or reinstall it cleanly. If it only crashes with PZO installed, send the report file as well."
     },
@@ -189,6 +189,15 @@
       "pattern": "^#\\s+(EXCEPTION_\\w+|SIGSEGV|SIGBUS|SIGILL|Internal Error)",
       "title": "The Java runtime itself crashed",
       "advice": "The report file has the crash log. Send it if you want it looked at."
+    },
+    {
+      "id": "gpu_driver_reset",
+      "verdict": "unknown",
+      "priority": 20,
+      "files": ["windows"],
+      "pattern": "^Graphics driver reset ",
+      "title": "Windows had to restart the graphics driver around that time",
+      "advice": "The graphics card stopped responding and Windows restarted its driver. That can close any game. Remove any overclock or undervolt, then update the graphics driver. If it keeps happening, send the report file."
     },
     {
       "id": "native_crash_no_java_log",

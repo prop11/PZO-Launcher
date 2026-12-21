@@ -18,7 +18,8 @@ final class AhriCrashGuard {
     private static final String DRIVER =
         "(nvoglv64|nvwgf2umx|atio6axx|atig6pxx|amdxc64|ig\\w*icd64|libnvidia-glcore|libGLX_nvidia|libgallium)";
     private static final Pattern LOG_DRIVER = Pattern.compile("^# C\\s+\\[" + DRIVER, Pattern.MULTILINE | Pattern.CASE_INSENSITIVE);
-    private static final Pattern EVENT_DRIVER = Pattern.compile("crashed in " + DRIVER, Pattern.CASE_INSENSITIVE);
+    private static final Pattern EVENT_DRIVER = Pattern.compile(
+        "crashed in " + DRIVER + "|^" + DriverEvents.CRASH, Pattern.CASE_INSENSITIVE);
     // The crashed thread's own stack comes first in the log, up to the blank line after its Java frames
     private static final Pattern AHRI_FRAME = Pattern.compile(
         "com\\.pzoptimizer\\.(Ahri(?!Game|CrashGuard)\\w+|SpriteOpenGLBackend|ChunkOpenGLBackend)\\b");
@@ -108,8 +109,9 @@ final class AhriCrashGuard {
         for (String event : events) {
             if (drew && EVENT_DRIVER.matcher(event).find()) return Recovery.DRIVER;
         }
-        // A definite unrelated native crash is handled by the normal crash diagnosis.
-        if (crashRecord || !events.isEmpty()) return Recovery.NONE;
+        // A definite unrelated native crash is handled by the normal crash diagnosis. Driver resets don't name a program,
+        // so they prove nothing here.
+        if (crashRecord || events.stream().anyMatch(e -> e.startsWith(WindowsCrashEvents.CRASH))) return Recovery.NONE;
         return drew ? Recovery.DRAW_UNKNOWN : Recovery.GAME_UNKNOWN;
     }
 
