@@ -25,6 +25,28 @@ public final class DriverEventsCheck {
         expect("not a gpu live dump", wer("1b8", "20261221"), 8472, null);
         String path = DriverEvents.lines(event("NVIDIA OpenGL Driver", 1, data("pid=5 C:\\Users\\Some Name\\x\\ProjectZomboid64.exe")), SINCE, 5, EXES).get(0);
         if (path.contains("Some Name") || !path.contains("ProjectZomboid64.exe")) throw new AssertionError(path);
+        String low = event("NVIDIA OpenGL Driver", 2, data("The Nvidia Quadro driver detected high GPU memory usage. This will impact application performance.\n (pid=2264 projectzomboid64.exe 64bit)"));
+        expect("nvidia low memory", low, 2264, DriverEvents.MEMORY);
+        expect("nvidia other warning", event("NVIDIA OpenGL Driver", 9, data("pid=8472")).replace("<TimeCreated", "<Level>3</Level><TimeCreated"), 8472, DriverEvents.OTHER);
+
+        // The same crash as Windows 10 (no names, no 0x) and Windows 11 write it
+        String[] values = {"ProjectZomboid64.exe", "0.0.0.0", "68784bb1", "unknown", "0.0.0.0", "00000000", "c0000005", "000001f2a4b1c2d3",
+            "8d8", "01dd9100aabbccdd", "K:\\Games\\ProjectZomboid64.exe", "unknown", "guid", "", ""};
+        StringBuilder plain = new StringBuilder();
+        for (String v : values) plain.append(data(v));
+        String named = "<Data Name='AppName'>ProjectZomboid64.exe</Data><Data Name='ModuleName'>unknown</Data><Data Name='ModuleVersion'>0.0.0.0</Data>"
+            + "<Data Name='ExceptionCode'>c0000005</Data><Data Name='FaultingOffset'>000001f2a4b1c2d3</Data><Data Name='ProcessId'>0x8d8</Data>"
+            + "<Data Name='ModulePath'>unknown</Data>";
+        for (String layout : new String[] {plain.toString(), named}) {
+            List<String> got = WindowsCrashEvents.crashes(event("Application Error", 1000, layout), 2264, EXES);
+            if (got.size() != 1 || !got.get(0).contains("(pid 2264) crashed in unknown 0.0.0.0, exception 0xc0000005 (access violation)")) {
+                throw new AssertionError(got);
+            }
+            if (AhriCrashGuard.namesModule(got)) throw new AssertionError("an unknown module clears nobody");
+            System.out.println("PASS crash record -> " + got.get(0));
+        }
+        if (!WindowsCrashEvents.crashes(event("Application Error", 1000, plain.toString()), 5, EXES).isEmpty()) throw new AssertionError("another run");
+        if (!AhriCrashGuard.namesModule(List.of(WindowsCrashEvents.CRASH + "x: a.exe (pid 1) crashed in ntdll.dll 1.0"))) throw new AssertionError("named module");
         System.out.println("PASS driver events");
         for (String line : WindowsCrashEvents.since(System.currentTimeMillis() - 7L * 86_400_000, "")) System.out.println("  this PC: " + line);
     }

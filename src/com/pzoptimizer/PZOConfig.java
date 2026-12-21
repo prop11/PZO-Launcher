@@ -40,6 +40,8 @@ public final class PZOConfig {
     private static volatile String hardwareOverride = "";
     // "auto", "on" or "off": compatibility mode for older PCs, see CompatMode
     private static volatile String compatMode = "auto";
+    // KB, 0 = Auto (SpriteBufferSize)
+    private static volatile int ahriSpriteBufferKb = 0;
     private static volatile boolean preserveGc = false;
     private static volatile boolean modPatchTakeover = true;
     private static volatile boolean classWarmup = true;
@@ -102,6 +104,8 @@ public final class PZOConfig {
                         if (options.get(option.key) instanceof Boolean value) launchOptimizations.put(option.key, value);
                     }
                 }
+                ahriSpriteBufferKb = parsed instanceof Map<?, ?> config && config.get("ahri_sprite_buffer_kb") instanceof Number kb
+                    ? SpriteBufferSize.valid(kb.longValue()) : 0;
                 String ahriHeld = extractJsonField(content, "ahri_held");
                 ahriHeldVersion = ahriHeld == null ? "" : ahriHeld;
                 String gameHeld = extractJsonField(content, "ahri_game_held");
@@ -124,7 +128,8 @@ public final class PZOConfig {
                 javaModsEnabled, fsrEnabled, luaCompileCache, fastLoad, gpuPrefWritten, textureHandoff, depthMapParallel, animImportCache, shaderCache, remoteCompatList, persistentSpriteVbo, requireLuaMod, luaModAutoEnableDone, crashWindow, hardwareOverride.replace("\"", "").replace("\\", ""), compatMode, preserveGc, modPatchTakeover, classWarmup, String.join(",", approvedJavaMods), String.join(",", blockedJavaMods));
             String options = ZomboidConfigMigrator.JsonMini.format(launchOptimizations).trim();
             Files.writeString(cfg.toPath(), json.substring(0, json.length() - 1) + ",\"ahri_held\":\"" + ahriHeldVersion
-                + "\",\"ahri_game_held\":\"" + ahriGameHeldVersion + "\",\"launch_optimizations\":" + options + "}");
+                + "\",\"ahri_game_held\":\"" + ahriGameHeldVersion + "\",\"ahri_sprite_buffer_kb\":" + ahriSpriteBufferKb
+                + ",\"launch_optimizations\":" + options + "}");
         } catch (Throwable ignored) {}
     }
 
@@ -463,6 +468,21 @@ public final class PZOConfig {
     public static boolean isPreserveGc() {
         load();
         return preserveGc;
+    }
+
+    /** One Ahri sprite buffer in KB, 0 = Auto; read once when the game makes its sprite buffers. */
+    static int getAhriSpriteBufferKb() {
+        load();
+        return ahriSpriteBufferKb;
+    }
+
+    static synchronized void setAhriSpriteBufferKb(int kb) {
+        load();
+        int size = SpriteBufferSize.valid(kb);
+        if (size == ahriSpriteBufferKb) return;
+        ahriSpriteBufferKb = size;
+        save();
+        PZOLogger.info("[PZO Config] Ahri sprite buffers set to: " + (size == 0 ? "Auto" : size + " KB") + " (applies on next launch)");
     }
 
     /** "auto", "on" or "off"; read once at launch by CompatMode. */

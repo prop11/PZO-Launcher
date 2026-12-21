@@ -547,6 +547,8 @@ public class PZOEngineBridge {
                 ChunkLoadDistance.setWidth(value);
             } else if ("JVM_CompatMode".equals(key)) {
                 PZOConfig.setCompatMode(value == 1 ? "on" : value == 2 ? "off" : "auto");
+            } else if ("JVM_AhriSpriteBuffer".equals(key)) {
+                PZOConfig.setAhriSpriteBufferKb(value);
             }
             logOptionIfChanged("setJvmIntOption", key, value);
         } catch (Throwable ignored) {}

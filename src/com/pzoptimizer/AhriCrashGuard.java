@@ -20,6 +20,8 @@ final class AhriCrashGuard {
     private static final Pattern LOG_DRIVER = Pattern.compile("^# C\\s+\\[" + DRIVER, Pattern.MULTILINE | Pattern.CASE_INSENSITIVE);
     private static final Pattern EVENT_DRIVER = Pattern.compile(
         "crashed in " + DRIVER + "|^" + DriverEvents.CRASH, Pattern.CASE_INSENSITIVE);
+    // Code outside every DLL: Windows can't say whose, and a graphics driver runs code like that too
+    private static final String UNKNOWN_MODULE = " crashed in unknown";
     // The crashed thread's own stack comes first in the log, up to the blank line after its Java frames
     private static final Pattern AHRI_FRAME = Pattern.compile(
         "com\\.pzoptimizer\\.(Ahri(?!Game|CrashGuard)\\w+|SpriteOpenGLBackend|ChunkOpenGLBackend)\\b");
@@ -46,8 +48,8 @@ final class AhriCrashGuard {
             if (held) {
                 String reason = switch (recovery) {
                     case DRIVER -> "The last session crashed in the graphics driver or Ahri's native drawing";
-                    case DRAW_UNKNOWN -> "The last session ended without a crash record while Ahri was drawing";
-                    case GAME_UNKNOWN -> "The last session ended without a crash record even with Ahri drawing held";
+                    case DRAW_UNKNOWN -> "The last session crashed or was closed for an unknown reason while Ahri was drawing";
+                    case GAME_UNKNOWN -> "The last session crashed or was closed for an unknown reason even with Ahri drawing held";
                     case NONE -> "Ahri recovery is still active from an earlier session";
                 };
                 PZOLogger.warn("[Ahri] " + reason + ": " + (gameHeld ? "drawing and game-thread work stay off" : "drawing stays off")
@@ -111,8 +113,12 @@ final class AhriCrashGuard {
         }
         // A definite unrelated native crash is handled by the normal crash diagnosis. Driver resets don't name a program,
         // so they prove nothing here.
-        if (crashRecord || events.stream().anyMatch(e -> e.startsWith(WindowsCrashEvents.CRASH))) return Recovery.NONE;
+        if (crashRecord || namesModule(events)) return Recovery.NONE;
         return drew ? Recovery.DRAW_UNKNOWN : Recovery.GAME_UNKNOWN;
+    }
+
+    static boolean namesModule(java.util.List<String> events) {
+        return events.stream().anyMatch(e -> e.startsWith(WindowsCrashEvents.CRASH) && !e.contains(UNKNOWN_MODULE));
     }
 
     static boolean blames(String log) {

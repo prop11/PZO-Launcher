@@ -90,6 +90,14 @@ public final class DiagnoserCheck {
         Files.writeString(console, uiError.replace("zombie.ui.UIManager.update(", "zombie.GameWindow.save("));
         check(console, engine, List.of(), Diagnoser.Verdict.PZO_POSSIBLE, "rewritten_game_method");
 
+        // a 2 GB card: the driver's warning, then a crash outside every DLL
+        Files.writeString(console, "LOG  : General> fine\n");
+        Files.writeString(engine, "");
+        String warning = "Graphics memory warning 2026-12-21 02:42:16: NVIDIA OpenGL Driver event 2: high GPU memory usage";
+        String died = "Windows crash record 2026-12-21 02:42:31: ProjectZomboid64.exe (pid 1) crashed in unknown 0.0.0.0, exception 0xc0000005";
+        Diagnoser.Result low = Diagnoser.diagnose(console.toFile(), engine.toFile(), List.of(), List.of(died, warning));
+        if (!low.ruleId.equals("low_video_memory")) throw new AssertionError(low.ruleId);
+
         if (args.length == 3) {
             check(Path.of(args[1]), Path.of(args[2]), List.of(), Diagnoser.Verdict.UNKNOWN, "");
         }

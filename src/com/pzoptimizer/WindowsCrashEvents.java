@@ -37,6 +37,9 @@ final class WindowsCrashEvents {
     private static final Pattern EVENT = Pattern.compile("<Event[\\s>].*?</Event>", Pattern.DOTALL);
     private static final Pattern TIME = Pattern.compile("<TimeCreated SystemTime=['\"]([^'\"]+)['\"]");
     private static final Pattern DATA = Pattern.compile("<Data Name=['\"](\\w+)['\"]\\s*(?:/>|>(.*?)</Data>)", Pattern.DOTALL);
+    private static final Pattern PLAIN_DATA = Pattern.compile("<Data\\s*(?:/>|>(.*?)</Data>)", Pattern.DOTALL);
+    private static final String[] PLAIN_FIELDS = {"AppName", "AppVersion", "AppTimeStamp", "ModuleName", "ModuleVersion", "ModuleTimeStamp",
+        "ExceptionCode", "FaultingOffset", "ProcessId", "ProcessCreationTime", "AppPath", "ModulePath"};
     private static final DateTimeFormatter SHOWN = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
     private WindowsCrashEvents() {}
@@ -52,14 +55,7 @@ final class WindowsCrashEvents {
         Set<String> exes = gameExeNames();
         String xml = query(age, exes);
         long wantPid = parsePid(pid);
-        Matcher ev = EVENT.matcher(xml == null ? "" : xml);
-        while (ev.find()) {
-            Map<String, String> d = fields(ev.group());
-            String app = d.getOrDefault("AppName", "");
-            if (exes.stream().noneMatch(app::equalsIgnoreCase)) continue;
-            if (wantPid >= 0 && parsePid(d.get("ProcessId")) != wantPid) continue;
-            out.add(line(d));
-        }
+        out.addAll(crashes(xml == null ? "" : xml, wantPid, exes));
         for (String[] q : DriverEvents.queries(age)) {
             String found = wevtutil(q[0], q[1], MAX_DRIVER_EVENTS);
             if (found != null) out.addAll(DriverEvents.lines(found, sinceMs, wantPid, exes));
@@ -67,12 +63,26 @@ final class WindowsCrashEvents {
         return out;
     }
 
-    // The exe filter goes in the query so another program's crashes can't use up MAX_EVENTS
+    static List<String> crashes(String xml, long wantPid, Set<String> exes) {
+        List<String> out = new ArrayList<>();
+        Matcher ev = EVENT.matcher(xml);
+        while (ev.find()) {
+            Map<String, String> d = fields(ev.group());
+            String app = d.getOrDefault("AppName", "");
+            if (exes.stream().noneMatch(app::equalsIgnoreCase)) continue;
+            if (wantPid >= 0 && parsePid(d.get("ProcessId")) != wantPid) continue;
+            out.add(line(d));
+        }
+        return out;
+    }
+
+    // The exe filter goes in the query so another program's crashes can't use up MAX_EVENTS. Without the field name:
+    // Windows 10 writes the same values with no names.
     private static String query(long ageMs, Set<String> exes) {
         StringBuilder apps = new StringBuilder();
         for (String e : exes) {
             if (e.indexOf('\'') >= 0) continue;
-            apps.append(apps.length() == 0 ? "" : " or ").append("Data[@Name='AppName']='").append(e).append('\'');
+            apps.append(apps.length() == 0 ? "" : " or ").append("Data='").append(e).append('\'');
         }
         return wevtutil("Application",
             "*[System[Provider[@Name='Application Error'] and (EventID=1000) and TimeCreated[timediff(@SystemTime) <= " + ageMs + "]]]"
@@ -106,6 +116,12 @@ final class WindowsCrashEvents {
         if (t.find()) d.put("_time", t.group(1));
         Matcher m = DATA.matcher(event);
         while (m.find()) d.put(m.group(1), unescape(m.group(2) == null ? "" : m.group(2).trim()));
+        if (d.containsKey("AppName")) return d;
+        m = PLAIN_DATA.matcher(event);
+        for (int i = 0; i < PLAIN_FIELDS.length && m.find(); i++) d.put(PLAIN_FIELDS[i], unescape(m.group(1) == null ? "" : m.group(1).trim()));
+        // Hex without the 0x there
+        String pid = d.getOrDefault("ProcessId", "");
+        if (!pid.isEmpty() && !pid.startsWith("0x")) d.put("ProcessId", "0x" + pid);
         return d;
     }
 

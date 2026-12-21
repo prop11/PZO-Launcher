@@ -26,10 +26,12 @@ final class DriverEvents {
     static final String CRASH = "NVIDIA OpenGL driver error ";
     static final String RESET = "Graphics driver reset ";
     static final String OTHER = "Graphics driver event ";
+    static final String MEMORY = "Graphics memory warning ";
 
     private static final Pattern EVENT = Pattern.compile("<Event[\\s>].*?</Event>", Pattern.DOTALL);
     private static final Pattern PROVIDER = Pattern.compile("<Provider Name=['\"]([^'\"]*)['\"]");
     private static final Pattern ID = Pattern.compile("<EventID[^>]*>(\\d+)</EventID>");
+    private static final Pattern LEVEL = Pattern.compile("<Level>(\\d+)</Level>");
     private static final Pattern TIME = Pattern.compile("<TimeCreated SystemTime=['\"]([^'\"]+)['\"]");
     private static final Pattern DATA = Pattern.compile("<Data(?:\\s+Name=['\"]([^'\"]*)['\"])?\\s*>(.*?)</Data>", Pattern.DOTALL);
     private static final Pattern VENDOR = Pattern.compile(
@@ -76,14 +78,14 @@ final class DriverEvents {
             } else if (provider.equals("Display")) {
                 if (id.equals("4101")) line = RESET + time(event) + ": " + clean(text.toString()) + " stopped responding and was restarted";
             } else if (VENDOR.matcher(provider).matches()) {
-                line = vendor(provider, id, time(event), text.toString(), wantPid, exes);
+                line = vendor(provider, id, first(LEVEL, event), time(event), text.toString(), wantPid, exes);
             }
             if (line != null) out.add(line);
         }
         return new ArrayList<>(out);
     }
 
-    private static String vendor(String provider, String id, String time, String text, long wantPid, Set<String> exes) {
+    private static String vendor(String provider, String id, String level, String time, String text, long wantPid, Set<String> exes) {
         String shown = provider + " event " + id + ": " + clean(text);
         Matcher pid = PID.matcher(text);
         if (!pid.find()) return OTHER + time + ": " + shown;
@@ -91,7 +93,9 @@ final class DriverEvents {
         boolean ours = wantPid >= 0 ? WindowsCrashEvents.parsePid(pid.group(1)) == wantPid
             : exes.stream().anyMatch(e -> lower.contains(e.toLowerCase(Locale.ROOT)));
         if (!ours) return null;
-        return (provider.toLowerCase(Locale.ROOT).startsWith("nvidia") ? CRASH : OTHER) + time + ": " + shown;
+        // "The Nvidia Quadro driver detected high GPU memory usage": a warning, the game often keeps running
+        if (lower.contains("gpu memory usage")) return MEMORY + time + ": " + shown;
+        return (provider.toLowerCase(Locale.ROOT).startsWith("nvidia") && !level.equals("3") ? CRASH : OTHER) + time + ": " + shown;
     }
 
     // Windows logs the same reset again days later when it retries the upload, so the dump's own date decides

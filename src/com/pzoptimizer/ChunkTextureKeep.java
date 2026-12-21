@@ -240,7 +240,7 @@ public final class ChunkTextureKeep {
         String n = name.toLowerCase(java.util.Locale.ROOT);
         return n.contains("uhd") || n.contains("iris") || n.contains("intel(r) hd") || n.contains("radeon(tm) graphics")
             || n.matches(".*vega \\d graphics.*") || n.contains("680m") || n.contains("780m") || n.contains("890m")
-            || n.contains("steam deck");
+            || n.contains("steam deck") || n.contains("custom gpu 0405");
     }
 
     static boolean patchRenderCell(ClassNode node) {

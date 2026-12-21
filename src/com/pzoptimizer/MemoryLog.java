@@ -63,8 +63,9 @@ final class MemoryLog {
     }
 
     static String spriteMode() {
-        if (uploads > 0) return "Ahri";
-        return PersistentSpriteVbo.isActive() ? "mapped once" : "stock";
+        int ahriKb = SpriteOpenGLBackend.bufferKb();
+        return (ahriKb > 0 ? "Ahri " + ahriKb + " KB, " : "")
+            + (PersistentSpriteVbo.isActive() && uploads == 0 ? "mapped once" : ahriKb > 0 ? "new storage each batch" : "stock");
     }
 
     private static String video() {

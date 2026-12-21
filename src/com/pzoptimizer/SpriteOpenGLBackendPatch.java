@@ -37,6 +37,17 @@ final class SpriteOpenGLBackendPatch {
                 create.instructions.insertBefore(field, call("vertexCapacity", "(J)J"));
             }
         }
+        // Allocates the buffers once where the driver can; map and upload below cover the rest
+        if (!PersistentSpriteVboAsm.patchRingBuffer(node)) return false;
+        var draw = AsmSupport.findMethod(node, "drawElements", "(IIII)V");
+        if (draw == null) return false;
+        var kept = new LabelNode();
+        var skip = new InsnList();
+        skip.add(new FieldInsnNode(Opcodes.GETSTATIC, BACKEND, "skipDraws", "Z"));
+        skip.add(new JumpInsnNode(Opcodes.IFEQ, kept));
+        skip.add(new InsnNode(Opcodes.RETURN));
+        skip.add(kept);
+        draw.instructions.insert(skip);
         replaceBufferCalls(AsmSupport.findMethod(node, "next", "()V"), true);
         replaceBufferCalls(AsmSupport.findMethod(node, "render", "()V"), false);
         return true;

@@ -98,10 +98,17 @@ public final class PersistentSpriteVbo {
                 return;
             }
             int ok = 0;
+            rings:
             for (GLVertexBufferObject[] ring : new GLVertexBufferObject[][] {vbo, ibo}) {
                 if (ring == null) continue;
                 for (GLVertexBufferObject b : ring) {
-                    if (b != null && setUp(b, core)) ok++;
+                    if (b == null) continue;
+                    if (!setUp(b, core)) {
+                        // Most likely out of video memory, so asking for the rest would only make it worse
+                        PZOLogger.warn("[PersistentSpriteVbo] The driver refused a sprite buffer, the rest are allocated as they are used");
+                        break rings;
+                    }
+                    ok++;
                 }
             }
             if (!announced || ok > 0) {
@@ -135,7 +142,10 @@ public final class PersistentSpriteVbo {
                 org.lwjgl.opengl.ARBBufferStorage.glBufferStorage(type, size, MAP_FLAGS);
             }
             ByteBuffer buf = org.lwjgl.opengl.GL30.glMapBufferRange(type, 0L, size, MAP_FLAGS, null);
-            if (buf == null) return false;
+            if (buf == null) {
+                startOver(b);
+                return false;
+            }
             Slot s = new Slot();
             s.buffer = buf.order(ByteOrder.nativeOrder());
             s.capacity = (int) size;
@@ -143,7 +153,19 @@ public final class PersistentSpriteVbo {
             return true;
         } catch (Throwable t) {
             PZOLogger.warn("[PersistentSpriteVbo] One buffer left stock: " + t);
+            startOver(b);
             return false;
+        }
+    }
+
+    // Storage from glBufferStorage can never be given a new size, so the buffer needs a new name to work the usual way
+    private static void startOver(GLVertexBufferObject b) {
+        try {
+            for (int i = 0; i < 8 && org.lwjgl.opengl.GL11C.glGetError() != 0; i++) {}
+            org.lwjgl.opengl.GL15C.glDeleteBuffers(b.getID());
+            b.create();
+        } catch (Throwable t) {
+            PZOLogger.warn("[PersistentSpriteVbo] Could not replace a sprite buffer: " + t);
         }
     }
 
@@ -192,8 +214,11 @@ public final class PersistentSpriteVbo {
         } catch (Throwable t) {
             // A GL error here would leave the frame broken either way; drop every slot so the stock path takes over
             PZOLogger.warn("[PersistentSpriteVbo] Stood down, stock sprite buffers from now on: " + t);
+            List<GLVertexBufferObject> kept = new ArrayList<>(slots.keySet());
             slots.clear();
             pending.clear();
+            for (GLVertexBufferObject k : kept) startOver(k);
+            b.bind(); // the caller bound its old name
             return null;
         }
     }
