@@ -26,6 +26,17 @@ public final class GameThreadQueue {
 
     private GameThreadQueue() {}
 
+    static final String SERVER_PROPERTY = "pzo.server";
+
+    /**
+     * True in a server process, dedicated or hosted from the game. There's no MainThread loop there, so nothing ever
+     * drains this queue, and Lua must only be touched from the game's own calls. Both launch paths set their property
+     * before any PZO code runs, so this needs no game class.
+     */
+    static boolean onServer() {
+        return System.getProperty(SERVER_PROPERTY) != null || System.getProperty(CoopServerLaunch.COOP_PROPERTY) != null;
+    }
+
     /** Called by EngineThreadGovernor once its MainThread loop wrapper is in place. */
     public static void markHookInstalled() {
         hookInstalled = true;

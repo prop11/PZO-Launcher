@@ -1,10 +1,12 @@
 import hashlib
 import json
 from pathlib import Path
+import ssl
 from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import call, patch
+from urllib.error import URLError
 from zipfile import ZipFile
 
 import pzo_install_core as core
@@ -28,6 +30,89 @@ class SteamLaunchOptionsTests(unittest.TestCase):
                 config.write_text(template.format(options="-agentlib:zbNative=policy=prompt -- -debug"),
                                   encoding="ascii")
                 self.assertTrue(core.steam_zombie_agent())
+
+
+class MacCertificateTests(unittest.TestCase):
+    def failure(self):
+        return URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))
+
+    def test_mac_adds_system_certificates_and_keeps_verification(self):
+        with patch.object(core.sys, "platform", "darwin"), \
+                patch.object(core.ssl.SSLContext, "load_verify_locations") as load:
+            context = core.tls_context()
+        load.assert_called_with(core.MAC_CERTIFICATES)
+        self.assertEqual(ssl.CERT_REQUIRED, context.verify_mode)
+        self.assertTrue(context.check_hostname)
+
+    def test_missing_mac_certificate_file_is_ignored(self):
+        with patch.object(core.sys, "platform", "darwin"), patch.object(core, "MAC_CERTIFICATES", "/missing.pem"):
+            self.assertIsNotNone(core.tls_context())
+
+    def test_certificate_error_explains_the_fix(self):
+        with patch.object(core.sys, "platform", "darwin"), patch.object(core, "fetch", side_effect=self.failure()):
+            with self.assertRaisesRegex(ValueError, "Install Certificates.command"):
+                core.latest_release()
+            with self.assertRaisesRegex(ValueError, "Install Certificates.command"):
+                core.download_engine(core.EngineRelease("V1", "", False, 1, ""))
+
+
+class MacSigningTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "Project Zomboid.app"
+        self.config = self.root / "Contents/Info.plist"
+        (self.root / "Contents/MacOS").mkdir(parents=True)
+        self.config.write_bytes(b"old")
+        self.game = core.Game(self.root, "macOS", (self.config,), (self.root / "Contents/Java",), None, ())
+        self.calls = []
+
+    def apply(self, answer):
+        def fake(args, timeout=15, *, cwd=None):
+            args = [str(a) for a in args]
+            self.calls.append(args)
+            error = answer(args) if args[0] == "codesign" else ""
+            if isinstance(error, Exception):
+                raise error
+            return SimpleNamespace(returncode=int(bool(error)), stdout="", stderr=error)
+
+        plan = core.Plan(self.game, "install", "1", "standard", "G1", "4 GiB",
+                         {self.config: b"new"}, {self.config: b"old"}, [])
+        with patch.object(core, "run", fake), patch.object(core, "game_running", return_value=False):
+            core.apply(plan)
+        return plan
+
+    def test_plain_signing_is_enough(self):
+        plan = self.apply(lambda args: "")
+        self.assertEqual([], plan.warnings)
+        self.assertFalse(any("--deep" in args for args in self.calls))
+
+    def test_deep_signing_is_the_fallback(self):
+        plan = self.apply(lambda args: "nested code is not signed" if "--sign" in args and "--deep" not in args else "")
+        self.assertEqual([], plan.warnings)
+        self.assertEqual(b"new", self.config.read_bytes())
+
+    def test_refused_signing_keeps_the_install_and_shows_the_error(self):
+        plan = self.apply(lambda args: "detritus not allowed" if "--sign" in args else "")
+        self.assertEqual(b"new", self.config.read_bytes())
+        self.assertIn("detritus not allowed", plan.warnings[0])
+
+    def test_timeout_keeps_the_install_and_removes_the_codesign_leftover(self):
+        left = self.root / "Contents/MacOS/JavaAppLauncher.cstemp"
+        left.write_bytes(b"x")
+        plan = self.apply(lambda args: core.subprocess.TimeoutExpired("codesign", 1) if "--sign" in args else "")
+        self.assertIn("did not finish", plan.warnings[0])
+        self.assertFalse(left.exists())
+
+    def test_lost_signature_rolls_back_with_the_original_error(self):
+        def answer(args):
+            if "--display" in args:
+                return "not signed at all" if any("--sign" in seen for seen in self.calls) else ""
+            return "signing broke"
+
+        with self.assertRaisesRegex(OSError, "signing broke"):
+            self.apply(answer)
+        self.assertEqual(b"old", self.config.read_bytes())
 
 
 class CollectorTests(unittest.TestCase):

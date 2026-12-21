@@ -675,11 +675,16 @@ public class PZOEngineBridge {
         cachedRamGb = getOptimizedRAM();
         HardwareProbe.start();
 
+        // A server gets the globals from the LuaManager.init hook on its main thread and has no main menu. This thread
+        // used to run the menu Lua there after 60 s, in the middle of the server's own Lua (GitHub issue #107).
+        if (GameThreadQueue.onServer()) return;
+
         Thread bridgeHookThread = new Thread(() -> {
             // Backup for the LuaManager.init hook (onLuaEnvCreated). It used to give up after 2.5 minutes, and big
             // modpacks can take longer than that to reach the menu, which left the Lua mod without the engine for the
             // whole session. Now it keeps trying, slower after the first minute.
             for (int i = 0; ; i++) {
+                if (serverSeen) return;
                 if (boundEnv != null) break;
                 try {
                     // Lua's tables aren't thread-safe, so the attempt itself runs on the game thread
@@ -750,11 +755,18 @@ public class PZOEngineBridge {
         return attemptAttach(true);
     }
 
+    // A server started some other way than PZO's two launch paths
+    private static volatile boolean serverSeen;
+
     private static boolean attemptAttach(boolean withUi) throws Exception {
-        // Never touch Lua from another thread, the game thread might be halfway through loading a mod's file. A
-        // dedicated server has no GameWindow thread and keeps the queue's fallback.
+        // Never touch Lua from another thread, the game thread might be halfway through loading a mod's file. Without a
+        // GameWindow thread this is a server, or a client too early to have any Lua.
         Thread gameThread = (Thread) Class.forName("zombie.GameWindow").getField("gameThread").get(null);
         if (gameThread != null && gameThread != Thread.currentThread()) return false;
+        if (gameThread == null && withUi) {
+            serverSeen = Class.forName("zombie.network.GameServer").getField("server").getBoolean(null);
+            return false;
+        }
 
         Class<?> lmClass = Class.forName("zombie.Lua.LuaManager");
 

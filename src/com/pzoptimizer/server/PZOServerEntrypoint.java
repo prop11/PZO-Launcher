@@ -5,7 +5,7 @@ import java.lang.reflect.Method;
 
 /** Dedicated server entry point: applies PZO's server tuning, then hands over to zombie.network.GameServer. */
 public class PZOServerEntrypoint {
-    public static final String SERVER_VERSION = "5.0.2";
+    public static final String SERVER_VERSION = "5.0.3";
 
     private static volatile boolean initialized = false;
 
@@ -25,6 +25,7 @@ public class PZOServerEntrypoint {
 
         try {
             System.setProperty("java.awt.headless", "true");
+            System.setProperty("pzo.server", "1");
         } catch (Throwable ignored) {}
 
         PZOServerLogger.info("================================================================================");

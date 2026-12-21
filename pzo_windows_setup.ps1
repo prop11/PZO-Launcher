@@ -14,14 +14,24 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$script:Unattended = [bool]($Action -or $List -or $DryRun -or $Yes -or $Mode -or $Collector -or $MaxHeap -or $Latest -or $Release)
+# The Workshop copy is started from Explorer (Steam takes no .bat), where the window closes with the script and takes
+# the error with it. install.bat keeps its own window open, and unattended runs must never wait for a key.
+# Constrained Language Mode has to be able to run this.
+function Wait-BeforeClose {
+    if ($script:Unattended -or $env:PZO_SETUP_BAT) { return }
+    try { $null = Read-Host 'Press Enter to close this window' } catch {}
+}
 # Smart App Control or a company App Control policy runs untrusted scripts in Constrained Language Mode, where the
 # window and file calls below all fail with errors that say nothing useful. Bypass doesn't lift it.
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     Write-Host ''
     Write-Host 'Windows is running PZO Setup in restricted mode (Smart App Control or an App Control policy),'
     Write-Host 'so it cannot open its window or change game files.'
-    Write-Host 'Delete this folder, right-click PZO-Setup.zip, choose Properties, tick Unblock, click OK,'
-    Write-Host 'then Extract All again and run install.bat from the new folder.'
+    Write-Host 'If you used PZO-Setup.zip: delete this folder, right-click the zip, choose Properties, tick Unblock,'
+    Write-Host 'click OK, then Extract All again and run install.bat from the new folder.'
+    Write-Host 'If you used the Workshop copy: get PZO-Setup.zip from github.com/prop11/PZO-Launcher/releases instead.'
+    Wait-BeforeClose
     exit 1
 }
 $script:SetupRoot = $PSScriptRoot
@@ -31,7 +41,17 @@ $script:CoreScript = Join-Path $script:SetupRoot 'pzo_windows_core.ps1'
 foreach ($name in 'pzo_windows_setup.ps1', 'pzo_windows_core.ps1', 'pzo_windows_setup.xaml') {
     try { Unblock-File -LiteralPath (Join-Path $script:SetupRoot $name) -ErrorAction Stop } catch {}
 }
-. $script:CoreScript
+try { . $script:CoreScript }
+catch {
+    if ($MyInvocation.InvocationName -eq '.') { throw }
+    Write-Host ''
+    Write-Host 'PZO Setup could not load pzo_windows_core.ps1:'
+    Write-Host $_.Exception.Message -ForegroundColor Red
+    Write-Host 'Windows or your antivirus may have blocked or removed it. Get PZO-Setup.zip from'
+    Write-Host 'github.com/prop11/PZO-Launcher/releases, or post a picture of this window in the PZO Discord.'
+    Wait-BeforeClose
+    exit 1
+}
 
 function Invoke-SetupCli {
     $games = if ($Game) { Get-Game $Game $UserData } else { @(Find-Games $UserData) }
@@ -570,18 +590,23 @@ function Initialize-Wizard([string]$InitialGame, [string]$InitialUserData) {
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        if ($Action -or $List -or $DryRun -or $Yes -or $Mode -or $Collector -or $MaxHeap -or $Latest -or $Release) {
+        if ($script:Unattended) {
             Invoke-SetupCli
         } else {
             Initialize-Wizard $Game $UserData
             $null = $script:Window.ShowDialog()
         }
     } catch {
-        if ($Action -or $List -or $DryRun -or $Yes -or $Mode -or $Collector -or $MaxHeap -or $Latest -or $Release) {
-            Write-Error -ErrorAction Continue $_.Exception.Message
+        $problem = $_.Exception.Message
+        if ($script:Unattended) {
+            Write-Error -ErrorAction Continue $problem
         } else {
-            Add-Type -AssemblyName PresentationFramework
-            $null = [Windows.MessageBox]::Show($_.Exception.Message, 'PZO Setup', 'OK', 'Error')
+            Write-Host $problem -ForegroundColor Red
+            # The message box needs the same Windows parts as the setup window, so those can be what failed
+            try {
+                Add-Type -AssemblyName PresentationFramework
+                $null = [Windows.MessageBox]::Show($problem, 'PZO Setup', 'OK', 'Error')
+            } catch { Wait-BeforeClose }
         }
         exit 1
     }

@@ -11,7 +11,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * One zip with everything a bug report needs, made from the bug report popup: console.txt, pzo_engine.log (and the one from the session before), the PZO
+ * One zip with everything a bug report needs, made from the bug report popup: console.txt and the game's DebugLog.txt,
+ * pzo_engine.log (each of those two logs with the one from the session before), the PZO
  * settings and status files, the game's launch config and a summary (Lua's mod list and engine state plus the
  * diagnostics report), the mod lists, plus any JVM crash logs (hs_err_pid*.log) and Windows' crash records of the game
  * (crash/windows_events.txt) from the last day. Saved in the Zomboid folder and
@@ -62,6 +63,11 @@ public final class ReportBundle {
                 String summary = (luaSummary == null ? "" : luaSummary) + (gameRunning ? "\n\n" + PZOEngineBridge.getDiagnosticsReport() : "");
                 addText(z, "summary.txt", scrubText(summary, steamName));
                 addFile(z, new File(zDir, "console.txt"), "console.txt", steamName);
+                // DebugLog.txt holds twice as much as console.txt before the game starts it over
+                java.util.List<File> debugLogs = recentDebugLogs(new File(zDir, "Logs"), System.currentTimeMillis() - CRASH_LOG_MAX_AGE_MS);
+                for (int i = 0; i < debugLogs.size(); i++) {
+                    addFile(z, debugLogs.get(i), i == 0 ? "DebugLog.txt" : "DebugLog.prev.txt", steamName);
+                }
                 String log = PZOLogger.getLogFilePath();
                 if (log != null) addFile(z, new File(log), "pzo_engine.log", steamName);
                 addFile(z, new File(luaDir, PZOLogger.PREVIOUS_LOG_NAME), PZOLogger.PREVIOUS_LOG_NAME, steamName);
@@ -91,6 +97,31 @@ public final class ReportBundle {
             PZOLogger.warn("[ReportBundle] Could not write the report: " + t);
             return null;
         }
+    }
+
+    // Newest first, two at most. The game names them <start time>_DebugLog.txt and moves the last session's into
+    // Logs/logs_<time> at the next start.
+    static java.util.List<File> recentDebugLogs(File logsDir, long oldest) {
+        java.util.List<File> found = new java.util.ArrayList<>();
+        File[] top = logsDir.listFiles();
+        if (top == null) return found;
+        for (File f : top) {
+            if (f.isFile()) {
+                if (isDebugLog(f, oldest)) found.add(f);
+            } else if (f.getName().startsWith("logs_")) {
+                File[] moved = f.listFiles();
+                if (moved == null) continue;
+                for (File m : moved) {
+                    if (isDebugLog(m, oldest)) found.add(m);
+                }
+            }
+        }
+        found.sort((x, y) -> Long.compare(y.lastModified(), x.lastModified()));
+        return found.size() > 2 ? new java.util.ArrayList<>(found.subList(0, 2)) : found;
+    }
+
+    private static boolean isDebugLog(File f, long oldest) {
+        return f.getName().endsWith("_DebugLog.txt") && f.isFile() && f.lastModified() >= oldest;
     }
 
     // The JVM writes hs_err_pid<pid>.log to its working folder (the game folder), or to the temp folder when it can't

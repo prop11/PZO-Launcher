@@ -102,6 +102,8 @@ def terminal(args):
         if input("Apply these changes? [y/N] ").strip().lower() != "y":
             return 0
     backups = core.apply(plan, print)
+    for warning in plan.warnings:
+        print("Warning: " + warning)
     print(f"{action.title()} complete. Backup: {backups}")
     return 0
 
@@ -212,12 +214,31 @@ class Wizard:
 
     def button(self, parent, text, command, primary=False):
         fg, bg = (INK, ACCENT) if primary else (TEXT, PANEL)
+        if sys.platform == "darwin":
+            return self.mac_button(parent, text, command, fg, bg, ACCENT_HOVER if primary else EDGE)
         widget = self.tk.Button(parent, text=text, command=command, bd=0, relief="flat",
                                 fg=fg, bg=bg, activeforeground=fg,
                                 activebackground=ACCENT_HOVER if primary else EDGE,
                                 disabledforeground=MUTED, cursor="hand2", padx=16, pady=8,
                                 highlightthickness=1, highlightbackground=bg, highlightcolor=ACCENT,
                                 font=(self.font, 10, "bold"))
+        return widget
+
+    def mac_button(self, parent, text, command, fg, bg, hover):
+        # Native macOS buttons ignore bg, which left near-white text on a white button
+        widget = self.tk.Label(parent, text=text, fg=fg, bg=bg, cursor="hand2", padx=16, pady=8, takefocus=1,
+                               highlightthickness=1, highlightbackground=bg, highlightcolor=ACCENT,
+                               font=(self.font, 10, "bold"))
+
+        def release(event):
+            if 0 <= event.x < widget.winfo_width() and 0 <= event.y < widget.winfo_height():
+                command()
+
+        widget.bind("<Enter>", lambda event: widget.configure(bg=hover))
+        widget.bind("<Leave>", lambda event: widget.configure(bg=bg))
+        widget.bind("<ButtonRelease-1>", release)
+        for key in ("<space>", "<Return>"):
+            widget.bind(key, lambda event: command())
         return widget
 
     def draw_sidebar(self, height):
@@ -652,7 +673,11 @@ class Wizard:
         self.label(words, headline, size=20, color=ACCENT, bg=SIDEBAR, bold=True).pack(fill="x")
         self.label(words, instruction, size=12, bg=SIDEBAR, wraplength=380, justify="left").pack(
             fill="x", pady=(6, 0))
-        self.details([f"Backup folder\n{backups}"] if backups else ["The installation already matched the review."])
+        lines = [f"Backup folder\n{backups}"] if backups else ["The installation already matched the review."]
+        for warning in self.plan.warnings:
+            log("warning: " + warning)
+            lines += ["", "Warning: " + warning]
+        self.details(lines)
         self.box.pack_configure(expand=False)
         self.button(self.footer, "Done", self.close, True).pack(side="right")
         self.button(self.footer, "GitHub", lambda: webbrowser.open(GITHUB_URL)).pack(side="left", padx=(0, 8))

@@ -23,7 +23,7 @@ public class PZOptimAgent {
         "zombie.iso.IsoObject", "zombie.core.rendering.ShaderPropertyBlock");
 
     private static final java.util.Set<String> EARLY_TARGETS = java.util.Set.of(
-        "se.krka.kahlua.j2se.KahluaTableImpl", "se.krka.kahlua.vm.KahluaThread", "zombie.FileGuidTable", "zombie.ZomboidFileSystem", "zombie.ai.StateMachine",
+        "se.krka.kahlua.j2se.KahluaTableImpl", "se.krka.kahlua.vm.KahluaThread", "zombie.FileGuidTable", "zombie.debug.DebugLogStream", "zombie.ZomboidFileSystem", "zombie.ai.StateMachine",
         "zombie.core.skinnedmodel.advancedanimation.AnimState",
         "zombie.characters.Stats", "zombie.characters.WornItems.WornItems", "zombie.core.opengl.ShaderProgram",
         "zombie.core.skinnedmodel.model.Model", "zombie.core.skinnedmodel.population.OutfitManager", "zombie.network.CoopMaster",
@@ -1774,6 +1774,13 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched HelperFunctions: frame workers use their own matrix stacks");
                 }
                 return hf;
+            }
+            if ("zombie/debug/DebugLogStream".equals(className) && classfileBuffer != null) {
+                byte[] dl = AsmSupport.transform(classfileBuffer, loader, "DebugLogStream repeated errors", RepeatedErrors::patchDebugLogStream);
+                if (dl != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched DebugLogStream.printException: an error that repeats every frame can't wipe the logs");
+                }
+                return dl;
             }
             if ("zombie/FileGuidTable".equals(className) && classfileBuffer != null) {
                 return patchFileGuidTable(classfileBuffer);

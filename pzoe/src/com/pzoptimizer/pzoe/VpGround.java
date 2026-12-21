@@ -434,7 +434,7 @@ final class VpGround implements VpFrame.Pass {
     @Override
     public void draw(VpFrame.Cam cam, int point) {
         if (point != VpFrame.GBUFFER) return;
-        if (failed || !ViewpointView.own()) {
+        if (failed || !GlSupport.modern() || !ViewpointView.own()) {
             VpFrame.replace(VpFrame.GROUND, 0);
             return;
         }

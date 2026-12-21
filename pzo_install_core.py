@@ -3,7 +3,7 @@ import contextlib
 import hashlib
 from http.client import HTTPException
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -36,6 +37,8 @@ BATCH_ARGS = "pzo-launcher.args"
 BATCH_START = b"@rem PZO launcher begin\r\n"
 BATCH_END = b"@rem PZO launcher end\r\n"
 JSON_FILE = "ProjectZomboid64.json"
+MAC_CERTIFICATES = "/etc/ssl/cert.pem"
+SIGN_TIMEOUT = 600
 HOME_DIR = Path.home()
 COLLECTORS = {
     "g1": ("G1", launcher.G1),
@@ -91,6 +94,7 @@ class Plan:
     files: dict
     originals: dict
     notes: list
+    warnings: list = field(default_factory=list)
 
 
 def run(args, timeout=15, *, cwd=None):
@@ -254,6 +258,29 @@ def describe(error):
     return text or type(error).__name__
 
 
+def certificate_failure(error):
+    return isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError)
+
+
+def retry_hint(error, fallback):
+    if not certificate_failure(error):
+        return fallback
+    if sys.platform == "darwin":
+        return ("Python could not verify GitHub's certificate. Open the Python folder in Applications, run "
+                "'Install Certificates.command', then try again.")
+    return "Python could not verify GitHub's certificate. Update your system's CA certificates and try again."
+
+
+def tls_context():
+    if sys.platform != "darwin":
+        return None
+    # Python from python.org has no certificates until its own install script is run, so add the ones macOS ships
+    context = ssl.create_default_context()
+    with contextlib.suppress(OSError):
+        context.load_verify_locations(MAC_CERTIFICATES)
+    return context
+
+
 def fetch(url, limit=100 * 1024 * 1024, *, accept=None):
     headers = {"User-Agent": "PZO-Installer"}
     if accept:
@@ -262,7 +289,7 @@ def fetch(url, limit=100 * 1024 * 1024, *, accept=None):
 
     def request():
         try:
-            with urlopen(Request(url, headers=headers), timeout=15) as response:
+            with urlopen(Request(url, headers=headers), timeout=15, context=tls_context()) as response:
                 outcome["data"] = response.read(limit + 1)
         except BaseException as error:
             outcome["error"] = error
@@ -291,7 +318,7 @@ def release_json(suffix):
         raise ValueError(f"GitHub could not return PZO releases (HTTP {error.code}). Try again.") from error
     except (OSError, HTTPException, ValueError) as error:
         raise ValueError(f"Could not read PZO releases from GitHub ({describe(error)}). "
-                         "Check your connection and try again.") from error
+                         + retry_hint(error, "Check your connection and try again.")) from error
 
 
 def parse_engine_release(record):
@@ -344,7 +371,8 @@ def download_engine(release):
     try:
         data = fetch(url, limit=release.size)
     except (OSError, HTTPException, ValueError) as error:
-        raise ValueError(f"Could not download PZO {release.tag} from GitHub ({describe(error)}). Try again.") from error
+        raise ValueError(f"Could not download PZO {release.tag} from GitHub ({describe(error)}). "
+                         + retry_hint(error, "Try again.")) from error
     if len(data) != release.size:
         raise ValueError(f"The PZO {release.tag} download was incomplete. Try again.")
     if release.digest and f"sha256:{hashlib.sha256(data).hexdigest()}" != release.digest:
@@ -1014,13 +1042,47 @@ def write_atomic(path, data, mode=None):
         temp.unlink(missing_ok=True)
 
 
-def sign(game):
-    result = run(["codesign", "--force", "--deep", "--sign", "-", game.root], timeout=60)
-    if result.returncode:
-        raise OSError("macOS could not re-sign the application. " + result.stderr.strip())
-    result = run(["codesign", "--verify", "--deep", game.root], timeout=60)
-    if result.returncode:
-        raise OSError("macOS could not verify the game signature. " + result.stderr.strip())
+def codesign(*args):
+    """Error text from one codesign run, or an empty string when it worked."""
+    try:
+        result = run(["codesign", *args], timeout=SIGN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return f"codesign did not finish within {SIGN_TIMEOUT // 60} minutes."
+    except OSError as error:
+        return describe(error)
+    if not result.returncode:
+        return ""
+    return (result.stderr or result.stdout).strip()[:600] or f"codesign exited with code {result.returncode}."
+
+
+def sign(game, progress=lambda message: None):
+    """Re-sign the app after its files changed. Returns a warning when macOS would not, or an empty string."""
+    had_signature = not codesign("--display", game.root)
+    # Finder and download attributes make codesign refuse a bundle
+    for name in ("com.apple.quarantine", "com.apple.FinderInfo", "com.apple.ResourceFork"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            run(["xattr", "-dr", name, game.root], timeout=SIGN_TIMEOUT)
+    errors = []
+    for options in ((), ("--deep",)):
+        error = codesign("--force", *options, "--sign", "-", game.root)
+        if not error:
+            error = codesign("--verify", *options, game.root)
+        if not error:
+            return ""
+        progress("Signing attempt failed. " + error)
+        if error not in errors:
+            errors.append(error)
+        # A stopped codesign leaves its temp file behind, and that breaks the next attempt
+        for left in (game.root / "Contents/MacOS").glob("*.cstemp"):
+            with contextlib.suppress(OSError):
+                left.unlink()
+    details = "\n".join(errors)
+    # Apple Silicon will not start a program that lost its signature. A bundle whose seal is only out of date still
+    # starts, so that part is a warning and not a reason to undo the install.
+    if had_signature and codesign("--display", game.root):
+        raise OSError("macOS could not re-sign the application. " + details)
+    return ("macOS could not refresh the game's signature. The changes are in place and the game should still start. "
+            "If it does not, verify the game files in Steam.\n" + details)
 
 
 def apply(plan, progress=lambda message: None):
@@ -1063,8 +1125,10 @@ def apply(plan, progress=lambda message: None):
                 applied.append(path)
             if game.platform == "macOS":
                 progress("Re-signing the game bundle")
-                sign(game)
-        except BaseException:
+                warning = sign(game, progress)
+                if warning:
+                    plan.warnings.append(warning)
+        except BaseException as error:
             failures = []
             for path in reversed(applied):
                 try:
@@ -1073,11 +1137,13 @@ def apply(plan, progress=lambda message: None):
                     failures.append(str(path))
             if game.platform == "macOS" and applied:
                 try:
-                    sign(game)
+                    if sign(game, progress):
+                        failures.append("macOS bundle signature")
                 except (OSError, subprocess.SubprocessError):
                     failures.append("macOS bundle signature")
             if failures:
-                raise OSError("Rollback could not restore " + ", ".join(failures) + f". Backups: {backups}")
+                raise OSError(f"{describe(error)}\nRollback could not restore " + ", ".join(failures)
+                              + f". Backups: {backups}") from error
             raise
         return backups
     finally:

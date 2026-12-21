@@ -4,6 +4,8 @@ if not exist "%~dp0pzo_windows_setup.ps1" goto extract
 if not exist "%~dp0pzo_windows_core.ps1" goto extract
 if not exist "%~dp0pzo_windows_setup.xaml" goto extract
 
+rem This window stays open on an error, so the script does not have to
+set "PZO_SETUP_BAT=1"
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -STA -File "%~dp0pzo_windows_setup.ps1" %*
 if not errorlevel 1 exit /b 0
 if not "%~1"=="" exit /b 1

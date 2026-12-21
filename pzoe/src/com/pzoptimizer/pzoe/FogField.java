@@ -95,7 +95,7 @@ final class FogField {
     static void frame() {
         zombie.iso.weather.ClimateManager cm = zombie.iso.weather.ClimateManager.getInstance();
         mist = wanted ? morningMist(cm) : 0f;
-        if (!wanted) {
+        if (!wanted || !GlSupport.modern()) {
             if (wasWanted) {
                 wasWanted = false;
                 movers.clear();
@@ -295,7 +295,7 @@ final class FogField {
 
         @Override
         public void render() {
-            if (failed) return;
+            if (failed || !GlSupport.modern()) return;
             try {
                 simulate(this);
             } catch (Throwable t) {

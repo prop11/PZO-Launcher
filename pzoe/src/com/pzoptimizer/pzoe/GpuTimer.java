@@ -36,7 +36,7 @@ public final class GpuTimer {
     private GpuTimer() {}
 
     private static boolean ready() {
-        if (failed || !zombie.core.Core.debug) return false;
+        if (failed || !zombie.core.Core.debug || !GlSupport.modern()) return false;
         if (qWorld != null) return true;
         try {
             qWorld = new int[RING];

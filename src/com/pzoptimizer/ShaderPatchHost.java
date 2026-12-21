@@ -37,7 +37,7 @@ import zombie.iso.fboRenderChunk.FBORenderChunk;
 public final class ShaderPatchHost {
 
     public static final String OFF = "off", WAITING = "waiting", APPLIED = "applied", NO_MATCH = "nomatch",
-        COMPILE_FAILED = "compilefailed", CONFLICT = "conflict", UNKNOWN = "unknown";
+        COMPILE_FAILED = "compilefailed", CONFLICT = "conflict", UNKNOWN = "unknown", UNSUPPORTED = "unsupported";
 
     enum AhriModelMaterial { STOCK, PZOE, UNSUPPORTED }
 
@@ -457,6 +457,12 @@ public final class ShaderPatchHost {
         if (code == null || fileName == null) return code;
         String base = baseName(fileName);
         ShaderProgram prog = remember(unit, base);
+        if (modelFile(base) && zombie.core.Core.getInstance().getUseOpenGL21()) {
+            for (Patch p : committed.patches.values()) {
+                if (p.on && p.files.contains(base)) status.put(p.id, UNSUPPORTED);
+            }
+            return code;
+        }
         if (base.equals(MODEL_VERT)) stockModelVert = code;
         else if (base.equals(MODEL_FRAG)) stockModelFrag = code;
         else if (base.equals(INST_VERT) || base.equals(INST_FRAG)) return instancedSource(unit, prog, base, code);
@@ -552,6 +558,12 @@ public final class ShaderPatchHost {
             pendingRefresh.add(prog);
         }
         if (queue) RenderThread.queueInvokeOnRenderContext(ShaderPatchHost::refreshPrograms);
+    }
+
+    // On OpenGL 2.1 (macOS) the game rewrites its shaders to GLSL 1.20 before patches go in. The character and
+    // vehicle patches are written for 3.30 and span both stages, so one stage failing broke the whole program's link.
+    static boolean modelFile(String base) {
+        return base.startsWith("basiceffect") || base.startsWith("animaleffect") || base.startsWith("vehicle");
     }
 
     // The live patches for this file applied to code; the ones that matched go into applied. Every patch is matched

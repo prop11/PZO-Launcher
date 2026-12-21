@@ -76,7 +76,7 @@ public final class Precipitation {
     }
 
     private static boolean active() {
-        return enabled && !failed && handles();
+        return enabled && !failed && GlSupport.modern() && handles();
     }
 
     private static boolean handles() {
@@ -184,7 +184,7 @@ public final class Precipitation {
 
         @Override
         public void render() {
-            if (failed) return;
+            if (failed || !GlSupport.modern()) return;
             try {
                 if (program == 0 && !build()) return;
                 int tex = PixelLight.lightTexture(player), ring = PixelLight.lightRing(player);

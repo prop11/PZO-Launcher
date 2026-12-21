@@ -45,7 +45,7 @@ final class ViewpointDepth implements VpFrame.Pass {
 
     @Override
     public void draw(VpFrame.Cam cam, int point) {
-        if (point != VpFrame.FINAL || failed || cam.depthTex == 0) return;
+        if (point != VpFrame.FINAL || failed || !GlSupport.modern() || cam.depthTex == 0) return;
         if (System.nanoTime() - askedNanos > 1_000_000_000L || !ViewpointView.own()) return;
         var offscreen = zombie.core.Core.getInstance().getOffscreenBuffer();
         if (offscreen == null || offscreen.getTexture() == null) return;

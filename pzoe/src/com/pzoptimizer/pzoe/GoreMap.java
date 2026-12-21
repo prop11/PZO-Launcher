@@ -190,7 +190,7 @@ public final class GoreMap {
         IsoChunkMap map = cell == null ? null : cell.getChunkMap(0);
         int opt = zombie.core.Core.getInstance().getOptionBloodDecals();
         // Split screen players see other ground than player 0's ring holds: they keep the game's own splats
-        boolean draws = wanted && map != null && !renderFailed && GameCompat.chunkRendererEnabled()
+        boolean draws = wanted && GlSupport.modern() && map != null && !renderFailed && GameCompat.chunkRendererEnabled()
             && zombie.characters.IsoPlayer.numPlayers <= 1 && opt != 0;
         if (!draws) {
             if (drawing) {
@@ -1032,6 +1032,7 @@ public final class GoreMap {
 
         @Override
         public void render() {
+            if (!GlSupport.modern()) return;
             try {
                 draw(this);
             } catch (Throwable t) {

@@ -97,6 +97,7 @@ final class ChunkNormals {
     }
 
     static void bake(FBORenderChunk chunk) {
+        if (!GlSupport.modern()) return;
         if (!wanted || chunk.depth == null || chunk.tex == null || chunk.depth.getID() <= 0) return;
         if (!tried) build();
         if (program == 0) return;

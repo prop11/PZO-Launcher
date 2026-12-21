@@ -150,7 +150,7 @@ final class SkyCache {
     /** Main thread, once a frame after the sun and clouds are worked out. */
     static void frame(boolean sunUp, float sunX, float sunY, float sunRise, float leaf, float cover, float cloudOffX, float cloudOffY, float clock,
                       boolean fogUp, float driftX, float driftY, boolean snowUp) {
-        if (failed) return;
+        if (failed || !GlSupport.modern()) return;
         boolean doSun = sunWanted && sunUp;
         boolean doCloud = cloudWanted && cover > 0f;
         // Cached fog also carries the light glow, which shows without any fog, so the noise it reads keeps going
@@ -226,6 +226,7 @@ final class SkyCache {
 
         @Override
         public void render() {
+            if (!GlSupport.modern()) return;
             try {
                 run(this);
             } catch (Throwable t) {

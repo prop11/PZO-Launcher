@@ -118,6 +118,7 @@ public final class BakePass {
         Pass p = staged.get(id);
         if (p == null) return ShaderPatchHost.UNKNOWN;
         if (!p.on) return ShaderPatchHost.OFF;
+        if (!GlSupport.modern()) return "unsupported";
         return status.getOrDefault(id, ShaderPatchHost.WAITING);
     }
 
@@ -169,7 +170,7 @@ public final class BakePass {
     /** End of a full chunk bake (FBORenderChunk.endRenderThread, framebuffer still bound), render thread. */
     static void afterBake(FBORenderChunk rc) {
         List<String[]> passes = live;
-        if (passes.isEmpty() || rc == null || rc.fbo == null || rc.depth == null || rc.tex == null || rc.chunk == null) return;
+        if (!GlSupport.modern() || passes.isEmpty() || rc == null || rc.fbo == null || rc.depth == null || rc.tex == null || rc.chunk == null) return;
         if (builtVersion != version) {
             builtVersion = version;
             build(passes);

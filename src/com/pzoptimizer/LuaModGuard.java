@@ -305,6 +305,7 @@ public final class LuaModGuard {
     // With PZO off nothing else runs Lua for me, so this waits for each new Lua state (the game rebuilds it when the mod
     // list changes) and adds the notice to it on the game thread
     private static void startNoticeInjector(String reason) {
+        if (GameThreadQueue.onServer()) return;
         EngineThreadGovernor.initializeQueueOnly("Lua mod notice");
         Thread t = new Thread(() -> {
             Object injected = null;

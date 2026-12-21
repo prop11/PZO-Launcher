@@ -48,7 +48,7 @@ public final class TrailMap {
     private static double deepFadeAcc, lastSnowfall = -1, lastGameHours = -1;
 
     static boolean active() {
-        return chunkWanted || puddleWanted || grassWanted || snowWanted;
+        return (chunkWanted || puddleWanted || grassWanted || snowWanted) && GlSupport.modern();
     }
 
     // Game thread
@@ -243,6 +243,7 @@ public final class TrailMap {
 
         @Override
         public void render() {
+            if (!GlSupport.modern()) return;
             try {
                 draw(this);
             } catch (Throwable t) {

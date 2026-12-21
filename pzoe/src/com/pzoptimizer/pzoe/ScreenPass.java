@@ -886,7 +886,7 @@ public final class ScreenPass {
         bloomAskedNanos = System.nanoTime();
         float[] v = texd.vars;
         Filed fl = v != null && v.length > SEQ_VAR ? filed.get(((int) v[SEQ_VAR]) & 7) : null;
-        boolean live = fl != null && fl.seq == (int) v[SEQ_VAR] && fl.worldTex != 0;
+        boolean live = GlSupport.modern() && fl != null && fl.seq == (int) v[SEQ_VAR] && fl.worldTex != 0;
         if (live) {
             int prevActive = GlGet.integer(GL13.GL_ACTIVE_TEXTURE);
             GL13.glActiveTexture(GL13.GL_TEXTURE3);

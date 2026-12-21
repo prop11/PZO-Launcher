@@ -117,7 +117,7 @@
       "priority": 70,
       "files": ["console", "hs_err"],
       "tail_lines": 600,
-      "ignore_frames": ["zombie.GameWindow.logic", "zombie.GameWindow.renderInternal", "zombie.core.opengl.RenderThread.lockStepRenderStep", "zombie.iso.IsoCell.updateInternal", "zombie.gameStates.IngameState.updateInternal"],
+      "ignore_frames": ["zombie.GameWindow.frameStep", "zombie.GameWindow.logic", "zombie.GameWindow.renderInternal", "zombie.core.opengl.RenderThread.lockStepRenderStep", "zombie.iso.IsoCell.updateInternal", "zombie.gameStates.IngameState.updateInternal"],
       "title": "The error went through a game method that PZO changes",
       "advice": "PZO may be involved. Please send the report file so it can be checked."
     },

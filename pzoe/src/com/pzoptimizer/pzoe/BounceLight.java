@@ -92,7 +92,7 @@ final class BounceLight {
 
     /** Main thread, once a frame (PixelLight.globalFrame). */
     static void frame(float dayLight, boolean scanDue) {
-        if (!wanted || failed) return;
+        if (!wanted || failed || !GlSupport.modern()) return;
         zombie.iso.IsoCell cell = zombie.iso.IsoWorld.instance == null ? null : zombie.iso.IsoWorld.instance.currentCell;
         zombie.characters.IsoPlayer pl = zombie.characters.IsoPlayer.players[0];
         int r = PixelLight.lightRing(0);
@@ -197,6 +197,7 @@ final class BounceLight {
 
         @Override
         public void render() {
+            if (!GlSupport.modern()) return;
             try {
                 if (measure != null) {
                     for (Texture t : measure) {

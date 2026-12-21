@@ -12,6 +12,7 @@ import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import java.util.WeakHashMap;
 import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL20;
@@ -280,13 +281,15 @@ public final class WaterWaves {
             }
         }
         pixels.flip();
+        boolean mips = GL.getCapabilities().OpenGL30;
         int id = GL11.glGenTextures();
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, id);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR_MIPMAP_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER,
+            mips ? GL11.GL_LINEAR_MIPMAP_LINEAR : GL11.GL_LINEAR);
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, SIZE, SIZE, 0,
             GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels);
-        GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
+        if (mips) GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
         return id;
     }
 

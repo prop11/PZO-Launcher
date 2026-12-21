@@ -43,7 +43,7 @@ final class SceneDepth {
     /** Main thread: whether this player's view has a depth image the screen pass can read. */
     static boolean usable(int playerIndex) {
         return playerIndex == 0 && IsoPlayer.numPlayers == 1 && GameCompat.chunkRendererEnabled()
-            && IsoPlayer.players[0] != null && !unavailable;
+            && IsoPlayer.players[0] != null && !unavailable && GlSupport.modern();
     }
 
     /** Main thread: the scene depth of a world point as player 0's view draws it, or -1 when there's none. */
@@ -58,7 +58,7 @@ final class SceneDepth {
      * depth texture once a frame and binds it on UNIT. False when there's no depth to read.
      */
     static boolean capture(TextureFBO scene, int w, int h, float scale, int frame) {
-        if (scene == null || scene.getBufferId() <= 0 || w <= 0 || h <= 0) return false;
+        if (!GlSupport.modern() || scene == null || scene.getBufferId() <= 0 || w <= 0 || h <= 0) return false;
         int draw = GlGet.integer(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
         // Still drawing into the scene: its depth can't be read as a texture at the same time
         if (draw == scene.getBufferId()) return false;

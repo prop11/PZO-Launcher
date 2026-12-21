@@ -75,6 +75,21 @@ public final class DiagnoserCheck {
         Files.writeString(console, fixedStep.replace("FixedSimulation.updateState(", "FixedSimulation.capture("));
         check(console, engine, List.of(), Diagnoser.Verdict.PZO, "pzo_frame_exception");
 
+        // every error on the game thread goes through frameStep and logic, so those two say nothing about PZO (#108)
+        Files.writeString(engine, "[PZO Rewrites] zombie.GameWindow: frameStep, logic, onRender, renderInternal, save\n");
+        String uiError = """
+            ERROR: General      f:0> GameWindow.frameStep> Exception thrown
+            \tjava.lang.NullPointerException: "zombie.iso.IsoWorld.instance.currentCell" is null
+            \tStack trace:
+            \t\tzombie.ui.UIManager.update(UIManager.java:680)
+            \t\tzombie.GameWindow.logic(GameWindow.java:341)
+            \t\tzombie.GameWindow.frameStep(GameWindow.java:754)
+            """;
+        Files.writeString(console, uiError);
+        check(console, engine, List.of(), Diagnoser.Verdict.UNKNOWN, "");
+        Files.writeString(console, uiError.replace("zombie.ui.UIManager.update(", "zombie.GameWindow.save("));
+        check(console, engine, List.of(), Diagnoser.Verdict.PZO_POSSIBLE, "rewritten_game_method");
+
         if (args.length == 3) {
             check(Path.of(args[1]), Path.of(args[2]), List.of(), Diagnoser.Verdict.UNKNOWN, "");
         }

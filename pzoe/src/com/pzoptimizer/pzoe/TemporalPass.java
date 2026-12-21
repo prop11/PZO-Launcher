@@ -64,6 +64,7 @@ final class TemporalPass {
      * this frame (pixels, v up); zoom to see zoom changes.
      */
     static void render(int worldTex, int frame, float[] ref, float zoom, SmokePlumes.Projection smoke) {
+        if (!GlSupport.modern()) return;
         boolean smooth = on;
         if (!(smooth || historyAsked()) || failed || worldTex == 0 || ref == null || frame == lastFrame) return;
         boolean half = !smooth && System.nanoTime() - historyAskedNs >= 1_000_000_000L;

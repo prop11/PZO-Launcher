@@ -208,7 +208,7 @@ final class VpLight implements VpFrame.Pass {
     @Override
     public void draw(VpFrame.Cam cam, int point) {
         if (point != VpFrame.AFTER_OPAQUE) return;
-        if (failed || !ViewpointView.own()) {
+        if (failed || !GlSupport.modern() || !ViewpointView.own()) {
             VpFrame.replace(VpFrame.LAMPS, 0);
             return;
         }

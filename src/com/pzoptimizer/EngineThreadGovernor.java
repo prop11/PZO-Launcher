@@ -61,7 +61,7 @@ public class EngineThreadGovernor {
      * attaches on the game thread, so without this it never attached on a Mac (#61).
      */
     public static void ensureQueueHook() {
-        if (!queueHookStarted.compareAndSet(false, true)) return;
+        if (GameThreadQueue.onServer() || !queueHookStarted.compareAndSet(false, true)) return;
         Thread hookDaemon = new Thread(() -> {
             while (!mainThreadPacerHooked) {
                 try {

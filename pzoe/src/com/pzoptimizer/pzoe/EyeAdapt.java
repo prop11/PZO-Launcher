@@ -66,7 +66,7 @@ final class EyeAdapt {
      */
     static void render(int loc, int worldTex, int frame, int player, float[] rect) {
         if (player < 0 || player >= 4) player = 0;
-        if (worldTex != 0 && rect != null && frame != lastFrame[player]) {
+        if (GlSupport.modern() && worldTex != 0 && rect != null && frame != lastFrame[player]) {
             lastFrame[player] = frame;
             try {
                 drain();
