@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL20C;
-import org.lwjgl.opengl.GL30C;
 import zombie.core.Core;
 import zombie.core.ShaderHelper;
 import zombie.core.skinnedmodel.model.Model;
@@ -23,7 +22,8 @@ import zombie.network.GameServer;
 /**
  * Ahri's drawing of vehicles, and of the models outside the world pass: character previews, mannequins and corpse images.
  * They keep the game's shaders, so shader mods and PZO Enhancements look the same. The parts of one vehicle share nearly
- * everything, so a value or texture is sent once and again only when it changes. Render thread.
+ * everything, so a value or texture is sent once and again only when it changes. The game sets up the vertices itself:
+ * with vertex arrays of my own here, a player got flat cars and spiky corpses. Render thread.
  */
 public final class AhriModelSubmission {
     private static final int UNITS = 10;
@@ -62,15 +62,14 @@ public final class AhriModelSubmission {
     private static final Texture[] units = new Texture[UNITS];
     private static int used;
     private static Program current;
-    private static AhriModelArrays arrays;
-    private static boolean active, vehicle, failed, vehicleAnnounced, previewAnnounced;
-    private static long vehicles, vehicleParts, previews, previewParts, stockParts;
+    private static boolean active, vehicle, vehicleAnnounced, previewAnnounced;
+    private static long vehicles, vehicleParts, previews, previewParts;
 
     private AhriModelSubmission() {}
 
     static String diagnosticJson() {
         return "{\"vehicles\":" + vehicles + ",\"vehicle_parts\":" + vehicleParts + ",\"previews\":" + previews
-            + ",\"preview_parts\":" + previewParts + ",\"parts_with_game_vertex_setup\":" + stockParts + ",\"failed\":" + failed + "}";
+            + ",\"preview_parts\":" + previewParts + "}";
     }
 
     public static void beginVehicle() {
@@ -88,8 +87,7 @@ public final class AhriModelSubmission {
     private static void begin() {
         // Still open only when the draw before this one threw
         end();
-        active = !failed && !AhriBenchSwitches.stockModels && !Core.debug && !GameServer.server
-            && AhriOpaqueModelPass.Access.HANDLE != null && AhriOpaqueModelPass.Access.FORMAT != null
+        active = !AhriBenchSwitches.stockModels && !Core.debug && !GameServer.server
             && GL.getCapabilities().OpenGL45 && !DebugOptions.instance.debugDrawSkipVboDraw.getValue()
             && !ViewpointStanddownGovernor.ownViewNow() && !JavaModLoader.hasUnverifiedStandaloneEntrypoint()
             && !ZombieBuddyCompat.hasActiveExternalPatches();
@@ -99,7 +97,6 @@ public final class AhriModelSubmission {
     public static void end() {
         if (!active) return;
         try {
-            if (arrays != null) arrays.release();
             if (current != null) {
                 leave();
                 if (!vehicle) {
@@ -330,24 +327,8 @@ public final class AhriModelSubmission {
             return;
         }
         settle(current);
-        boolean drawn = false;
-        if (!failed) {
-            try {
-                if (arrays == null) arrays = new AhriModelArrays();
-                drawn = arrays.draw(mesh.vb, shader);
-                // An instanced mesh in a preview goes through the game's own vertex setup next
-                if (!vehicle) arrays.unbind();
-            } catch (RuntimeException | LinkageError error) {
-                failed = true;
-                PZOLogger.error("[Ahri] Vehicle and preview drawing disabled for this session, using stock drawing", error);
-                GL30C.glBindVertexArray(0);
-            }
-        }
-        if (!drawn) {
-            stockParts++;
-            AhriOpaqueModelPass.stockNext();
-            mesh.Draw(shader);
-        }
+        AhriOpaqueModelPass.stockNext();
+        mesh.Draw(shader);
         if (vehicle) vehicleParts++;
         else previewParts++;
         if (vehicle ? vehicleAnnounced : previewAnnounced) return;

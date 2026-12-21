@@ -29,7 +29,7 @@ import zombie.core.textures.Texture;
  */
 final class SubmissionProbe {
     private static final sun.misc.Unsafe UNSAFE = unsafe();
-    private static final int SIZE = 64, TILES = 4;
+    private static final int SIZE = 64, TILES = 4, BONES = 8;
 
     private static final class Camera extends ModelCamera {
         @Override public void Begin() {
@@ -114,16 +114,18 @@ final class SubmissionProbe {
             parts += scene.size();
         }
         String counters = AhriModelSubmission.diagnosticJson();
-        OpaqueProbe.require(counters.contains("\"vehicle_parts\":" + parts) && counters.contains("\"failed\":false"),
+        OpaqueProbe.require(counters.contains("\"vehicle_parts\":" + parts),
             "Ahri did not draw every vehicle part: " + counters);
-        int stock = Integer.parseInt(counters.replaceAll(".*vertex_setup\":(\\d+).*", "$1"));
-        OpaqueProbe.require(stock < parts / 2, "most parts fell back to the game's vertex setup: " + counters);
         return parts;
     }
 
     private static int previews(Random random) throws Exception {
         var rigid = compiled("basicEffect", true);
+        var skinned = compiled("basicEffect", false);
         var mesh = mesh(random, VertexType.TextureCoordArray);
+        var body = mesh(random, VertexType.BlendWeightArray, VertexType.BlendIndexArray, VertexType.TextureCoordArray);
+        var twoUvBody = mesh(random, VertexType.BlendWeightArray, VertexType.BlendIndexArray, VertexType.TextureCoordArray,
+            VertexType.TextureCoordArray);
         var textures = textures(random, 6);
         Method singular = null;
         for (Method m : AnimatedModel.class.getDeclaredMethods()) if (m.getName().equals("DrawCharSingular")) singular = m;
@@ -136,7 +138,9 @@ final class SubmissionProbe {
             var items = new ArrayList<AnimatedModel.AnimatedModelInstanceRenderData>();
             for (int i = 0; i < 8; i++) {
                 var instance = new ModelInstance();
-                instance.model = model(rigid, mesh);
+                boolean bones = (i + round) % 2 == 0;
+                instance.model = model(bones ? skinned : rigid, !bones ? mesh : random.nextBoolean() ? body : twoUvBody);
+                instance.model.isStatic = !bones;
                 instance.tex = textures[random.nextInt(textures.length)];
                 instance.hue = random.nextInt(3) == 0 ? random.nextFloat() : 0f;
                 instance.depthBias = random.nextInt(3);
@@ -147,6 +151,7 @@ final class SubmissionProbe {
                 item.modelInstance = instance;
                 item.model = instance.model;
                 item.xfrm.set(place(i)).transpose();
+                if (bones) set(AnimatedModel.AnimatedModelInstanceRenderData.class, item, "matrixPalette", palette(random, place(i)));
                 // A held item has no skeleton of its own, and with it no angle
                 set(AnimatedModel.AnimatedModelInstanceRenderData.class, item, "animPlayerAngle", i % 4 == 3 ? Float.NaN : 1.2f);
                 items.add(item);
@@ -159,7 +164,7 @@ final class SubmissionProbe {
                 AhriModelSubmission.beginPreview();
                 for (var item : items) {
                     draw.invoke(figure, item);
-                    states.add(state(rigid.getID()));
+                    states.add(state(item.model.effect.getID()));
                 }
                 AhriModelSubmission.end();
                 core.projectionMatrixStack.pop();
@@ -280,7 +285,7 @@ final class SubmissionProbe {
     private static Matrix4f place(int part) {
         float tile = 2f / TILES;
         int at = part % (TILES * TILES);
-        return new Matrix4f().translation(-1f + (at % TILES + .5f) * tile, -1f + (at / TILES + .5f) * tile, 0f).scale(tile * .7f);
+        return new Matrix4f().translation(-1f + (at % TILES + .5f) * tile, -1f + (at / TILES + .5f) * tile, 0f).scale(tile * .45f).rotateX(.7f).rotateY(.4f);
     }
 
     private static ModelInstanceRenderData part(Random random, ModelInstance instance, int index) {
@@ -375,17 +380,19 @@ final class SubmissionProbe {
         var format = new VertexBufferObject.VertexFormat(2 + after.length);
         format.setElement(0, VertexType.VertexArray, 12);
         format.setElement(1, VertexType.NormalArray, 12);
-        for (int i = 0; i < after.length; i++) format.setElement(2 + i, after[i], after[i] == VertexType.TangentArray ? 12 : 8);
+        for (int i = 0; i < after.length; i++) format.setElement(2 + i, after[i], bytes(after[i]));
         format.calculate();
         var vertices = new VertexBufferObject.VertexArray(format, 12);
         float[][] corners = {{0, 0}, {-1, -1}, {1, -1}, {0, 0}, {1, -1}, {1, 1}, {0, 0}, {1, 1}, {-1, 1}, {0, 0}, {-1, 1}, {-1, -1}};
         int[] order = new int[12];
         for (int i = 0; i < 12; i++) {
             order[i] = i % 3 == 0 ? i : i % 3 == 1 ? i + 1 : i - 1;
-            vertices.setElement(i, 0, corners[i][0], corners[i][1], 0f);
+            vertices.setElement(i, 0, corners[i][0], corners[i][1], i % 3 == 0 ? .8f : -.3f);
             vertices.setElement(i, 1, random.nextFloat() - .5f, random.nextFloat(), random.nextFloat() - .5f);
             for (int e = 0; e < after.length; e++) {
-                if (after[e] == VertexType.TangentArray) vertices.setElement(i, 2 + e, 1f, 0f, 0f);
+                if (after[e] == VertexType.BlendWeightArray) vertices.setElement(i, 2 + e, .4f, .3f, .2f, .1f);
+                else if (after[e] == VertexType.BlendIndexArray) vertices.setElement(i, 2 + e, i % BONES, (i + 3) % BONES, (i + 5) % BONES, (i + 6) % BONES);
+                else if (after[e] == VertexType.TangentArray) vertices.setElement(i, 2 + e, 1f, 0f, 0f);
                 else vertices.setElement(i, 2 + e, random.nextFloat(), random.nextFloat());
             }
         }
@@ -398,6 +405,24 @@ final class SubmissionProbe {
         var mesh = (ModelMesh) UNSAFE.allocateInstance(ModelMesh.class);
         mesh.vb = buffer;
         return mesh;
+    }
+
+    private static int bytes(VertexType type) {
+        return switch (type) {
+            case TangentArray -> 12;
+            case BlendWeightArray, BlendIndexArray -> 16;
+            default -> 8;
+        };
+    }
+
+    // Every bone a little apart from the others, so a wrong weight or index moves the picture
+    private static java.nio.FloatBuffer palette(Random random, Matrix4f place) {
+        var palette = org.lwjgl.BufferUtils.createFloatBuffer(BONES * 16);
+        for (int i = 0; i < BONES; i++) {
+            new Matrix4f(place).translate(random.nextFloat() - .5f, random.nextFloat() - .5f, random.nextFloat() - .5f)
+                .rotateZ(random.nextFloat()).transpose().get(i * 16, palette);
+        }
+        return palette;
     }
 
     private static Texture any(Random random, Texture[] from) {
