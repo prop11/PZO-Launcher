@@ -4,6 +4,7 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL14C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
 import org.lwjglx.opengl.Display;
@@ -31,6 +32,7 @@ public final class AhriComposition {
     private static final Scene[] scenes = {new Scene(), new Scene(), new Scene(), new Scene()};
     private static final int[] historyFbo = new int[HISTORY], historyTexture = new int[HISTORY];
     private static final AhriFrame[] history = {new AhriFrame(), new AhriFrame(), new AhriFrame()};
+    private static final float[] CLEAR_ZERO = {0f, 0f, 0f, 0f};
     private static long queued;
     private static int newest = -1, filled;
     private static int layerFbo, layerTexture, layerDepth, width, height;
@@ -94,7 +96,7 @@ public final class AhriComposition {
             GL11C.glColorMask(true, true, true, true);
             GL11C.glDepthMask(true);
             GL11C.glStencilMask(0xff);
-            GL30C.glClearBufferfv(GL11C.GL_COLOR, 0, new float[] {0f, 0f, 0f, 0f});
+            GL30C.glClearBufferfv(GL11C.GL_COLOR, 0, CLEAR_ZERO);
             GL30C.glClearBufferfi(GL30C.GL_DEPTH_STENCIL, 0, 1f, 0);
         } finally {
             GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, 0);
@@ -143,6 +145,7 @@ public final class AhriComposition {
         try {
             fullScreen();
             GL11C.glEnable(GL11C.GL_BLEND);
+            GL14C.glBlendEquation(GL14C.GL_FUNC_ADD);
             GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE_MINUS_SRC_ALPHA);
             GL20C.glUseProgram(program);
             GL13C.glActiveTexture(GL13C.GL_TEXTURE0);

@@ -59,15 +59,26 @@ final class AhriFrame {
         IsoWorld world = IsoWorld.instance;
         IsoCell cell = world == null ? null : world.currentCell;
         if (cell == null || players == 0) return;
-        addAll(cell.getObjectList(), CHARACTER);
-        addAll(cell.getVehicles(), VEHICLE);
+        addAll(cell.getObjectList(), CHARACTER, AhriFrameOverlap.currentProjection());
+        addAll(cell.getVehicles(), VEHICLE, null);
     }
 
-    private void addAll(Collection<? extends IsoMovingObject> objects, int kind) {
+    private void addAll(Collection<? extends IsoMovingObject> objects, int kind, AhriFrameOverlap.PrepResult prepared) {
+        int index = 0;
         for (IsoMovingObject object : objects) {
+            if (object == null) continue;
+            int slot = index++;
             if (kind == CHARACTER ? !(object instanceof IsoGameCharacter) : !(object instanceof BaseVehicle)) continue;
-            float x = IsoUtils.XToScreen(object.getX(), object.getY(), object.getZ(), 0);
-            float y = IsoUtils.YToScreen(object.getX(), object.getY(), object.getZ(), 0);
+            float ox = object.getX(), oy = object.getY(), oz = object.getZ();
+            float x, y;
+            if (AhriFrameOverlap.matchesProjection(prepared, slot, object, ox, oy, oz)) {
+                x = prepared.worldX[slot];
+                y = prepared.worldY[slot];
+                AhriFrameOverlap.consumedProjections++;
+            } else {
+                x = IsoUtils.XToScreen(ox, oy, oz, 0);
+                y = IsoUtils.YToScreen(ox, oy, oz, 0);
+            }
             if (seen(x, y)) add(object.getID(), kind, x, y);
         }
     }

@@ -188,8 +188,8 @@ public final class OpaqueProbe {
                     stockShader.setLight(i, light.x, light.y, light.z, light.r, light.g, light.b,
                         light.radius, slot.animPlayerAngle, slot.x, slot.y, slot.z, null);
                 }
-                require(AhriModelLighting.collect(slot, lighting) == 3, "wrong number of contributing lights");
-                for (int i = 2; i < 5; i++) {
+                require(AhriModelLighting.collect(slot, lighting) == 5, "wrong light slot span");
+                for (int i = 0; i < 5; i++) {
                     for (int type = 0; type < 2; type++) {
                         float[] stockValues = new float[3];
                         String name = "Light" + i + (type == 0 ? "Direction" : "Colour");
@@ -197,7 +197,7 @@ public final class OpaqueProbe {
                         require(uniform >= 0, "missing stock uniform " + name);
                         GL20C.glGetUniformfv(stockProgram, uniform, stockValues);
                         for (int c = 0; c < 3; c++) {
-                            require(Math.abs(stockValues[c] - lighting[(i - 2) * 6 + type * 3 + c]) < 0.00001f,
+                            require(Math.abs(stockValues[c] - lighting[i * 6 + type * 3 + c]) < 0.00001f,
                                 name + " mismatch for input case " + scenario);
                         }
                     }
@@ -225,6 +225,10 @@ public final class OpaqueProbe {
             WorldStatsProbe.check(args[0]);
             LayoutProbe.check();
             TreeBatchProbe.check(args[0]);
+            ShadowBatchProbe.check(args[0]);
+            VisPolyProbe.check(args[0]);
+            com.pzoptimizer.pzoe.DynamicLightsProbe.check();
+            SpriteShaderProbe.check(args[0]);
             FastPathProbe.check();
             ProfilerAhriProbe.check();
             FilterRedirectProbe.check();

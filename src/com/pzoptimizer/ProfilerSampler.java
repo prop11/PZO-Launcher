@@ -25,6 +25,7 @@ final class ProfilerSampler {
     private static final long PERIOD_NS = 1_000_000L;
     private static final int JAVA_EVERY = 20;
 
+    static volatile boolean showAhri;
     private static volatile int mask;
     private static Thread thread;
     private static final Data recording = new Data(), window = new Data();
@@ -35,8 +36,10 @@ final class ProfilerSampler {
         final Map<Prototype, Map<Integer, long[]>> lines = new IdentityHashMap<>();
         final Map<String, long[]> mods = new HashMap<>(); // self, inclusive
         final Map<String, long[]> javaTop = new HashMap<>(), javaGame = new HashMap<>(), javaIncl = new HashMap<>();
-        // Whole Lua stacks for the flame graph export, keyed by a hash of the chain
+        // Whole Lua and Java stacks for flame graph export, hash-bucketed with full chain equality checks
         final HashMap<Long, Stack> stacks = new HashMap<>();
+        final HashMap<Long, JavaStack> javaStacks = new HashMap<>();
+        int stackCount, javaStackCount;
         boolean any;
 
         void clear() {
@@ -48,6 +51,8 @@ final class ProfilerSampler {
             javaGame.clear();
             javaIncl.clear();
             stacks.clear();
+            javaStacks.clear();
+            stackCount = javaStackCount = 0;
             any = false;
         }
     }
@@ -55,8 +60,19 @@ final class ProfilerSampler {
     private static final class Stack {
         final Prototype[] chain;
         long count;
+        Stack next;
 
         Stack(Prototype[] chain) {
+            this.chain = chain;
+        }
+    }
+
+    private static final class JavaStack {
+        final String[] chain;
+        long count;
+        JavaStack next;
+
+        JavaStack(String[] chain) {
             this.chain = chain;
         }
     }
@@ -168,16 +184,27 @@ final class ProfilerSampler {
             d.mods.computeIfAbsent(modOf(top), k -> new long[2])[0]++;
             for (int j = 0; j < unique; j++) d.functions.computeIfAbsent(seen[j], k -> new long[2])[1]++;
             for (int j = 0; j < nMods; j++) d.mods.computeIfAbsent(mods[j], k -> new long[2])[1]++;
-            Stack st = d.stacks.get(hash);
-            if (st == null && d.stacks.size() < STACKS_KEPT) {
+            Stack head = d.stacks.get(hash), st = head;
+            while (st != null && !sameLuaChain(st.chain, chain, depth)) st = st.next;
+            if (st == null && d.stackCount < STACKS_KEPT) {
                 // The chain was read innermost first; the flame graph wants the root first
                 Prototype[] c = new Prototype[depth];
                 for (int i = 0; i < depth; i++) c[i] = chain[depth - 1 - i];
                 st = new Stack(c);
+                st.next = head;
                 d.stacks.put(hash, st);
+                d.stackCount++;
             }
             if (st != null) st.count++;
         }
+    }
+
+    private static boolean sameLuaChain(Prototype[] rootFirst, Prototype[] innerFirst, int depth) {
+        if (rootFirst.length != depth) return false;
+        for (int i = 0; i < depth; i++) {
+            if (rootFirst[i] != innerFirst[depth - 1 - i]) return false;
+        }
+        return true;
     }
 
     /**
@@ -189,10 +216,34 @@ final class ProfilerSampler {
         StringBuilder sb = new StringBuilder(1 << 16);
         synchronized (d) {
             if (d.stacks.isEmpty()) return false;
-            for (Stack st : d.stacks.values()) {
-                sb.append("Lua");
-                for (Prototype p : st.chain) sb.append(';').append(frame(p));
-                sb.append(' ').append(st.count).append('\n');
+            for (Stack head : d.stacks.values()) {
+                for (Stack st = head; st != null; st = st.next) {
+                    sb.append("Lua");
+                    for (Prototype p : st.chain) sb.append(';').append(frame(p));
+                    sb.append(' ').append(st.count).append('\n');
+                }
+            }
+        }
+        try (java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(out), java.nio.charset.StandardCharsets.UTF_8)) {
+            w.write(sb.toString());
+            return true;
+        } catch (java.io.IOException e) {
+            return false;
+        }
+    }
+
+    /** Java stacks in the same folded format, root first, for the HTML viewer and flamegraph tools. */
+    static boolean writeJavaFolded(java.io.File out) {
+        Data d = recording.any && !recording.javaStacks.isEmpty() ? recording : window;
+        StringBuilder sb = new StringBuilder(1 << 15);
+        synchronized (d) {
+            if (d.javaStacks.isEmpty()) return false;
+            for (JavaStack head : d.javaStacks.values()) {
+                for (JavaStack st = head; st != null; st = st.next) {
+                    sb.append("Java");
+                    for (String f : st.chain) sb.append(';').append(f);
+                    sb.append(' ').append(st.count).append('\n');
+                }
             }
         }
         try (java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(out), java.nio.charset.StandardCharsets.UTF_8)) {
@@ -224,29 +275,40 @@ final class ProfilerSampler {
         } catch (Throwable t) {
             return;
         }
-        int from = afterAhri(st);
+        int from = showAhri ? 0 : afterAhri(st);
         if (from >= st.length) return;
         String top = frameName(st[from]);
         // The first game method from the top; Lua when the interpreter (or compiled Lua) comes first
         String game = null;
         boolean logic = false, render = false;
         seenJava.clear();
+        int jDepth = Math.min(STACK_DEPTH, st.length - from);
+        String[] jChain = new String[jDepth];
+        long jHash = 1;
         for (int i = from; i < st.length; i++) {
             StackTraceElement e = st[i];
             String c = e.getClassName();
+            String fn = frameName(e);
             if (game == null) {
                 if (c.startsWith("se.krka.kahlua.") || c.startsWith("com.pzoptimizer.LuaJit") || c.startsWith("com.pzoptimizer.LuaInlineCache")) game = "Lua";
-                else if (c.startsWith("zombie.")) game = frameName(e);
+                else if (c.startsWith("zombie.") || (showAhri && c.startsWith("com.pzoptimizer."))) game = fn;
             }
-            if (c.startsWith("zombie.")) seenJava.put(frameName(e), Boolean.TRUE);
+            if (c.startsWith("zombie.") || (showAhri && c.startsWith("com.pzoptimizer."))) seenJava.put(fn, Boolean.TRUE);
             if ("zombie.GameWindow".equals(c)) {
                 if ("logic".equals(e.getMethodName())) logic = true;
                 else if ("renderInternal".equals(e.getMethodName())) render = true;
             }
         }
+        // Root-first chain for the Java flame graph, keeping the innermost STACK_DEPTH frames
+        int rootIdx = Math.min(st.length - 1, from + jDepth - 1);
+        for (int i = 0; i < jDepth; i++) {
+            String fn = frameName(st[rootIdx - i]).replace(';', ',');
+            jChain[i] = fn;
+            jHash = jHash * 1_000_003L + fn.hashCode();
+        }
         if (game == null) game = top;
-        if ((m & RECORDING) != 0) addJava(recording, top, game, seenJava, logic, render);
-        if ((m & WINDOW) != 0) addJava(window, top, game, seenJava, logic, render);
+        if ((m & RECORDING) != 0) addJava(recording, top, game, seenJava, logic, render, jChain, jHash);
+        if ((m & WINDOW) != 0) addJava(window, top, game, seenJava, logic, render, jChain, jHash);
     }
 
     // Ahri is left out: its frames, and anything it called, count as the game method that called into it
@@ -257,7 +319,8 @@ final class ProfilerSampler {
         return 0;
     }
 
-    private static void addJava(Data d, String top, String game, Map<String, Boolean> incl, boolean logic, boolean render) {
+    private static void addJava(Data d, String top, String game, Map<String, Boolean> incl, boolean logic, boolean render,
+                                String[] jChain, long jHash) {
         synchronized (d) {
             d.javaSamples++;
             if (logic) d.inLogic++;
@@ -265,6 +328,15 @@ final class ProfilerSampler {
             d.javaTop.computeIfAbsent(top, k -> new long[1])[0]++;
             d.javaGame.computeIfAbsent(game, k -> new long[1])[0]++;
             for (String k : incl.keySet()) d.javaIncl.computeIfAbsent(k, x -> new long[1])[0]++;
+            JavaStack head = d.javaStacks.get(jHash), st = head;
+            while (st != null && !java.util.Arrays.equals(st.chain, jChain)) st = st.next;
+            if (st == null && d.javaStackCount < STACKS_KEPT) {
+                st = new JavaStack(jChain);
+                st.next = head;
+                d.javaStacks.put(jHash, st);
+                d.javaStackCount++;
+            }
+            if (st != null) st.count++;
         }
     }
 

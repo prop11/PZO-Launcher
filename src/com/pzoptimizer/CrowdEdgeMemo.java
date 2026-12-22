@@ -66,6 +66,31 @@ public final class CrowdEdgeMemo {
         return r;
     }
 
+    static boolean canPrewarm() {
+        return active && gridSquareHooked && pathfinderHooked && FrameStamp.onGameThread() && FrameStamp.tick() >= 0;
+    }
+
+    static long currentKey() {
+        return (FrameStamp.tick() << 32) | (epoch.get() & 0xFFFFFFFFL);
+    }
+
+    static boolean hasEntry(IsoGridSquare a, IsoGridSquare b, long key) {
+        int dir = (b.x - a.x + 1) * 3 + (b.y - a.y + 1);
+        int h = (a.x * 0x9E3779B1) ^ (a.y * 0x85EBCA77) ^ (a.z * 0xC2B2AE3D) ^ (dir * 0x27D4EB2F);
+        int i = (h ^ (h >>> 15)) & MASK;
+        return from[i] == a && to[i] == b && stamp[i] == key;
+    }
+
+    static void store(IsoGridSquare a, IsoGridSquare b, long key, boolean r) {
+        int dir = (b.x - a.x + 1) * 3 + (b.y - a.y + 1);
+        int h = (a.x * 0x9E3779B1) ^ (a.y * 0x85EBCA77) ^ (a.z * 0xC2B2AE3D) ^ (dir * 0x27D4EB2F);
+        int i = (h ^ (h >>> 15)) & MASK;
+        from[i] = a;
+        to[i] = b;
+        stamp[i] = key;
+        answer[i] = r;
+    }
+
     static boolean patchMovingObject(ClassNode node) {
         MethodNode m = AsmSupport.findMethod(node, "separate", "()V");
         if (m == null) return false;

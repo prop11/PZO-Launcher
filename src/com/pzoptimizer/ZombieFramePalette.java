@@ -51,6 +51,7 @@ public final class ZombieFramePalette {
         boolean fresh = true;
         // Set for a page that stays mapped: bones are copied straight in, with no GL call per zombie
         FloatBuffer mapped;
+        long mappedAddress;
     }
 
     private static final class MappedPages {
@@ -574,7 +575,13 @@ public final class ZombieFramePalette {
             pages[pageIndex] = page;
         }
         if (page.mapped != null) {
-            page.mapped.put(page.used * 4, matrix, matrix.position(), matrix.remaining());
+            int floats = matrix.remaining();
+            if (page.mappedAddress != 0L && matrix.isDirect() && matrix.order() == ByteOrder.nativeOrder()) {
+                org.lwjgl.system.MemoryUtil.memCopy(org.lwjgl.system.MemoryUtil.memAddress(matrix),
+                    page.mappedAddress + (long) page.used * BYTES_PER_TEXEL, (long) floats * Float.BYTES);
+            } else {
+                page.mapped.put(page.used * 4, matrix, matrix.position(), floats);
+            }
             return appended(page, texels, matrix.remaining());
         }
         int old = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
@@ -617,6 +624,7 @@ public final class ZombieFramePalette {
         page.buffer = buffer;
         page.fresh = false;
         page.mapped = memory.order(ByteOrder.nativeOrder()).asFloatBuffer();
+        page.mappedAddress = org.lwjgl.system.MemoryUtil.memAddress(memory);
         return page;
     }
 

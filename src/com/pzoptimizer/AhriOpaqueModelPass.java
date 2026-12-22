@@ -205,7 +205,6 @@ public final class AhriOpaqueModelPass {
                     pendingProgram = draw.program;
                 }
                 pending.add(draw);
-                Model.modelDrawCounts.adjustOrPutValue(models.get(i).model, 1, 1);
             }
             flush(core, lightCount, slot.alpha, pendingProgram);
             slotCount++;
@@ -414,7 +413,6 @@ public final class AhriOpaqueModelPass {
                         pendingProgram = target;
                     }
                     pending.add(draw);
-                    Model.modelDrawCounts.adjustOrPutValue(data.model, 1, 1);
                     if (draw.skin() != null && !skinnedAnnounced) {
                         skinnedAnnounced = true;
                         PZOLogger.info("[Ahri] Drawing skinned character meshes");

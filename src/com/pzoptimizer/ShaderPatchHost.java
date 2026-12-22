@@ -254,6 +254,15 @@ public final class ShaderPatchHost {
         return made;
     }
 
+    static boolean hasPatch(String file) {
+        State s = committed;
+        if (s == null) return false;
+        for (Patch p : s.patches.values()) {
+            if (p.on && p.files.contains(file)) return true;
+        }
+        return false;
+    }
+
     /** The instanced character program holds the generated copy of the live basicEffect, linked. */
     public static boolean instancedReady() {
         String sig = instancedSig;

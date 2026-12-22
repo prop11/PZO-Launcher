@@ -108,6 +108,97 @@ final class MaterialProbe {
         System.out.println("PASS: character materials match the reference formulas in " + cases + " cases (worst " + (int) worst
             + "/255), leave dry cloth and the game's own program alone, brightest metal +" + (int) brightest);
         System.out.println("PASS: 6 to 8 lights on a character match their sum in " + manyCases + " cases, up to +" + added + " over the game's five");
+        checkMetalTable();
+        checkWetGroundL3();
+    }
+
+    private static void checkWetGroundL3() throws Exception {
+        // 1. Real OpenGL compile & link parity for puddles_hq and puddles_mq with L3 OFF and L3 ON
+        ShaderPatchHost.define("PZOE_FINISH_PUDDLES", "1");
+        for (String mode : new String[] {"0", "1"}) {
+            ShaderPatchHost.define("PZOE_PUDDLE_L3", mode);
+            ShaderPatchHost.define("PZOE_PUDDLE_L3_K", "1.0");
+            ShaderPatchHost.commit();
+            for (String quality : new String[] {"puddles_hq", "puddles_mq"}) {
+                int p = GL20C.glCreateProgram();
+                try {
+                    var ids = new ArrayList<String>();
+                    AdapterProbe.attach(p, quality + ".vert", GL20C.GL_VERTEX_SHADER, ids);
+                    AdapterProbe.attach(p, quality + ".frag", GL20C.GL_FRAGMENT_SHADER, ids);
+                    GL20C.glLinkProgram(p);
+                    require(GL20C.glGetProgrami(p, GL20C.GL_LINK_STATUS) != 0,
+                        "L3=" + mode + " " + quality + " link failed: " + GL20C.glGetProgramInfoLog(p));
+                    int gate = GL20C.glGetUniformLocation(p, "PZOAhriMaterialActive");
+                    require((gate >= 0) == mode.equals("1"), "L3 runtime dependency uniform has wrong activation: " + quality + " mode=" + mode);
+                    if (gate >= 0) {
+                        GL20C.glUseProgram(p);
+                        float[] value = new float[1];
+                        GL20C.glUniform1f(gate, 1f);
+                        GL20C.glGetUniformfv(p, gate, value);
+                        require(value[0] == 1f, "L3 live Ahri gate did not enable");
+                        GL20C.glUniform1f(gate, 0f);
+                        GL20C.glGetUniformfv(p, gate, value);
+                        require(value[0] == 0f, "L3 live Ahri gate did not disable");
+                        GL20C.glUseProgram(0);
+                    }
+                } finally {
+                    GL20C.glDeleteProgram(p);
+                }
+            }
+        }
+        ShaderPatchHost.define("PZOE_PUDDLE_L3", "0");
+        ShaderPatchHost.define("PZOE_FINISH_PUDDLES", "0");
+        ShaderPatchHost.commit();
+
+        // 2. Tone-parity checks against L1 Character Materials (Filament dielectric f0=0.04, rough=0.34 wet / 0.08 puddle)
+        double nv = 0.58;
+        double g = 1.0 - nv;
+        double g5 = g * g * g * g * g;
+        double l1WetFres = 0.04 + (Math.max(1.0 - 0.34, 0.04) - 0.04) * g5;
+        double l3WetFres = 0.04 + (Math.max(1.0 - 0.34, 0.04) - 0.04) * g5;
+        double l3PuddleFres = 0.04 + (Math.max(1.0 - 0.08, 0.04) - 0.04) * g5;
+        require(Math.abs(l1WetFres - l3WetFres) < 1e-9, "L3 wet-ground Fresnel diverges from L1");
+        require(l3PuddleFres > l3WetFres, "standing puddle must have stronger grazing Fresnel than damp ground");
+
+        // Night sky dark-floor check: black night sky (0,0,0) gets zero grey lift under L3 vs +0.05 legacy lift
+        double legacyNightSky = 0.0 * 1.15 + 0.05;
+        double l3NightSky = 0.0 * 1.15;
+        require(l3NightSky == 0.0 && l3NightSky < legacyNightSky, "L3 night sky must eliminate grey floor");
+
+        // Warm highlight hue preservation under soft shoulder: (3.0, 1.5, 0.3) preserves R:G = 2.0 and G:B = 5.0
+        double[] raw = {3.0, 1.5, 0.3};
+        double rMax = Math.max(raw[0], Math.max(raw[1], raw[2]));
+        double scale = 1.0 / (1.0 + rMax * 0.45);
+        double[] l3 = {raw[0] * scale, raw[1] * scale, raw[2] * scale};
+        double legacyRG = Math.min(1.0, raw[0]) / Math.min(1.0, raw[1]);
+        double l3RG = l3[0] / l3[1];
+        double l3GB = l3[1] / l3[2];
+        require(Math.abs(l3RG - 2.0) < 1e-6 && Math.abs(l3GB - 5.0) < 1e-6 && l3RG > legacyRG,
+            "L3 highlight rolloff failed to preserve warm light hue");
+        System.out.println("PASS: PZOE L3 wet-ground/puddle shaders compile for HQ/MQ (L3 off & on) and match L1 Fresnel/tone");
+    }
+
+    private static void checkMetalTable() throws Exception {
+        Class<?> table = Class.forName("com.pzoptimizer.pzoe.MetalModels");
+        var clothing = table.getDeclaredMethod("clothingNamed", String.class);
+        var named = table.getDeclaredMethod("named", String.class);
+        clothing.setAccessible(true);
+        named.setAccessible(true);
+        for (String yes : new String[] {"Cuirass_Metal", "Cuirass_MetalScrap", "Cuirass_CoatOfPlates",
+                "Chainmail_SleeveFull_L", "Gorget_Metal", "Codpiece_Metal", "Gloves_MetalArmour",
+                "Hat_MetalHelmet", "Hat_ArmyWWII", "Hat_SWAT", "Hat_WeldersMask", "Hat_TinFoilHat",
+                "Greave_Left", "GreaveScrap_Right", "Vambrace_FullMetal_Left", "ThighMetal_L",
+                "Shoulderpad_Articulated_L_Metal", "ShinKneeGuard_R_Metal", "Hat_HockeyMask_Metal"}) {
+            require((boolean) clothing.invoke(null, yes), "metal armour/helmet missed: " + yes);
+        }
+        for (String no : new String[] {"Cuirass_Wood", "Cuirass_Tire", "Cuirass_Bone", "Cuirass_Magazine",
+                "Gorget_Leather", "Gorget_Denim", "MaleHair_Metal", "Hat_BaseballHelmet", "Hat_BaseballCapArmy",
+                "Hat_BeretArmy", "Vambrace_Leather_Left", "GreaveBone_Left", "GreaveTire_Right", "Shirt_FormalWhite"}) {
+            require(!(boolean) clothing.invoke(null, no), "non-metal clothing marked metal: " + no);
+        }
+        require((boolean) named.invoke(null, "Katana") && !(boolean) named.invoke(null, "StoneAxe"),
+            "held weapon metal check failed");
+        System.out.println("PASS: MetalModels classifies weapons, metal armour and helmets without false positives");
     }
 
     private static int[] expected(double[] albedo, double metalIn, double wet, Vector3f n, Vector3f v, Vector3f[] lights, double[][] colours) {

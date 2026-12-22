@@ -27,6 +27,8 @@ final class StallWatch {
     private static long samplesFor;
     private static final ArrayList<StackTraceElement[]> gameSamples = new ArrayList<>();
     private static final ArrayList<StackTraceElement[]> renderSamples = new ArrayList<>();
+    private static final ArrayList<StackTraceElement[]> streamerSamples = new ArrayList<>();
+    private static final ArrayList<StackTraceElement[]> workerSamples = new ArrayList<>();
 
     private StallWatch() {}
 
@@ -43,6 +45,8 @@ final class StallWatch {
             synchronized (lock) {
                 gameSamples.clear();
                 renderSamples.clear();
+                streamerSamples.clear();
+                workerSamples.clear();
             }
         }
     }
@@ -75,6 +79,8 @@ final class StallWatch {
                     samplesFor = start;
                     gameSamples.clear();
                     renderSamples.clear();
+                    streamerSamples.clear();
+                    workerSamples.clear();
                 }
                 if (gameSamples.size() >= MAX_SAMPLES) continue;
             }
@@ -82,10 +88,18 @@ final class StallWatch {
             Thread game = gameThread, render = renderThread();
             StackTraceElement[] g = game.getStackTrace();
             StackTraceElement[] r = render != null && render != game ? render.getStackTrace() : null;
+            StackTraceElement[] ws = null, wk = null;
+            if ("waiting".equals(state(g))) {
+                Thread streamer = streamerThread();
+                if (streamer != null && streamer != game && streamer != render) ws = streamer.getStackTrace();
+                wk = busyWorkerStack();
+            }
             synchronized (lock) {
                 if (samplesFor != start) continue;
                 gameSamples.add(g);
                 if (r != null) renderSamples.add(r);
+                if (ws != null) streamerSamples.add(ws);
+                if (wk != null) workerSamples.add(wk);
             }
         }
     }
@@ -98,6 +112,30 @@ final class StallWatch {
         }
     }
 
+    private static Thread streamerThread() {
+        try {
+            zombie.iso.WorldStreamer s = zombie.iso.WorldStreamer.instance;
+            return s != null ? s.worldStreamer : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static StackTraceElement[] busyWorkerStack() {
+        try {
+            FrameWorkers.Worker[] ws = FrameWorkers.workers();
+            if (ws == null) return null;
+            for (FrameWorkers.Worker w : ws) {
+                if (w != null && !w.parked.get()) {
+                    StackTraceElement[] st = w.getStackTrace();
+                    if (!"waiting".equals(state(st))) return st;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     /** One thread's verdict: share of the samples in the commonest spot, who owns it, where, and that sample's stack. */
     static final class Verdict {
         String thread, owner, where, state;
@@ -107,18 +145,29 @@ final class StallWatch {
 
     /** Game thread, when BlackBox keeps the frame that started at start. Null when nothing was grabbed. */
     static Verdict[] take(long start) {
-        ArrayList<StackTraceElement[]> g, r;
+        ArrayList<StackTraceElement[]> g, r, ws, wk;
         synchronized (lock) {
             if (samplesFor != start || gameSamples.isEmpty()) return null;
             g = new ArrayList<>(gameSamples);
             r = new ArrayList<>(renderSamples);
+            ws = new ArrayList<>(streamerSamples);
+            wk = new ArrayList<>(workerSamples);
             gameSamples.clear();
             renderSamples.clear();
+            streamerSamples.clear();
+            workerSamples.clear();
         }
-        Verdict vr = verdict("render", r), vg = verdict("game", g);
-        if (vr == null) return new Verdict[] {vg};
-        // The thread that was busy says more than the one waiting on it
-        return "waiting".equals(vg.state) && !"waiting".equals(vr.state) ? new Verdict[] {vr, vg} : new Verdict[] {vg, vr};
+        Verdict vg = verdict("game", g), vr = verdict("render", r);
+        Verdict vs = verdict("streamer", ws), vw = verdict("worker", wk);
+        ArrayList<Verdict> busy = new ArrayList<>(4), waiting = new ArrayList<>(2);
+        if (!"waiting".equals(vg.state)) busy.add(vg); else waiting.add(vg);
+        if (vr != null) {
+            if (!"waiting".equals(vr.state)) busy.add(vr); else waiting.add(vr);
+        }
+        if (vs != null && !"waiting".equals(vs.state)) busy.add(vs);
+        if (vw != null && !"waiting".equals(vw.state)) busy.add(vw);
+        busy.addAll(waiting);
+        return busy.toArray(new Verdict[0]);
     }
 
     private static Verdict verdict(String thread, List<StackTraceElement[]> samples) {

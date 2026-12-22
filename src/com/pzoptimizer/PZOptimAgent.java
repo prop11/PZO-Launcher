@@ -652,8 +652,16 @@ public class PZOptimAgent {
                     return AsmSupport.transform(classfileBuffer, loader, "world save repair session", WorldSaveRepair::patchDictionary);
                 if ("zombie/core/skinnedmodel/visual/ItemVisuals".equals(className))
                     return AsmSupport.transform(classfileBuffer, loader, "save repair clothing visuals", WorldSaveRepair::patchVisuals);
-                if ("zombie/iso/objects/IsoDeadBody".equals(className))
-                    return AsmSupport.transform(classfileBuffer, loader, "save repair corpse clothing slots", WorldSaveRepair::patchSaveLoader);
+                if ("zombie/iso/objects/IsoDeadBody".equals(className)) {
+                    byte[] body = AsmSupport.transform(classfileBuffer, loader, "save repair corpse clothing slots", WorldSaveRepair::patchSaveLoader);
+                    if (LaunchOptimization.AHRI_GAME.enabled()) {
+                        byte[] ahriBody = AhriSimPrepPatch.transformDeadBody(classfileBuffer, body, loader);
+                        if (ahriBody != null) body = ahriBody;
+                    }
+                    return body;
+                }
+            } else if (classfileBuffer != null && "zombie/iso/objects/IsoDeadBody".equals(className) && LaunchOptimization.AHRI_GAME.enabled()) {
+                return AhriSimPrepPatch.transformDeadBody(classfileBuffer, classfileBuffer, loader);
             }
             if (className != null && className.startsWith("zombie/iso/worldgen/zombie/ClosestSelectionType$") && classfileBuffer != null) {
                 byte[] v = AsmSupport.transform(classfileBuffer, loader, "zombie density noise", VoronoiFast::patch);
@@ -824,10 +832,30 @@ public class PZOptimAgent {
                         fc = ts;
                     }
                 }
+                if (LaunchOptimization.AHRI_GAME.enabled()) {
+                    byte[] pre = AhriPreDrawChecksPatch.transform(classfileBuffer, fc, loader);
+                    if (pre != null) fc = pre;
+                }
                 return fc;
             }
             if (AhriTreeBatchPatch.TREES.equals(className) && classfileBuffer != null) {
                 return LaunchOptimization.AHRI_TREE_BATCHING.enabled() ? AhriTreeBatchPatch.transform(classfileBuffer, loader) : null;
+            }
+            if (AhriShadowBatchPatch.SHADOWS.equals(className) && classfileBuffer != null) {
+                byte[] out = LaunchOptimization.AHRI_SHADOW_BATCHING.enabled()
+                    ? AhriShadowBatchPatch.transform(classfileBuffer, loader) : null;
+                if (LaunchOptimization.AHRI_GAME.enabled()) {
+                    byte[] prep = AhriShadowPrepPatch.transform(classfileBuffer, out, loader);
+                    if (prep != null) out = prep;
+                }
+                return out;
+            }
+            if (AhriVisPolyPatch.POLYGON_DATA.equals(className) && classfileBuffer != null) {
+                return LaunchOptimization.AHRI_VISPOLY.enabled() ? AhriVisPolyPatch.transform(classfileBuffer, loader) : null;
+            }
+            if (AhriVisPolyPatch.DISPLAY.equals(className) && classfileBuffer != null
+                    && (LaunchOptimization.AHRI_VISPOLY.enabled() || LaunchOptimization.AHRI_SPRITE_SHADER.enabled())) {
+                return AsmSupport.transform(classfileBuffer, loader, "Ahri world buffer cleanup", AhriVisPolyPatch::patchDisplay);
             }
             if ("zombie/core/opengl/VBORenderer".equals(className) && classfileBuffer != null) {
                 byte[] vb = AsmSupport.transform(classfileBuffer, loader, "VBORenderer batch size", RenderBatchPatches::patchVboRenderer);
@@ -1050,6 +1078,10 @@ public class PZOptimAgent {
                     byte[] counted = AhriWorldStatsPatch.transform(classfileBuffer, ring, loader);
                     if (counted != null) ring = counted;
                 }
+                if (LaunchOptimization.AHRI_SPRITE_SHADER.enabled()) {
+                    byte[] spriteShader = AhriSpriteShaderPatch.transform(classfileBuffer, ring, loader);
+                    if (spriteShader != null) ring = spriteShader;
+                }
                 byte[] cleared = AsmSupport.transform(ring != null ? ring : classfileBuffer, loader, "SpriteRenderer draw count clear", ModelDrawCounts::patch);
                 if (cleared != null) PZOLogger.success("[PZO Agent] ASM-patched SpriteRenderer$RingBuffer.render: model draw counts cleared only when used");
                 return cleared != null ? cleared : ring;
@@ -1101,6 +1133,10 @@ public class PZOptimAgent {
                     byte[] plan = DrawPlanPatch.transform(className, classfileBuffer, base, loader);
                     if (plan != null) base = plan;
                 }
+                if (LaunchOptimization.AHRI_GAME.enabled()) {
+                    byte[] farm = AhriSimPrepPatch.transformSquare(classfileBuffer, base, loader);
+                    if (farm != null) base = farm;
+                }
                 return (base != classfileBuffer) ? base : null;
             }
             if ("zombie/vehicles/BaseVehicle".equals(className) && classfileBuffer != null) {
@@ -1118,6 +1154,9 @@ public class PZOptimAgent {
                     current = anim;
                 }
                 return current != classfileBuffer ? current : null;
+            }
+            if (AhriSimPrepPatch.SOUND.equals(className) && classfileBuffer != null && LaunchOptimization.AHRI_GAME.enabled()) {
+                return AhriSimPrepPatch.transformSound(classfileBuffer, loader);
             }
             if ("zombie/characters/IsoZombie".equals(className) && classfileBuffer != null) {
                 byte[] los = BytecodeRedirect.virtualToStatic(classfileBuffer,
@@ -1197,7 +1236,11 @@ public class PZOptimAgent {
                 if (LaunchOptimization.ANIMAL_LOS_INDEX.enabled()) {
                     byte[] reset = AsmSupport.transform(ic != null ? ic : classfileBuffer, loader,
                         "animal LOS world cleanup", AnimalLosIndex::patchCell);
-                    if (reset != null) return reset;
+                    if (reset != null) ic = reset;
+                }
+                if (LaunchOptimization.AHRI_GAME.enabled()) {
+                    byte[] sim = AhriSimPrepPatch.transformCell(classfileBuffer, ic, loader);
+                    if (sim != null) ic = sim;
                 }
                 return ic;
             }
@@ -1593,6 +1636,10 @@ public class PZOptimAgent {
                 byte[] prewarm = AsmSupport.transform(gw != null ? gw : classfileBuffer, loader,
                     "GameWindow body atlas prewarm", BodyAtlasPrewarmPatch::patchWindow);
                 if (prewarm != null) gw = prewarm;
+                if (LaunchOptimization.AHRI_GAME.enabled() && AhriFrameOverlap.enabled) {
+                    byte[] overlap = AhriFrameOverlapPatch.transform(classfileBuffer, gw, loader);
+                    if (overlap != null) gw = overlap;
+                }
                 return gw != null ? gw : classfileBuffer;
             }
             if ("zombie/iso/PlayerCamera".equals(className) && classfileBuffer != null) {
@@ -1884,11 +1931,19 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoGameCharacter.fallenOnKnees/addHole: no crash when an animal lands after a fall");
                     gc = fall;
                 }
+                if (LaunchOptimization.AHRI_GAME.enabled()) {
+                    byte[] nearVeh = AhriSimPrepPatch.transformCharacter(classfileBuffer, gc, loader);
+                    if (nearVeh != null) gc = nearVeh;
+                }
                 return gc;
             }
             if ("zombie/MovingObjectUpdateSchedulerUpdateBucket".equals(className) && classfileBuffer != null) {
                 byte[] b = AsmSupport.transform(classfileBuffer, loader, "UpdateBucket postupdate flush", ActionParallel::patchBucket);
                 if (b != null) ActionParallel.markPatched(ActionParallel.PATCH_BUCKET);
+                if (LaunchOptimization.AHRI_GAME.enabled()) {
+                    byte[] crowd = AhriSimPrepPatch.transformBucket(classfileBuffer, b, loader);
+                    if (crowd != null) b = crowd;
+                }
                 return b;
             }
             if ("zombie/core/skinnedmodel/advancedanimation/AnimState".equals(className) && classfileBuffer != null) {

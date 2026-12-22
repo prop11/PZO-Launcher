@@ -61,14 +61,14 @@ public final class LiveProfiler {
     // Rolling 2 s window for the overlay's breakdown and top mods
     private static long windowStart;
     private static int windowFrames;
-    private static final double[] windowParts = new double[8];
+    private static final double[] windowParts = new double[10];
     private static String windowSnapshot = "";
 
     // Recording
     private static final int MAX_FRAMES = 1 << 20;
     private static float[] recMs = new float[4096];
     private static int recFrames;
-    private static final double[] recParts = new double[8];
+    private static final double[] recParts = new double[10];
     private static double recGcMax;
     // The game's own frame limit when the recording started, for the smart FPS cap analysis
     private static boolean recUncapped;
@@ -183,7 +183,7 @@ public final class LiveProfiler {
     // Frames with a GC pause against the rest, since the last reset
     private static long gcFrames, plainFrames;
     private static double gcFrameMs, plainFrameMs, gcFrameWorst;
-    private static final double[] parts = new double[8];
+    private static final double[] parts = new double[10];
 
     /** End of every main loop iteration (FrameDropDiagnosticEngine.onFrameTick), with the iteration's length. */
     public static void onFrame(long frameNanos) {
@@ -202,7 +202,7 @@ public final class LiveProfiler {
         parts[3] = Math.max(0, (renderNs - luaRenderNs) / 1e6);
         parts[4] = Math.max(0, ms - logicNs / 1e6 - renderNs / 1e6);
         parts[5] = gc;
-        parts[6] = presentMsSinceLast();
+        sampleRenderThread(parts);
         parts[7] = luaChunkNs / 1e6;
 
         ringEnd[ringHead] = now;
@@ -321,22 +321,36 @@ public final class LiveProfiler {
 
     // Collectors and render thread
 
+    /** Pause-only GC MXBeans (leaves out concurrent cycle beans like Shenandoah/ZGC Cycles). */
+    static GarbageCollectorMXBean[] pauseGcBeans() {
+        GarbageCollectorMXBean[] beans = pauseBeans;
+        if (beans != null) return beans;
+        List<GarbageCollectorMXBean> all = ManagementFactory.getGarbageCollectorMXBeans();
+        List<GarbageCollectorMXBean> keep = new ArrayList<>();
+        for (GarbageCollectorMXBean b : all) {
+            String n = b.getName();
+            boolean concurrent = n.contains("Concurrent") || n.contains("Cycles");
+            if (!concurrent && (n.contains("Pause") || n.contains("Young") || n.contains("Old") || n.contains("Mixed")
+                    || n.contains("Copy") || n.contains("MarkSweep") || n.contains("Scavenge"))) {
+                keep.add(b);
+            }
+        }
+        if (keep.isEmpty()) {
+            for (GarbageCollectorMXBean b : all) {
+                String n = b.getName();
+                if (!n.contains("Concurrent") && !n.contains("Cycles")) keep.add(b);
+            }
+        }
+        if (keep.isEmpty()) keep.addAll(all);
+        beans = keep.toArray(new GarbageCollectorMXBean[0]);
+        pauseBeans = beans;
+        return beans;
+    }
+
     private static double gcPauseMsSinceLast() {
         try {
-            if (pauseBeans == null) {
-                List<GarbageCollectorMXBean> keep = new ArrayList<>();
-                for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) {
-                    String n = b.getName();
-                    boolean concurrent = n.contains("Concurrent") || n.contains("Cycles");
-                    if (!concurrent && (n.contains("Pause") || n.contains("Young") || n.contains("Old") || n.contains("Mixed")
-                            || n.contains("Copy") || n.contains("MarkSweep") || n.contains("Scavenge"))) {
-                        keep.add(b);
-                    }
-                }
-                pauseBeans = keep.toArray(new GarbageCollectorMXBean[0]);
-            }
             long total = 0;
-            for (GarbageCollectorMXBean b : pauseBeans) total += Math.max(0, b.getCollectionTime());
+            for (GarbageCollectorMXBean b : pauseGcBeans()) total += Math.max(0, b.getCollectionTime());
             long prev = gcLastMs;
             gcLastMs = total;
             return prev < 0 ? 0 : total - prev;
@@ -345,14 +359,21 @@ public final class LiveProfiler {
         }
     }
 
-    private static long presentSeenNs, presentSeenCount;
+    private static long rtPresentNs, rtPresentCount, rtSubmitNs, rtWaitNs, rtSubmitCount;
+    private static final long[] rtSnap = new long[5];
 
-    private static double presentMsSinceLast() {
-        long sum = GpuFrameTimer.presentTotalNs, count = GpuFrameTimer.presentCount;
-        long dn = sum - presentSeenNs, dc = count - presentSeenCount;
-        presentSeenNs = sum;
-        presentSeenCount = count;
-        return dc > 0 ? dn / 1e6 / dc : 0;
+    private static void sampleRenderThread(double[] out) {
+        GpuFrameTimer.snapshotLive(rtSnap);
+        long dp = rtSnap[0] - rtPresentNs, dpc = rtSnap[1] - rtPresentCount;
+        long ds = rtSnap[2] - rtSubmitNs, dw = rtSnap[3] - rtWaitNs, dsc = rtSnap[4] - rtSubmitCount;
+        rtPresentNs = rtSnap[0];
+        rtPresentCount = rtSnap[1];
+        rtSubmitNs = rtSnap[2];
+        rtWaitNs = rtSnap[3];
+        rtSubmitCount = rtSnap[4];
+        out[6] = dpc > 0 ? dp / 1e6 / dpc : 0;
+        out[8] = dsc > 0 ? ds / 1e6 / dsc : 0;
+        out[9] = dsc > 0 ? dw / 1e6 / dsc : 0;
     }
 
     // Windows, recording, reports
@@ -443,7 +464,7 @@ public final class LiveProfiler {
             inLogic = inRender = false;
             gcLastMs = -1;
             gcPauseMsSinceLast();
-            presentMsSinceLast();
+            sampleRenderThread(parts);
             windowStart = System.nanoTime();
             windowFrames = 0;
             Arrays.fill(windowParts, 0);
@@ -636,11 +657,14 @@ public final class LiveProfiler {
                 }
                 ProfilerExport.writeLive(w, live);
             }
-            File json = new File(dir, "profile_" + stamp + ".json"), folded = new File(dir, "profile_" + stamp + ".folded");
+            File json = new File(dir, "profile_" + stamp + ".json");
+            File folded = new File(dir, "profile_" + stamp + ".folded");
+            File javaFolded = new File(dir, "profile_" + stamp + ".java.folded");
             ProfilerExport.writeJson(json, report, live);
-            // Flame graph of the Lua samples, when there are any (open in speedscope.app or flamegraph.pl)
+            // Flame graphs of the Lua and Java samples, when there are any (open in speedscope.app or flamegraph.pl)
             ProfilerSampler.writeFolded(folded);
-            ProfilerHtml.write(new File(dir, "profile_" + stamp + ".html"), json, folded);
+            ProfilerSampler.writeJavaFolded(javaFolded);
+            ProfilerHtml.write(new File(dir, "profile_" + stamp + ".html"), json, folded, javaFolded);
             lastExport = out.getAbsolutePath();
             return lastExport;
         } catch (Throwable t) {
@@ -655,6 +679,11 @@ public final class LiveProfiler {
         for (String tab : new String[] {"overview", "mods:all", "handlers:all:total::", "events:all", "spikes", "errors", "loading",
                 "net", "memory:all", "system", "java", "cost", "stutters", "problems", "overrides", "controls"}) {
             m.put(tab, tabText(tab));
+        }
+        if (BlackBox.count() > 0) {
+            StringBuilder det = new StringBuilder(4096);
+            BlackBox.exportDetails(det, 5);
+            if (det.length() > 0) m.put("stutter_details", det.toString());
         }
         return m;
     }
@@ -687,9 +716,10 @@ public final class LiveProfiler {
                     "%s s, %s frames: %s FPS average, 1%% low %s FPS, 99th percentile %s ms, worst %s ms, %s frames over 33 ms, GC pauses %s ms in total (longest %s ms)",
                     c[7], c[6], c[1], c[2], c[3], c[4], c[5], c[8], c[9]));
                 case "B" -> {
+                    String rtExtra = c.length > 10 ? String.format(Locale.ROOT, " (submit %s ms, wait %s ms)", c[9], c[10]) : "";
                     w.println(String.format(Locale.ROOT,
-                        "Per frame: update %s ms, chunk streaming %s ms (of which other mods' map-load scripts %s ms), Lua %s ms, render %s ms, other/waiting %s ms, GC %s ms; render thread present %s ms",
-                        c[1], c[2], c.length > 8 ? c[8] : "?", c[3], c[4], c[5], c[6], c[7]));
+                        "Per frame: update %s ms, chunk streaming %s ms (of which other mods' map-load scripts %s ms), Lua %s ms, render %s ms, other/waiting %s ms, GC %s ms; render thread present %s ms%s",
+                        c[1], c[2], c.length > 8 ? c[8] : "?", c[3], c[4], c[5], c[6], c[7], rtExtra));
                     w.println(MapLoadScriptPacer.summary());
                     w.println(ShaderPatchHost.summary());
                 }
@@ -783,6 +813,10 @@ public final class LiveProfiler {
                     else ProfilerSampler.end(ProfilerSampler.WINDOW);
                     return Boolean.TRUE;
                 }
+                case "showAhri" -> {
+                    ProfilerSampler.showAhri = Boolean.TRUE.equals(arg);
+                    return Boolean.TRUE;
+                }
                 // A dedicated server draws no frames; its Lua sends one per OnTick while an admin watches remotely
                 case "serverTick" -> {
                     long now = System.nanoTime();
@@ -830,7 +864,8 @@ public final class LiveProfiler {
                 case "flags" -> {
                     return (LuaCost.paused() ? "paused " : "") + (LuaCost.allocs ? "allocs " : "") + (recording ? "recording " : "")
                         + (ProfilerSampler.running() ? "sampling " : "") + (LuaGlobalsScan.running() ? "scanning " : "")
-                        + (BlackBox.on ? "blackbox " : "") + (HandlerControl.any ? "controls " : "");
+                        + (BlackBox.on ? "blackbox " : "") + (HandlerControl.any ? "controls " : "")
+                        + (ProfilerSampler.showAhri ? "showAhri " : "");
                 }
                 default -> {
                     return Boolean.FALSE;

@@ -80,6 +80,54 @@ public final class ModDrawLists {
         return s == null || main != owner || main.stateUi.active != ownerUi ? main.getActiveState() : s;
     }
 
+    /** True while a mod drawing stretch is open on the game thread. */
+    public static boolean isOpen() {
+        return open != null;
+    }
+
+    /** Hash of the carried draw state fields that persist across draws in a sprite list. */
+    public static long carriedStamp(GenericSpriteRenderState s) {
+        if (Fields.CARRIED == null || s == null) return 0L;
+        long h = System.identityHashCode(s.defaultStyle) * 0x9E3779B97F4A7C15L;
+        for (VarHandle vh : Fields.CARRIED) {
+            Object v = vh.get(s);
+            h = (h ^ (v == null ? 0 : (v instanceof Number ? v.hashCode() : System.identityHashCode(v)))) * 0x9E3779B97F4A7C15L;
+        }
+        return h;
+    }
+
+    /**
+     * Appends draws [from, from + count) from a worker buffer into target by swapping TextureDraw slots in place.
+     * Preserves unique ownership of every TextureDraw across all lists and keeps target's liveSprites consistent.
+     */
+    public static int spliceRange(GenericSpriteRenderState target, GenericSpriteRenderState src, int from, int count) {
+        if (count <= 0) return 0;
+        if (Fields.LIVE == null) return -1;
+        int dst = target.numSprites;
+        int end = dst + count;
+        if (end > target.sprite.length) {
+            int length = end * 3 / 2 + 1;
+            target.sprite = Arrays.copyOf(target.sprite, length);
+            target.style = Arrays.copyOf(target.style, length);
+        }
+        TextureDraw[] dstSprites = target.sprite;
+        Style[] dstStyles = target.style;
+        TextureDraw[] srcSprites = src.sprite;
+        Style[] srcStyles = src.style;
+        for (int i = 0; i < count; i++) {
+            int di = dst + i;
+            int si = from + i;
+            TextureDraw spareDraw = dstSprites[di];
+            dstSprites[di] = srcSprites[si];
+            dstStyles[di] = srcStyles[si];
+            srcSprites[si] = spareDraw;
+            srcStyles[si] = null;
+        }
+        target.numSprites = end;
+        if ((int) Fields.LIVE.get(target) < end) Fields.LIVE.set(target, end);
+        return count;
+    }
+
     /** Head of SpriteRenderer.prePopulating. */
     public static void frameStart(Object renderer) {
         // A frame that was started but never handed over still has to give its lists back before the clear

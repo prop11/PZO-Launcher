@@ -16,6 +16,7 @@ final class ProfilerExport {
     private ProfilerExport() {}
 
     private static final Map<String, String[]> COLUMNS = new HashMap<>();
+    private static final Map<String, String[]> REC_COLUMNS = new HashMap<>();
     private static final Map<String, String> TITLES = new HashMap<>();
 
     private static void row(String tag, String title, String... cols) {
@@ -23,9 +24,14 @@ final class ProfilerExport {
         TITLES.put(tag, title);
     }
 
+    private static void recRow(String tag, String... cols) {
+        REC_COLUMNS.put(tag, cols);
+    }
+
     static {
         row("S", "Frames, last 10 s", "fps", "low1_fps", "p99_ms", "worst_ms", "frames_over_33ms", "frames");
-        row("B", "Average frame, last 2 s (ms)", "update", "chunks", "lua", "render", "other", "gc", "present", "lua_in_chunks");
+        row("B", "Average frame, last 2 s (ms)", "update", "chunks", "lua", "render", "other", "gc", "present", "lua_in_chunks",
+            "render_submit", "render_wait");
         row("O", "Overview", "lua_ms_per_frame", "profiler_cost_ms", "window_cost_ms", "top_mod", "top_mod_ms", "paused", "allocs",
             "errors", "spikes", "untimed_calls");
         row("W", "Frame time per second, last minute", "seconds_ago", "avg_ms", "max_ms");
@@ -60,7 +66,14 @@ final class ProfilerExport {
         row("VP", "Vehicle physics by activity", "activity", "updates", "substeps", "total_ms", "avg_ms", "max_ms");
         row("BB", "Stutter recorder", "on", "auto_ms", "seconds_held");
         row("K", "Stutter captures", "id", "manual", "seconds_ago", "frames", "worst_ms", "top_mod", "top_script", "top_ms", "gc_ms",
-            "chunks_ms");
+            "chunks_ms", "biggest_part", "biggest_part_ms", "stall_thread", "stall_state", "stall_share_pct", "stall_owner", "stall_where");
+        row("FD", "Stutter worst frame", "frame", "ms", "update", "chunks", "lua", "render", "other", "gc", "calls", "lua_ms",
+            "capture_id", "manual");
+        row("ST", "Stall thread verdict", "thread", "state", "share_pct", "samples", "owner", "where");
+        row("SF", "Stall stack frame", "thread", "frame");
+        row("CT", "Stutter frame top Lua", "mod", "event_or_caller", "kind", "script", "own_ms", "calls", "max_ms");
+        row("CL", "Stutter frame timeline", "start_us", "len_us", "depth", "mod", "event_or_caller", "script");
+        row("FR", "Stutter frame strip", "frame", "ms");
         row("PD", "Added to an event more than once", "event", "mod", "script", "times", "same_closure");
         row("PG", "Event handlers that keep growing", "event", "at_start", "now", "minutes", "top_mod", "top_mod_added");
         row("PS", "Event storms", "event", "most_in_one_frame", "seconds_ago", "frames_over");
@@ -73,6 +86,14 @@ final class ProfilerExport {
         row("OV", "Override chains", "id", "function", "layers", "mods", "outer_ms_per_frame");
         row("OL", "Override layers", "chain", "layer", "mod", "script", "incl_pct", "own_pct");
         row("HC", "Throttled scripts", "key", "every_nth_frame", "mute_seconds_left", "skipped", "ran");
+
+        // Recording report uses distinct layouts for S, C, K, T, F, M and H
+        recRow("S", "fps", "low1_fps", "p99_ms", "worst_ms", "frames_over_33ms", "frames", "seconds", "gc_total_ms", "gc_max_ms");
+        recRow("C", "zombies_avg", "zombies_max", "animals_avg", "animals_max", "driving_pct", "raining_pct", "heap_peak_pct", "heap_max_mb");
+        recRow("K", "cap_fps", "steady_fps", "median_fps", "hitches", "hitch_seconds", "refresh_hz", "game_limit", "result");
+        recRow("F", "at_s", "ms", "update", "chunks", "lua", "render", "other", "gc", "saving", "top_lua_ms", "top_lua", "lua_in_chunks");
+        recRow("M", "mod", "ms_per_frame", "slow1_pct", "calls", "top_handler", "kb_per_frame");
+        recRow("H", "mod", "event_or_caller", "script", "ms_per_frame", "slow1_pct", "calls", "kind", "max_ms", "kb_per_frame");
     }
 
     // Sections that are mostly long histories: kept in the JSON, left out of the .txt
@@ -143,7 +164,7 @@ final class ProfilerExport {
             w.print(",\"hardware\":");
             str(w, HardwareProbe.getSummary());
             w.print(",\"recording\":");
-            rows(w, report);
+            rows(w, report, true);
             w.print(",\"live\":{");
             boolean first = true;
             for (Map.Entry<String, String> e : live.entrySet()) {
@@ -151,7 +172,7 @@ final class ProfilerExport {
                 first = false;
                 str(w, e.getKey());
                 w.print(':');
-                rows(w, e.getValue());
+                rows(w, e.getValue(), false);
             }
             w.println("}}");
         } catch (Throwable t) {
@@ -159,8 +180,8 @@ final class ProfilerExport {
         }
     }
 
-    // Rows as a list of objects named by COLUMNS; unknown rows as a list of strings
-    private static void rows(PrintWriter w, String text) {
+    // Rows as a list of objects named by REC_COLUMNS / COLUMNS; unknown rows as a list of values
+    private static void rows(PrintWriter w, String text, boolean recording) {
         w.print('[');
         boolean first = true;
         for (String line : text.split("\n")) {
@@ -168,9 +189,20 @@ final class ProfilerExport {
             String[] c = line.split("\t", -1);
             if (!first) w.print(',');
             first = false;
-            String[] cols = COLUMNS.get(c[0]);
             w.print("{\"row\":");
             str(w, c[0]);
+            if (recording && "T".equals(c[0]) && c.length > 1) {
+                w.print(",\"seconds\":");
+                value(w, c[1]);
+                w.print(",\"slices\":[");
+                for (int i = 2; i < c.length; i++) {
+                    if (i > 2) w.print(',');
+                    value(w, c[i]);
+                }
+                w.print("]}");
+                continue;
+            }
+            String[] cols = recording ? REC_COLUMNS.getOrDefault(c[0], COLUMNS.get(c[0])) : COLUMNS.get(c[0]);
             if (cols == null || (cols.length > 0 && cols[cols.length - 1].endsWith("..."))) {
                 w.print(",\"values\":[");
                 for (int i = 1; i < c.length; i++) {

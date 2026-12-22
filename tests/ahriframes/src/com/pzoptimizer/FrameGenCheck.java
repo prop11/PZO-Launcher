@@ -9,6 +9,7 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL14C;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL20C;
 import org.lwjgl.opengl.GL30C;
@@ -38,7 +39,9 @@ final class FrameGenCheck {
             GLFW.glfwMakeContextCurrent(window);
             Display.capabilities = GL.createCapabilities();
             scenes();
+            denseCrowdCapacity();
             path(window);
+            compatibility(window);
         } catch (Throwable t) {
             t.printStackTrace(System.out);
             failures++;
@@ -577,5 +580,135 @@ final class FrameGenCheck {
         check(score > FLOOR && got.getInt((40 * W + 50) * 4) == 0xffff00ff, String.format("the made frame shows the world half a frame on under the current UI (%.1f dB)", score));
         errors += GL11C.glGetError();
         check(errors == 0, "no OpenGL error on the whole path (" + errors + ")");
+    }
+
+    // Stage 4 compatibility edge cases: live resize, screenshot GL_READ_BUFFER, custom blend equation,
+    // offscreen FBO / size mismatch skip, and split-screen view layout transitions.
+    private static void compatibility(long window) throws Exception {
+        long skippedBefore = AhriComposition.skipped;
+        // 1. Offscreen FBO (TextureFBO.lastID != 0) skips cleanly and clears history
+        zombie.core.textures.TextureFBO.lastID = 99;
+        AhriFrame f = frame(1, 0, true, false);
+        f.number = 500;
+        AhriComposition.openLayer(f);
+        zombie.core.textures.TextureFBO.lastID = 0;
+        check(AhriComposition.skipped == skippedBefore + 1 && !AhriComposition.ready(2),
+            "offscreen FBO skips composition and clears frame history");
+
+        // 2. Size mismatch (e.g. FSR / window size disagrees with framebuffer) skips cleanly
+        set(Core.class, "width", W - 16);
+        AhriComposition.openLayer(f);
+        set(Core.class, "width", W);
+        check(AhriComposition.skipped == skippedBefore + 2 && !AhriComposition.ready(2),
+            "framebuffer/screen size mismatch skips composition cleanly");
+
+        // 3. Screenshot left GL_READ_BUFFER on GL_FRONT + custom GL_MAX blend equation before UI composite
+        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, 0);
+        GL11C.glViewport(0, 0, W, H);
+        GL11C.glClearColor(0.2f, 0.4f, 0.6f, 1f);
+        GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT);
+        GL11C.glReadBuffer(GL11C.GL_FRONT);
+        AhriFrame f1 = frame(1, 0, true, false);
+        f1.number = 501;
+        AhriComposition.openLayer(f1);
+        GL11C.glEnable(GL11C.GL_SCISSOR_TEST);
+        GL11C.glScissor(10, 10, 40, 40);
+        GL11C.glClearColor(0f, 1f, 0f, 1f);
+        GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT);
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        GL14C.glBlendEquation(GL14C.GL_MAX);
+        AhriComposition.beforeSwap();
+        int readAfter = GL11C.glGetInteger(GL11C.GL_READ_BUFFER);
+        int eqAfter = GL11C.glGetInteger(org.lwjgl.opengl.GL20C.GL_BLEND_EQUATION_RGB);
+        GL11C.glReadBuffer(GL11C.GL_BACK);
+        GL14C.glBlendEquation(GL14C.GL_FUNC_ADD);
+        check(readAfter == GL11C.GL_FRONT,
+            "openLayer preserves GL_FRONT read buffer left by screenshots");
+        ByteBuffer px = MemoryUtil.memAlloc(4);
+        GL11C.glReadPixels(20, 20, 1, 1, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, px);
+        int uiPixel = px.getInt(0);
+        MemoryUtil.memFree(px);
+        check(uiPixel == 0xff00ff00 && eqAfter == GL14C.GL_MAX,
+            "UI composite resists custom blend equation and restores it (pixel=0x" + Integer.toHexString(uiPixel) + ")");
+
+        // 4. Split-screen view layout change invalidates history until two matching split-screen frames arrive
+        AhriFrame sp1 = frame(2, 0, true, false);
+        sp1.number = 502;
+        AhriComposition.openLayer(sp1);
+        AhriComposition.beforeSwap();
+        check(!AhriComposition.ready(2), "1p -> 2p split-screen transition rejects mismatched history");
+        AhriFrame sp2 = frame(2, 1, true, false);
+        sp2.number = 503;
+        AhriComposition.openLayer(sp2);
+        AhriComposition.beforeSwap();
+        check(AhriComposition.ready(2), "two consecutive 2p split-screen frames re-enable composition history");
+
+        // 5. Live window resize reallocates targets cleanly and restores composition
+        int w2 = 480, h2 = 270;
+        GLFW.glfwSetWindowSize(window, w2, h2);
+        set(Core.class, "width", w2);
+        set(Core.class, "height", h2);
+        set(Display.class, "displayFramebufferWidth", w2);
+        set(Display.class, "displayFramebufferHeight", h2);
+        AhriFrame r1 = frame(1, 0, true, false);
+        r1.width[0] = w2; r1.height[0] = h2; r1.number = 504;
+        AhriComposition.openLayer(r1);
+        AhriComposition.beforeSwap();
+        check(AhriComposition.width() == w2 && AhriComposition.height() == h2 && !AhriComposition.ready(2),
+            "live window resize reallocates composition targets and resets history");
+        AhriFrame r2 = frame(1, 1, true, false);
+        r2.width[0] = w2; r2.height[0] = h2; r2.number = 505;
+        AhriComposition.openLayer(r2);
+        AhriComposition.beforeSwap();
+        check(AhriComposition.ready(2), "composition resumes cleanly after live resize");
+        int err = GL11C.glGetError();
+        check(err == 0, "no OpenGL error in Stage 4 compatibility checks (" + err + ")");
+    }
+
+    private static void denseCrowdCapacity() {
+        // Verify GL_R16I motion maps track >254 simultaneous movers cleanly (320 moving characters across the view)
+        AhriFrame a = new AhriFrame(), b = new AhriFrame(), to = new AhriFrame();
+        a.players = b.players = to.players = 1;
+        a.width[0] = b.width[0] = to.width[0] = W;
+        a.height[0] = b.height[0] = to.height[0] = H;
+        a.zoom[0] = b.zoom[0] = to.zoom[0] = 1f;
+        for (int i = 0; i < 320; i++) {
+            float x = 24f + (i % 32) * 18f;
+            float y = 24f + (i / 32) * 32f;
+            a.add(i + 1, AhriFrame.CHARACTER, x, y);
+            b.add(i + 1, AhriFrame.CHARACTER, x + 4f, y + 2f);
+            to.add(i + 1, AhriFrame.CHARACTER, x + 6f, y + 3f);
+        }
+        int texA = solidTexture(W, H, 0xff284028), texB = solidTexture(W, H, 0xff284028);
+        int outTex = solidTexture(W, H, 0xff000000);
+        int fbo = GL30C.glGenFramebuffers();
+        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, fbo);
+        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0, GL11C.GL_TEXTURE_2D, outTex, 0);
+        try {
+            AhriInterpolator interp = new AhriInterpolator();
+            interp.ahead(texA, a, texB, b, to, W, H);
+            int err = GL11C.glGetError();
+            check(interp.moversUsed == 320 && err == 0,
+                "GL_R16I motion maps track 320 simultaneous movers above old 254 cap (used=" + interp.moversUsed + ", err=" + err + ")");
+        } finally {
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, 0);
+            GL30C.glDeleteFramebuffers(fbo);
+            GL11C.glDeleteTextures(texA);
+            GL11C.glDeleteTextures(texB);
+            GL11C.glDeleteTextures(outTex);
+        }
+    }
+
+    private static int solidTexture(int w, int h, int abgr) {
+        int id = GL11C.glGenTextures();
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, id);
+        ByteBuffer buf = MemoryUtil.memAlloc(w * h * 4);
+        for (int i = 0; i < w * h; i++) buf.putInt(abgr);
+        buf.flip();
+        GL11C.glTexImage2D(GL11C.GL_TEXTURE_2D, 0, GL11C.GL_RGBA8, w, h, 0, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, buf);
+        MemoryUtil.memFree(buf);
+        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR);
+        GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_LINEAR);
+        return id;
     }
 }

@@ -163,6 +163,10 @@ public final class FrameWorkers {
     private static final AtomicInteger backgroundRunning = new AtomicInteger();
     private static volatile Worker[] workers;
 
+    static Worker[] workers() {
+        return workers;
+    }
+
     private FrameWorkers() {}
 
     // Counted in real cores, not hyperthreads. The game thread works on every batch too and the render thread

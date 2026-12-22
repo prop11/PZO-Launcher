@@ -42,6 +42,7 @@ public final class AnimalLosIndex {
 
     public static void worldClosed() {
         snapshots.remove();
+        AhriSimPrep.clearCaches();
     }
 
     static boolean patchCell(ClassNode node) {
@@ -62,6 +63,11 @@ public final class AnimalLosIndex {
         } catch (RuntimeException | ReflectiveOperationException unavailable) {
             PZOLogger.warn("[Animal LOS index] HashSet revision unavailable: " + unavailable);
         }
+    }
+
+    static int hashSetModCount(Set<?> objects) {
+        if (revision == null || objects == null || objects.getClass() != HashSet.class) return Integer.MIN_VALUE;
+        return (int) revision.get(map.get(objects));
     }
 
     public static Iterator<IsoMovingObject> candidates(Set<IsoMovingObject> objects, IsoAnimal animal) {

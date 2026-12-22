@@ -35,6 +35,12 @@ public final class ModApi {
 
     private ModApi() {}
 
+    /** Shared by Lua and render-thread extension effects that depend on Ahri's model pass. */
+    public static String ahriState() {
+        if (!LaunchOptimization.AHRI_OPAQUE_MODELS.enabled()) return AhriCrashGuard.isHeld() ? "held" : "off";
+        return AhriOpaqueModelPatch.refused ? "unsupported" : AhriOpaqueModelPass.state();
+    }
+
     /** PZOEngine.modApi(op, a, b, c) from the Lua PZOApi. */
     static Object dispatch(String op, Object a, Object b, Object c) {
         switch (op) {
@@ -127,8 +133,7 @@ public final class ModApi {
                 return a instanceof String action ? WorldSaveRepair.menu(action, b) : Boolean.FALSE;
             // off (card off), held (Ahri recovery active), unsupported (not a build it knows), active, failed (stock drawing for this session), waiting (3D view)
             case "ahri":
-                if (!LaunchOptimization.AHRI_OPAQUE_MODELS.enabled()) return AhriCrashGuard.isHeld() ? "held" : "off";
-                return AhriOpaqueModelPatch.refused ? "unsupported" : AhriOpaqueModelPass.state();
+                return ahriState();
             case "viewpoint":
                 if (!ViewpointStanddownGovernor.isViewpointDetected()) return "detected=0;ownView=0";
                 return "detected=1;ownView=" + (ViewpointStanddownGovernor.isOwnViewActive() ? 1 : 0);

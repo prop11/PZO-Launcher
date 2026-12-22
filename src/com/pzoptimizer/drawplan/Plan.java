@@ -33,6 +33,23 @@ final class Plan {
    int nObj;
    Object[] objs = new Object[64];
    boolean[] tree = new boolean[64];
+   TileParallel.TileDrawBuffer drawBuf;
+   int[] objBufStart;
+   int[] objBufCount;
+   TileReplay.Entry[] objBufEntry;
+   boolean hasWorkerDraws;
+
+   void ensureDrawSlots(int needed) {
+      if (this.objBufStart == null || this.objBufStart.length < needed) {
+         int cap = Math.max(needed, this.objBufStart == null ? 64 : this.objBufStart.length * 2);
+         this.objBufStart = new int[cap];
+         this.objBufCount = new int[cap];
+         this.objBufEntry = new TileReplay.Entry[cap];
+      } else {
+         Arrays.fill(this.objBufCount, 0, needed, 0);
+         Arrays.fill(this.objBufEntry, 0, needed, null);
+      }
+   }
 
    void reset(Object var1) {
       this.chunk = var1;
@@ -41,6 +58,7 @@ final class Plan {
       this.nLev = 0;
       this.nSq = 0;
       this.nObj = 0;
+      TileParallel.clearSlots(this);
    }
 
    void release() {
@@ -62,6 +80,7 @@ final class Plan {
       this.done = false;
       this.nSq = 0;
       this.nObj = 0;
+      TileParallel.clearSlots(this);
       this.nLev = 0;
    }
 
@@ -334,6 +353,7 @@ final class Plan {
             }
          }
 
+         TileParallel.recordChunk(this, player);
          this.buildNs = System.nanoTime() - started;
          this.done = true;
       }

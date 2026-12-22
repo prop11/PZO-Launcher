@@ -178,13 +178,14 @@ public final class BakePass {
         int depthId = rc.depth.getID(), w = rc.tex.getWidthHW(), h = rc.tex.getHeightHW();
         if (depthId <= 0 || w <= 0 || h <= 0) return;
         int min = rc.getMinLevel(), top = rc.getTopLevel();
+        int base = zombie.iso.fboRenderChunk.FBORenderLevels.calculateMinLevel(min);
         boolean hasScorchPass = false, hasOtherPass = false;
         for (int i = 0; i < programs.length; i++) {
             if (programs[i] == 0) continue;
             if (locScorch[i] >= 0) hasScorchPass = true;
             else hasOtherPass = true;
         }
-        boolean hasScorch = hasScorchPass && Scorch.around(rc.chunk.wx, rc.chunk.wy, min, top, scorchBuf);
+        boolean hasScorch = hasScorchPass && Scorch.around(rc.chunk.wx, rc.chunk.wy, base, top, scorchBuf);
         if (!hasOtherPass && !hasScorch) return;
         zombie.core.textures.IGLFramebufferObject funcs = zombie.core.textures.TextureFBO.getFuncs();
         int prevProgram = GlGet.integer(GL20.GL_CURRENT_PROGRAM);
@@ -207,7 +208,7 @@ public final class BakePass {
             GL11.glViewport(0, 0, w, h);
             GL30.glBindVertexArray(emptyVao);
             float scale = rc.highRes ? 2f : 1f;
-            float topOffset = 192f * (top - min + 1) + zombie.iso.fboRenderChunk.FBORenderLevels.extraHeightForJumboTrees(min, top);
+            float topOffset = 192f * (top - base + 1) + zombie.iso.fboRenderChunk.FBORenderLevels.extraHeightForJumboTrees(min, top);
             int timer = GpuTimer.bakeBegin();
             for (int i = 0; i < programs.length; i++) {
                 if (programs[i] == 0) continue;
@@ -215,7 +216,7 @@ public final class BakePass {
                 GL20.glUseProgram(programs[i]);
                 if (locDepth[i] >= 0) GL20.glUniform1i(locDepth[i], 6);
                 if (locSize[i] >= 0) GL20.glUniform4f(locSize[i], w, h, scale, rc.w / scale);
-                if (locChunk[i] >= 0) GL20.glUniform4f(locChunk[i], rc.chunk.wx * 8, rc.chunk.wy * 8, min, topOffset);
+                if (locChunk[i] >= 0) GL20.glUniform4f(locChunk[i], rc.chunk.wx * 8, rc.chunk.wy * 8, base, topOffset);
                 if (locWorld[i] >= 0) GL20.glUniform4f(locWorld[i], ageDays, 0f, 0f, 0f);
                 if (locScorch[i] >= 0) {
                     scorchFb.clear();

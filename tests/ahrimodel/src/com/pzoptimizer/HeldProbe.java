@@ -154,18 +154,20 @@ final class HeldProbe {
         }
         try {
             int client = GL11C.glGetInteger(GL11.GL_CLIENT_ATTRIB_STACK_DEPTH), attributes = GL11C.glGetInteger(GL11.GL_ATTRIB_STACK_DEPTH);
-            Result each = frame(slots, -1, true, framePalette);
-            Result held = frame(slots, -1, false, framePalette);
+            Result stock = frame(slots, -1, true, framePalette, true);
+            Result each = frame(slots, -1, true, framePalette, false);
+            Result held = frame(slots, -1, false, framePalette, false);
             OpaqueProbe.require(each.slots == 0 && held.slots == slots.size() && held.batches == 1,
                 which + "expected one batch over " + slots.size() + " zombies: " + held.batches + " over " + held.slots);
+            same(which + "mixed slot vs stock", stock, each);
             same(which + "whole horde", each, held);
             int lit = 0;
             for (int i = 0; i < held.color.length; i += 4) if ((held.color[i] | held.color[i + 1] | held.color[i + 2]) != 0) lit++;
             OpaqueProbe.require(lit > 60, which + "horde hardly drew: " + lit + " pixels");
 
             // Another draw after the fourth zombie splits the batch, and finds the state a character leaves
-            each = frame(slots, 4, true, framePalette);
-            held = frame(slots, 4, false, framePalette);
+            each = frame(slots, 4, true, framePalette, false);
+            held = frame(slots, 4, false, framePalette, false);
             OpaqueProbe.require(held.batches == 2, which + "batch not split by another draw: " + held.batches);
             same(which + "split horde", each, held);
 
@@ -206,12 +208,13 @@ final class HeldProbe {
         }
     }
 
-    private static Result frame(List<ModelSlotRenderData> slots, int split, boolean perSlot, boolean framePalette) throws Exception {
+    private static Result frame(List<ModelSlotRenderData> slots, int split, boolean perSlot, boolean framePalette, boolean stock) throws Exception {
         long batches = counter("batchCount"), joined = counter("slotCount");
         GLStateRenderThread.restore();
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
         GL11C.glDisable(GL11C.GL_CULL_FACE);
         GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT | GL11C.GL_DEPTH_BUFFER_BIT);
+        AhriBenchSwitches.stockModels = stock;
         AhriBenchSwitches.slotBatches = perSlot;
         if (framePalette) {
             ZombieFramePalette.begin();
@@ -234,6 +237,7 @@ final class HeldProbe {
             AhriOpaqueModelPass.endRuns();
             snapshot(state);
         } finally {
+            AhriBenchSwitches.stockModels = false;
             AhriBenchSwitches.slotBatches = false;
             if (framePalette) ZombieFramePalette.finish();
         }
@@ -362,8 +366,21 @@ final class HeldProbe {
         set(shader, "name", "basicEffect");
         set(shader, "isStatic", rigid);
         set(shader, "shaderProgram", linked);
+        set(shader, "floatBuffer2", org.lwjgl.BufferUtils.createFloatBuffer(16));
+        set(linked, "name", "basicEffect");
+        set(linked, "isStatic", rigid);
         set(linked, "onCompiledListeners", new ArrayList<>());
+        set(linked, "uniformsByName", new java.util.HashMap<>());
+        set(linked, "uvScaleUniforms", new int[10]);
+        set(linked, "modelView", new Matrix4f());
+        set(linked, "projection", new Matrix4f());
         set(linked, "shaderId", program);
+        var onSuccess = ShaderProgram.class.getDeclaredMethod("onCompileSuccess");
+        onSuccess.setAccessible(true);
+        onSuccess.invoke(linked);
+        var shaderSuccess = Shader.class.getDeclaredMethod("onProgramCompiled", ShaderProgram.class);
+        shaderSuccess.setAccessible(true);
+        shaderSuccess.invoke(shader, linked);
         OpaqueProbe.require(linked.isCompiled() && linked.getShaderID() == program, "probe program not in place");
         return shader;
     }

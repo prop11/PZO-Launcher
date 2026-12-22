@@ -357,6 +357,7 @@ public final class PzoeExtension implements Extension {
             // Per-Pixel Lighting card: the lighting code is always in the chunk shader, this says whether to use it
             case "pixelLight":
                 PixelLight.lightWanted = Boolean.TRUE.equals(a);
+                if (b instanceof Number n) PixelLight.lightQuality = Math.max(1, Math.min(4, n.intValue()));
                 return Boolean.TRUE;
             // One of the chunk shader's card strengths (index into PZOTune0..2, value)
             case "tune":

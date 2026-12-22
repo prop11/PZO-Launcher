@@ -209,6 +209,15 @@ public final class AhriWorldStats {
         // Without the benchmark there's nowhere else to read the model counters during a play session
         if (AhriOpaqueModelPass.diagnostics) PZOLogger.info("[Ahri] Model counters so far: " + AhriOpaqueModelPass.diagnosticJson());
         if (LaunchOptimization.AHRI_TREE_BATCHING.enabled()) PZOLogger.info("[Ahri] Tree batching so far: " + AhriTreeBatch.diagnosticJson());
+        if (LaunchOptimization.AHRI_SHADOW_BATCHING.enabled()) PZOLogger.info("[Ahri] Shadow batching so far: " + AhriShadowBatch.diagnosticJson());
+        if (LaunchOptimization.AHRI_VISPOLY.enabled()) PZOLogger.info("[Ahri] Visibility polygon so far: " + AhriVisPoly.diagnosticJson());
+        if (LaunchOptimization.AHRI_SPRITE_SHADER.enabled()) PZOLogger.info("[Ahri] World sprite shader so far: " + AhriSpriteShader.diagnosticJson());
+        PZOLogger.info("[Ahri] GL state tracker so far: " + AhriGlState.diagnosticJson());
+        if (LaunchOptimization.AHRI_GAME.enabled()) {
+            PZOLogger.info("[Ahri] Shadow prep so far: " + AhriShadowPrep.diagnosticJson());
+            PZOLogger.info("[Ahri] Sim prep so far: " + AhriSimPrep.diagnosticJson());
+            if (Boolean.getBoolean("pzo.ahriOverlap")) PZOLogger.info("[Ahri] Frame overlap so far: " + AhriFrameOverlap.diagnosticJson());
+        }
         windowStart = now;
         windowFrames = 0;
         java.util.Arrays.fill(windowReasons, 0);

@@ -60,7 +60,7 @@ final class ProfilerSystem {
                 Runtime rt = Runtime.getRuntime();
                 float used = (rt.totalMemory() - rt.freeMemory()) / 1048576f;
                 long gcCount = 0, gcMs = 0;
-                for (GarbageCollectorMXBean b : ManagementFactory.getGarbageCollectorMXBeans()) {
+                for (GarbageCollectorMXBean b : LiveProfiler.pauseGcBeans()) {
                     gcCount += Math.max(0, b.getCollectionCount());
                     gcMs += Math.max(0, b.getCollectionTime());
                 }

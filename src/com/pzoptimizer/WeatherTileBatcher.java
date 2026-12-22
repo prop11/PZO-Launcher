@@ -397,6 +397,7 @@ public final class WeatherTileBatcher {
             }
         }
         vbor.flush();
+        AhriGlState.invalidate();
     }
 
 

@@ -1060,6 +1060,16 @@ public final class PuddleSplash {
                 TrailMap.puddleWanted = loc[3] >= 0;
             }
             if (loc[11] >= 0) GL20.glUniform1f(loc[11], com.pzoptimizer.pzoe.weather.WeatherEvents.puddleFreeze());
+            int materialGate = GL20.glGetUniformLocation(prog, "PZOAhriMaterialActive");
+            if (materialGate >= 0) {
+                boolean ahriActive = false;
+                try {
+                    ahriActive = "active".equals(com.pzoptimizer.ModApi.ahriState());
+                } catch (LinkageError ignored) {
+                    // Older engines do not expose the live state to extensions.
+                }
+                GL20.glUniform1f(materialGate, ahriActive ? 1f : 0f);
+            }
             if (loc[3] >= 0) trailUniforms(loc, z);
             if (loc[12] >= 0) goreUniforms(loc, z);
             if (loc[17] >= 0) sceneUniforms(loc, z, userId);

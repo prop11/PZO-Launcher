@@ -220,6 +220,7 @@ public final class Hook {
          try {
             if (flying) {
                join();
+      TileReplay.commitPending();
             }
 
             ready = false;
@@ -317,6 +318,7 @@ public final class Hook {
             cancel = false;
             nChunks = chunks;
             nUnits = Math.min(chunks, workerCount * 3);
+            TileReplay.beginFrame(var0, cell, IN.offX, IN.offY);
             cursor = 0;
             buildJob = FrameWorkers.submit(nUnits, Hook::buildRange);
 
@@ -363,6 +365,7 @@ public final class Hook {
    public static void finish() {
       Reader.stop();
       join();
+      TileReplay.commitPending();
       ready = false;
       releasePlans();
    }
@@ -710,6 +713,7 @@ public final class Hook {
 
 
                boolean failure = false;
+               boolean canSplice = TileParallel.canSpliceSquare(chunk, southeast);
                int checkObject = square + first + countTranslucent;
 
                for (int fromOutline = square; fromOutline < square + first; fromOutline++) {
@@ -724,7 +728,16 @@ public final class Hook {
                      objectsDrawn++;
                      drew = true;
                      inGame = true;
-                     Hook.B.CELL_OBJECT.invokeExact((Object)var0, (Object)tile);
+                     if (canSplice && !objects[fromOutline] && chunk.objBufCount != null && chunk.objBufCount[fromOutline] > 0) {
+                        int spliced = TileParallel.trySpliceRun(chunk, fromOutline, square + first, trees, cell);
+                        if (spliced > 0) {
+                           objectsDrawn += spliced - 1;
+                           inGame = false;
+                           fromOutline += spliced - 1;
+                           continue;
+                        }
+                     }
+                     TileReplay.drawOrRecord(var0, tile, southeast, renderInfo);
                      inGame = false;
                      if (!failure && (boolean)Hook.B.INFO_OUTLINE.invokeExact((Object)renderInfo)) {
                         failure = !planned(waterUsable, checkObject, countOutline, tile);
@@ -755,7 +768,16 @@ public final class Hook {
                      objectsDrawn++;
                      drew = true;
                      inGame = true;
-                     Hook.B.CELL_OBJECT.invokeExact((Object)var0, (Object)otherObject);
+                     if (canSplice && !objects[outlineChanged] && chunk.objBufCount != null && chunk.objBufCount[outlineChanged] > 0) {
+                        int spliced = TileParallel.trySpliceRun(chunk, outlineChanged, checkObject, translucent, cell);
+                        if (spliced > 0) {
+                           objectsDrawn += spliced - 1;
+                           inGame = false;
+                           outlineChanged += spliced - 1;
+                           continue;
+                        }
+                     }
+                     TileReplay.drawOrRecord(var0, otherObject, southeast, otherRenderInfo);
                      inGame = false;
                      if (!failure && (boolean)Hook.B.INFO_OUTLINE.invokeExact((Object)otherRenderInfo)) {
                         failure = !planned(waterUsable, checkObject, countOutline, otherObject);

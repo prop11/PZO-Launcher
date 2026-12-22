@@ -1,6 +1,6 @@
 # Ahri step 3: world passes - design
 
-Status: 3.0, 3.1 and 3.2 built (17 December 2026), 3.1 and 3.2 untested in game. 3.3 dropped on 3.0's data.
+Status: 3.0, 3.1, 3.2, 3.4 (owned 8-texture world sprite shader), 3.4b, 3.6 (shadows), 3.7 (visibility polygon), and unified GL state tracking (`AhriGlState`) built and offline-verified (22 December 2026); 3.1b, 3.3 and 3.5 dropped on profiling data.
 
 Step 3 of the [Ahri plan](Ahri_Render_PZO.md) is for Ahri to own whole world passes on the render thread, not only how
 their buffers are sent. This document says what to take over first, based on where the render thread actually spends
@@ -134,11 +134,12 @@ Original design:  If the `ArrayList.add` cost is real, the op list per run gets 
 preallocated array, and run state checks compare a small key instead of five fields. This is the same run structure
 with the same boundaries, so the existing sprite quad tests apply. It is only worth doing if 3.0 confirms the cost.
 
-**3.4 Own the world sprite program (L, only if 3.0 shows texture-bound runs dominate).** Ahri would link a copy of the
-world sprite program, as with models, with depth per vertex and texture arrays for the sprite atlas pages. Runs would
-then split only on style and op boundaries. This is the change that could cut draw calls a lot. It is also the
-riskiest: every world shader patch, including PZOE's, has to be classified and carried over, as was done for models.
-It needs its own design once 3.0 has data.
+**3.4 Own the world sprite program. Built 22 December 2026, offline-verified.** `AhriSpriteShader` + `AhriSpriteShaderPatch` (under `AHRI_SPRITE_SHADER` / the one Ahri Renderer toggle; pinned `SpriteRenderer$RingBuffer.render()V` on 42.23, stacking cleanly after `SpriteOpenGLBackend`, `AhriHeldBatch` and `AhriWorldStats`). Merges consecutive plain `DefaultShader` sprite runs that differ only in `texture0` (up to 8 texture units) and/or per-vertex `z`/`chunkDepth` into a single GLSL 330 draw call using a 4-buffer orphaned VAO/VBO/IBO ring (no persistent mapping, safe for Intel iGPU #94), stands down if `default.vert`/`default.frag` is patched by any mod, and restores full GL state and `RingBuffer` restore flags on exit or failure. Unified GL state tracking (`AhriGlState`) deduplicates redundant program, VAO, active texture unit, texture2D, depth, and blend calls across `AhriSpriteShader`, `AhriShadowBatch`, `AhriVisPoly`, `AhriTreeBatch`, and `WeatherTileBatcher` with explicit handover `invalidate()` barriers. Offline check: `SpriteShaderProbe` in `tests/ahrimodel`.
+The merger also checks the linked stock shader source, restores every touched texture and sampler binding, and releases its GL resources when the display context is destroyed. Live mod shader switching and the net cost of binding preservation still need in-game checks.
+Original design: Ahri would link a copy of the world sprite program, as with models, with depth per vertex and texture arrays for the sprite atlas pages.
+
+
+
 
 **3.4b Batches across characters. Built 18 December 2026, untested in game.** Zombies follow each other in the sprite
 ring with only a camera command in between. `AhriHeldBatchPatch` tells the model pass what each run holds before it
@@ -166,7 +167,24 @@ span more than one slot, which 3.0's counters will show is worth it or not.
 Offline test: `tests/ahrimodel`, a shuffled batch of mixed programs draws the same pixels as the ordered one, with
 fewer program switches counted.
 
-**Later:** shadows, visibility polygon, weather and puddles move onto the tracker one at a time. Steps 4 and 5
+**3.6 Ground shadow batching. Built 22 December 2026, offline-verified.** `AhriShadowBatch` + `AhriShadowBatchPatch`
+(under `AHRI_SHADOW_BATCHING` / the one Ahri Renderer toggle; pinned `FBORenderShadows.render(ArrayList)` on 42.23).
+Batches consecutive same-texture ground shadows into one base model-view matrix and one `VBORenderer` run per texture
+group, transforming flat and X/Y/XY-sloped shadow vertices identically to stock and removing per-shadow dead
+`VertexBufferObject.getDepthValueAt(0,0,0)` calls and matrix stack churn. Offline check: `ShadowBatchProbe` in
+`tests/ahrimodel` (hook verify, pin rejection, 120 mixed flat/sloped shadows across 3 texture runs vs stock).
+
+**3.7 Visibility polygon VAO ring. Built 22 December 2026, offline-verified.** `AhriVisPoly` + `AhriVisPolyPatch`
+(under `AHRI_VISPOLY` / the one Ahri Renderer toggle; pinned `VisibilityPolygon2$Drawer$PolygonData.draw()` on 42.23).
+Streams visibility polygon chunks through a 4-buffer orphaned VBO/VAO ring (no persistent mapping, safe for Intel iGPU
+#94) and restores VAO/VBO bindings to 0. The ring belongs to its context and is released on failure or display destruction.
+Offline check: `VisPolyProbe` in `tests/ahrimodel` (hook verify, pin rejection, 6-chunk multi-draw color, depth and GL binding
+parity vs stock, and GL object release/recreation).
+
+**Remaining Stage 3 items:** Weather (`WeatherTileBatcher`) and puddles (`ResidentPuddles`, `PuddleFrameCache`,
+`PuddleRedraw`) already have dedicated passes in PZO; Stage 4 composition (`AhriComposition`) and Stage 5 frame
+generation (`AhriInterpolator`, `AhriFramePacer`, `AhriFrameCap`) are implemented and offline-verified in
+`tests/ahriframes` (pending live in-game check with user approval).
 (composition and frame generation) start only after the world passes are owned.
 
 Visual additions that build on Ahri (character materials, more lights on models) are planned on the PZOE side:

@@ -91,6 +91,8 @@ public final class PixelLight {
     // The Per-Pixel Lighting card (Lua sends it). The lighting code stays in the chunk shader either way, behind
     // PZOLit, so flipping the card never recompiles anything.
     static volatile boolean lightWanted;
+    // 1 = Low, 2 = Medium (micro-relief + 3D light gradient), 3 = High (+ analytic lights & smooth field), 4 = Ultra (+ per-light depth shadows)
+    static volatile int lightQuality = 2;
     // Card strengths for PZOTune0..2 (Lua sends them on change); uniforms so a slider never recompiles the shader
     static final float[] tune = new float[12];
     // Lighting just went off: new bakes are vanilla, but chunks still holding an unlit bake keep their light from
@@ -161,7 +163,8 @@ public final class PixelLight {
         locFogField = -1, locFogInfo = -1, locGSnow = -1, locGSnow2 = -1, locGSnow3 = -1, locSnowHeat = -1, locSnowHeatInfo = -1, locSnowPile = -1, locSnowPileInfo = -1, locSky = -1, locSunCache = -1, locSunCacheInfo = -1, locSunRooms = -1, locGodRays = -1, locScatter0 = -1, locScatter1 = -1, locScatterInfo = -1, locBurst = -1, locBurstInfo = -1, locSpec = -1, locFrost = -1, locRooms = -1, locWinRefl = -1,
         locCloudCache = -1, locCloudInfo = -1, locFogCache = -1, locFogCacheInfo = -1, locSnowCache = -1, locSnowCacheInfo = -1, locTune0 = -1, locTune1 = -1, locTune2 = -1,
         locFlicker = -1, locFlickerInfo = -1, locLightTint = -1, locLightTintInfo = -1, locImpact = -1, locImpactInfo = -1, locGI = -1, locGIInfo = -1, locFlash = -1,
-        locGust = -1, locRot = -1, locRotInfo = -1, locCharSh = -1, locCharShInfo = -1, locContact = -1;
+        locGust = -1, locRot = -1, locRotInfo = -1, locCharSh = -1, locCharShInfo = -1, locContact = -1,
+        locDynLights = -1, locDynLightInfo = -1;
 
     private PixelLight() {}
 
@@ -321,6 +324,7 @@ public final class PixelLight {
         HordeTrails.frame();
         WeatherGround.frame(now);
         FlashLights.frame(dayLight);
+        DynamicLights.frame(WeatherLook.dayLight(), (deferred || draining) && lightQuality >= 3);
         CorpseFlies.frame();
         Frost.frame(dayLight, moonLit ? 0f : sunVis, cloudIntensity);
         BounceLight.frame(dayLight, bouncePace.due(now));
@@ -1133,7 +1137,6 @@ public final class PixelLight {
                 for (int v = 0; v < 8; v++) vals[i * 8 + v] = square.getVertLight(v, p);
                 squareLit[i] = !neverLit(square, p);
                 if (!squareLit[i]) missing = true;
-                if (li + BASE_LEVEL < 0 && basementWallLight(square, p, vals, i * 8)) squareLit[i] = true;
             }
             weld(li + BASE_LEVEL, p, vals);
         }
@@ -1183,36 +1186,6 @@ public final class PixelLight {
             pack(scratch, scratchSet, scratchFlags, buf.asIntBuffer(), levels);
             queuePackedUpload(upload);
         }
-    }
-
-    // Underground squares outside any room are solid earth. They're only seen as the near face of a basement's south or
-    // east wall (the wall sits on their north or west edge), and their own light is black, so a torch in the room never
-    // reached that face. Light it from the room behind the wall. Corners: (x,y), (x+1,y), (x+1,y+1), (x,y+1), floor then
-    // ceiling.
-    private static boolean basementWallLight(IsoGridSquare sq, int p, int[] vals, int o) {
-        if (sq.getRoom() != null || sq.isOutside()) return false;
-        IsoGridSquare n = sq.getWall(true) != null ? roomSide(sq.getAdjacentSquare(zombie.iso.IsoDirections.N), p) : null;
-        IsoGridSquare w = sq.getWall(false) != null ? roomSide(sq.getAdjacentSquare(zombie.iso.IsoDirections.W), p) : null;
-        if (n == null && w == null) return false;
-        for (int s = 0; s < 8; s += 4) {
-            int nw = n != null ? n.getVertLight(s + 3, p) : 0, ne = n != null ? n.getVertLight(s + 2, p) : 0;
-            int wn = w != null ? w.getVertLight(s + 1, p) : 0, ws = w != null ? w.getVertLight(s + 2, p) : 0;
-            int c0 = n != null && w != null ? averageLight(nw, wn) : n != null ? nw : wn;
-            vals[o + s] = c0;
-            vals[o + s + 1] = n != null ? ne : c0;
-            vals[o + s + 3] = w != null ? ws : c0;
-            vals[o + s + 2] = n != null && w != null ? averageLight(ne, ws) : n != null ? ne : ws;
-        }
-        return true;
-    }
-
-    private static IsoGridSquare roomSide(IsoGridSquare sq, int p) {
-        return sq != null && sq.lighting[p] != null && (sq.getRoom() != null || sq.isSolidFloor()) && !neverLit(sq, p) ? sq : null;
-    }
-
-    private static int averageLight(int a, int b) {
-        return (((a >>> 24) + (b >>> 24)) >> 1) << 24 | ((((a >> 16) & 0xFF) + ((b >> 16) & 0xFF)) >> 1) << 16
-            | ((((a >> 8) & 0xFF) + ((b >> 8) & 0xFF)) >> 1) << 8 | (((a & 0xFF) + (b & 0xFF)) >> 1);
     }
 
     private static void queuePackedUpload(Upload upload) {
@@ -1400,10 +1373,10 @@ public final class PixelLight {
     private static boolean wallEdge(IsoGridSquare sq, boolean north) {
         zombie.core.properties.PropertyContainer pr = sq.getProperties();
         if (pr == null) return false;
-        if (north) return pr.has(zombie.iso.SpriteDetails.IsoFlagType.collideN) || pr.has(zombie.iso.SpriteDetails.IsoFlagType.WindowN)
-            || pr.has(zombie.iso.SpriteDetails.IsoFlagType.DoorWallN) || pr.has(zombie.iso.SpriteDetails.IsoFlagType.doorN);
-        return pr.has(zombie.iso.SpriteDetails.IsoFlagType.collideW) || pr.has(zombie.iso.SpriteDetails.IsoFlagType.WindowW)
-            || pr.has(zombie.iso.SpriteDetails.IsoFlagType.DoorWallW) || pr.has(zombie.iso.SpriteDetails.IsoFlagType.doorW);
+        if (north) return pr.has(IsoFlagType.collideN) || pr.has(IsoFlagType.WallN) || pr.has(IsoFlagType.WallNW)
+            || pr.has(IsoFlagType.WindowN) || pr.has(IsoFlagType.DoorWallN) || pr.has(IsoFlagType.doorN);
+        return pr.has(IsoFlagType.collideW) || pr.has(IsoFlagType.WallW) || pr.has(IsoFlagType.WallNW)
+            || pr.has(IsoFlagType.WindowW) || pr.has(IsoFlagType.DoorWallW) || pr.has(IsoFlagType.doorW);
     }
 
     private static final ConcurrentLinkedQueue<ByteBuffer> heightBuffers = new ConcurrentLinkedQueue<>();
@@ -1937,7 +1910,7 @@ public final class PixelLight {
 
     // TextureDraw.vars belongs to stock shaders and can outlive this command's use as a chunk draw.
     private static final class ChunkLightData extends TextureDraw.GenericDrawer {
-        final float[] info = new float[10];
+        final float[] info = new float[11];
 
         @Override public void render() {}
 
@@ -1960,7 +1933,9 @@ public final class PixelLight {
             IsoChunk c = rc.chunk;
             float s = rc.highRes ? 2f : 1f;
             int min = rc.getMinLevel(), top = rc.getTopLevel();
-            float topOffset = 192f * (top - min + 1) + FBORenderLevels.extraHeightForJumboTrees(min, top);
+            // Tile depth uses the even pair base (e.g. -2 for a 1-level basement at -1), not rc.getMinLevel().
+            int base = FBORenderLevels.calculateMinLevel(min);
+            float topOffset = 192f * (top - base + 1) + FBORenderLevels.extraHeightForJumboTrees(min, top);
             boolean ready = false;
             if (useLightMap && ps != null && ps.slotKey != null) {
                 int slot = Math.floorMod(c.wy, ps.grid) * ps.grid + Math.floorMod(c.wx, ps.grid);
@@ -1977,10 +1952,11 @@ public final class PixelLight {
             info[3] = topOffset;
             info[4] = c.wx * 8;
             info[5] = c.wy * 8;
-            info[6] = min;
+            info[6] = base;
             info[7] = ready ? 1f : 0f;
             info[8] = ps == null ? 0 : ps.ring;
             info[9] = p;
+            info[10] = top - base + 1;
             draw.drawer = data;
         } catch (Throwable ignored) {
         }
@@ -2104,7 +2080,12 @@ public final class PixelLight {
                 locSpec = GL20.glGetUniformLocation(prog, "PZOSpec");
                 locBakedNormals = GL20.glGetUniformLocation(prog, "PZOBakedNormals");
                 locBakedNormalsReady = GL20.glGetUniformLocation(prog, "PZOBakedNormalsReady");
-                ChunkNormals.setWanted(locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT);
+                locDynLights = GL20.glGetUniformLocation(prog, "PZODynLight[0]");
+                locDynLightInfo = GL20.glGetUniformLocation(prog, "PZODynLightInfo");
+                DynamicLights.wanted = locDynLights >= 0 && locDynLightInfo >= 0;
+                DynamicLights.invalidate();
+                ChunkNormals.setWanted(locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT
+                    && (locSpec >= 0 || ((deferred || draining) && lightQuality >= 2)));
                 locShoreCaustics = GL20.glGetUniformLocation(prog, "PZOShoreCaustics");
                 locShoreCausticRegion = GL20.glGetUniformLocation(prog, "PZOShoreCausticRegion");
                 locFrost = GL20.glGetUniformLocation(prog, "PZOFrost");
@@ -2148,7 +2129,11 @@ public final class PixelLight {
             contProgram = 0;
             if (cont) contChunks++;
             if (!cont) frameBinds();
-            if (locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT) ChunkNormals.bind(locBakedNormals, locBakedNormalsReady, texd.tex1, cont);
+            boolean normalsNeeded = locSpec >= 0 || ((deferred || draining) && lightQuality >= 2);
+            if (locBakedNormals >= 0 && maxTextureUnits > ChunkNormals.UNIT) {
+                ChunkNormals.setWanted(normalsNeeded);
+                ChunkNormals.bind(locBakedNormals, locBakedNormalsReady, texd.tex1, cont);
+            }
             int shadowSlots = locCharShInfo >= 0 && p >= 0
                 ? CharShadows.bind(p, (int) info[4], (int) info[5], (int) info[6], shadowOffset) : 0;
             if (CharShadows.wanted && !cont) GL20.glUniform1i(locCharSh, CharacterShadowMask.textureUnit());
@@ -2162,9 +2147,12 @@ public final class PixelLight {
             }
             boolean hOk = (locHeight >= 0 || SkyCache.sunWanted) && heightTex[p] != 0 && sunHeightsOn;
             u4(S_A, locA, info[0], info[1], info[2], info[3]);
-            u4(S_B, locB, info[4], info[5], info[6], 0f);
+            u4(S_B, locB, info[4], info[5], info[6], info[10]);
             u4(S_C, locC, info[8], BASE_LEVEL, LEVELS, 1f);
-            u4(S_LIT, locLit, (deferred || draining) && Boolean.TRUE.equals(unlitByDepth.get(texd.tex1)) ? 1f : 0f, 0f, 0f, 0f);
+            boolean litActive = (deferred || draining) && Boolean.TRUE.equals(unlitByDepth.get(texd.tex1));
+            int litQ = lightQuality;
+            u4(S_LIT, locLit, litActive ? litQ : 0f, 0f, 0f, 0f);
+            DynamicLights.upload(locDynLights, locDynLightInfo, litActive, litQ, info[4], info[5], info[6], info[6] + info[10] - 1f);
             LightBeams.upload(locBeams, locBeamInfo, atmos, info[4], info[5], fogIntensity, rainIntensity, 1f - 0.85f * dayLight);
             WeatherGround.upload(locWeatherGround, locWeatherGroundLevel, (int) info[4], (int) info[5], p, cont);
             if (locBurstInfo >= 0) {
@@ -2240,6 +2228,7 @@ public final class PixelLight {
         u4(S_SNOWCACHE, locSnowCacheInfo, 1f, 0f, 0f, 0f);
         u4(S_BEND, locBend, 0f, 0f, 0f, 0f);
         LightBeams.upload(locBeams, locBeamInfo, false, 0f, 0f, 0f, 0f, 0f);
+        DynamicLights.upload(locDynLights, locDynLightInfo, false, 0, 0f, 0f, 0f, 0f);
         if (locFlickerInfo >= 0) GL20.glUniform4f(locFlickerInfo, 0f, 0f, 0f, 0f);
         if (locImpactInfo >= 0) GL20.glUniform4f(locImpactInfo, 0f, 0f, 0f, 0f);
         if (locWearInfo >= 0) GL20.glUniform4f(locWearInfo, 1f, 0f, 0f, 0f);

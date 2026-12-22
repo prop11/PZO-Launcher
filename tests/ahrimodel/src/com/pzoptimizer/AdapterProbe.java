@@ -119,6 +119,7 @@ final class AdapterProbe {
         require(OpaqueProbe.pixel(16,32) == dryPixel && OpaqueProbe.pixel(48,32) == dryPixel,
             "PZOE wet value leaked to the next draw");
         require(GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE)==GL13C.GL_TEXTURE0, "PZOE left another unit active");
+        checkWetLightSlotParity(renderer, program, tex, verts, idx, left, wet);
         packedMaterial(extension,renderer,program,tex,verts,idx,left,right,wetPixel,dryPixel);
         GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
         var fadedPzoe = mesh(verts,idx,tex,left,.3f,dry);
@@ -213,6 +214,35 @@ final class AdapterProbe {
             GL20C.glAttachShader(program,shader);
             GL20C.glDeleteShader(shader);
         }
+    }
+
+    // Regression for storm silhouette parity: PZOE_WetChars reads Light0Direction directly, so an empty or attenuated
+    // slot 0 must stay at slot 0 rather than letting slot 3 compact into Light0Direction.
+    private static void checkWetLightSlotParity(AhriOpaqueMeshRenderer renderer, AhriPzoeModelProgram program,
+            OpaqueProbe.Image tex, int verts, int idx, Matrix4f left, ModelInstanceRenderData wet) {
+        var slot = new zombie.core.skinnedmodel.model.ModelSlotRenderData();
+        slot.animPlayerAngle = 0f;
+        slot.x = 10f; slot.y = 10f; slot.z = 0f;
+        // Slot 0 empty (stock sends Light0Direction = (0, 1, 0), colour = 0), slot 3 active sideways
+        slot.effectLights[0].radius = 0;
+        slot.effectLights[3].set(12f, 10f, 0f, 0.4f, 0.4f, 0.4f, 10);
+        float[] collected = new float[30];
+        int count = AhriModelLighting.collect(slot, collected);
+        require(count == 4, "expected light span 4 with slot 3 active, got " + count);
+        require(collected[0] == 0f && collected[1] == 1f && collected[2] == 0f
+            && collected[3] == 0f && collected[4] == 0f && collected[5] == 0f,
+            "slot 0 was compacted instead of keeping stock (0,1,0) direction");
+        float[] stockLike = new float[30];
+        for (int i = 0; i < 5; i++) stockLike[i * 6 + 1] = 1f;
+        System.arraycopy(collected, 18, stockLike, 18, 6);
+        GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT | GL11C.GL_DEPTH_BUFFER_BIT);
+        OpaqueProbe.draw(renderer, List.of(mesh(verts, idx, tex, left, .3f, wet)), new Matrix4f(), collected, count, 1f, program);
+        int ahriPixel = OpaqueProbe.pixel(16, 32);
+        GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT | GL11C.GL_DEPTH_BUFFER_BIT);
+        OpaqueProbe.draw(renderer, List.of(mesh(verts, idx, tex, left, .3f, wet)), new Matrix4f(), stockLike, 5, 1f, program);
+        int stockPixel = OpaqueProbe.pixel(16, 32);
+        require(ahriPixel == stockPixel, "wet character Light0Direction parity mismatch: ahri="
+            + Integer.toHexString(ahriPixel) + " stock=" + Integer.toHexString(stockPixel));
     }
 
     // PZOE's packed copy of its model values: what the main thread writes must draw like the named entries, and the

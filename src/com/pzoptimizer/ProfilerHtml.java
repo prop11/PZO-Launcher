@@ -14,10 +14,17 @@ final class ProfilerHtml {
     private ProfilerHtml() {}
 
     static boolean write(File html, File json, File folded) {
+        return write(html, json, folded, null);
+    }
+
+    static boolean write(File html, File json, File folded, File javaFolded) {
         try {
             String data = json.isFile() ? Files.readString(json.toPath(), StandardCharsets.UTF_8) : "{}";
             String stacks = folded != null && folded.isFile() ? Files.readString(folded.toPath(), StandardCharsets.UTF_8) : "";
-            String page = PAGE.replace("@@DATA@@", embed(data.trim())).replace("@@STACKS@@", embed(jsonString(stacks)));
+            String jStacks = javaFolded != null && javaFolded.isFile() ? Files.readString(javaFolded.toPath(), StandardCharsets.UTF_8) : "";
+            String page = PAGE.replace("@@DATA@@", embed(data.trim()))
+                .replace("@@STACKS@@", embed(jsonString(stacks)))
+                .replace("@@JAVA_STACKS@@", embed(jsonString(jStacks)));
             Files.write(html.toPath(), page.getBytes(StandardCharsets.US_ASCII));
             return true;
         } catch (Throwable t) {
@@ -74,7 +81,11 @@ td{padding:3px 8px;border-bottom:1px solid #23262c;max-width:520px;overflow:hidd
 tr:hover td{background:#1f242c}td.n{text-align:right;font-variant-numeric:tabular-nums}
 canvas{background:#1b1e23;border:1px solid #2c3038;border-radius:4px;display:block}
 #tip{position:fixed;pointer-events:none;background:#000c;color:#fff;padding:4px 8px;border-radius:4px;font-size:12px;display:none;max-width:600px}
-.dim{color:#8a909a}pre{white-space:pre-wrap;background:#1b1e23;padding:8px;border-radius:4px}
+.dim{color:#8a909a}pre{white-space:pre-wrap;background:#1b1e23;padding:8px;border-radius:4px;border:1px solid #2c3038;font-size:12px}
+.subbar{display:flex;gap:6px;margin-bottom:10px}
+.subbar button{background:#1e2127;border:1px solid #333842;color:#a8aeb8;padding:4px 10px;cursor:pointer;border-radius:4px;font:inherit}
+.subbar button.on{background:#2d3a4f;border-color:#5aa9ff;color:#fff}
+.card{background:#1a1d22;border:1px solid #2c3038;border-radius:4px;padding:10px 14px;margin:10px 0}
 </style></head><body>
 <header><h1>PZO performance profile</h1><div id="sub"></div></header>
 <nav id="tabs"></nav><main id="main"></main><div id="tip"></div>
@@ -82,13 +93,28 @@ canvas{background:#1b1e23;border:1px solid #2c3038;border-radius:4px;display:blo
 <script>
 var D = JSON.parse(document.getElementById('data').textContent);
 var STACKS = @@STACKS@@;
+var JAVA_STACKS = @@JAVA_STACKS@@;
 var TITLES = {S:'Frames, last 10 s',B:'Average frame (ms)',O:'Overview',W:'Frame time per second',M:'Mods',H:'Scripts',
  E:'Events and callers',P:'Spikes',X:'Lua errors',A:'Loading',LM:'Loading by mod',LH:'Loading, slowest scripts',N:'Network commands',
  G:'Garbage by mod',GT:'Lua globals',SY:'Memory now',S1:'Memory per second',S10:'Memory per 10 s',GF:'Frames with a GC',
  JS:'Stack samples',LP:'Lua samples by mod',LF:'Lua functions by self time',J:'Java samples',CO:'Profiler cost',
- K:'Stutter captures',PD:'Added twice',PG:'Handlers that keep growing',PS:'Event storms',PE:'Time in failed calls',
- PU:'Slower after an update',PT:'Lua tables that keep growing',OV:'Override chains',OL:'Override layers',HC:'Throttled scripts'};
+ BB:'Stutter recorder',K:'Stutter captures',PD:'Added twice',PG:'Handlers that keep growing',PS:'Event storms',PE:'Time in failed calls',
+ PU:'Slower after an update',PT:'Lua tables that keep growing',OV:'Override chains',OL:'Override layers',HC:'Throttled scripts',
+ VP:'Vehicle physics',Q:'Recording extras',CT:'Top Lua calls in frame'};
+var REC_TITLES = {S:'Recording summary',B:'Average frame (ms)',C:'Scene during recording',K:'Smart FPS cap',F:'Slowest frames',
+ M:'Mods',H:'Costliest scripts by mod',Q:'Recording extras',JS:'Stack samples',LP:'Lua samples by mod',
+ LF:'Lua functions by self time',J:'Java samples',VP:'Vehicle physics'};
+var MOD_COLS = {mod:1,top_mod:1,owner:1,mods:1};
 var esc = function(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'); };
+function fmtCell(col, v){
+  if (v === undefined || v === null) return '';
+  if (Array.isArray(v)) v = v.join(', ');
+  if (typeof v === 'string' && MOD_COLS[col]) {
+    if (v === '@game') return 'Vanilla Game';
+    if (v.indexOf('@game') >= 0) return v.replace(/@game\\b/g, 'Vanilla Game');
+  }
+  return v;
+}
 var tip = document.getElementById('tip');
 function showTip(e, html){ tip.innerHTML = html; tip.style.display = 'block'; tip.style.left = (e.clientX + 14) + 'px'; tip.style.top = (e.clientY + 10) + 'px'; }
 function hideTip(){ tip.style.display = 'none'; }
@@ -102,7 +128,7 @@ function groups(rows){
 function table(rows, title){
   var wrap = document.createElement('div');
   if (!rows.length) return wrap;
-  var h = document.createElement('h2'); h.textContent = title; wrap.appendChild(h);
+  if (title) { var h = document.createElement('h2'); h.textContent = title; wrap.appendChild(h); }
   var cols = [];
   rows.forEach(function(r){ Object.keys(r).forEach(function(k){ if (k !== 'row' && cols.indexOf(k) < 0) cols.push(k); }); });
   var t = document.createElement('table'), sortCol = null, asc = false;
@@ -113,8 +139,8 @@ function table(rows, title){
       return asc ? String(x).localeCompare(String(y)) : String(y).localeCompare(String(x)); });
     var html = '<tr>' + cols.map(function(c){ return '<th data-c="' + c + '">' + esc(c.replace(/_/g, ' ')) + (c === sortCol ? (asc ? ' ^' : ' v') : '') + '</th>'; }).join('') + '</tr>';
     list.slice(0, 2000).forEach(function(r){
-      html += '<tr>' + cols.map(function(c){ var v = r[c]; if (Array.isArray(v)) v = v.join(', ');
-        return '<td class="' + (typeof v === 'number' ? 'n' : '') + '" title="' + esc(v === undefined ? '' : v).replace(/"/g, '&quot;') + '">' + esc(v === undefined ? '' : v) + '</td>'; }).join('') + '</tr>';
+      html += '<tr>' + cols.map(function(c){ var v = fmtCell(c, r[c]);
+        return '<td class="' + (typeof v === 'number' ? 'n' : '') + '" title="' + esc(v).replace(/"/g, '&quot;') + '">' + esc(v) + '</td>'; }).join('') + '</tr>';
     });
     t.innerHTML = html;
     t.querySelectorAll('th').forEach(function(th){ th.onclick = function(){ var c = th.getAttribute('data-c'); asc = sortCol === c ? !asc : false; sortCol = c; render(); }; });
@@ -141,21 +167,21 @@ function lineChart(points, label, unit){
   c.onmouseleave = hideTip;
   return wrap;
 }
-function flame(){
+function flameCanvas(raw, label, emptyMsg, hueBase){
   var wrap = document.createElement('div');
-  if (!STACKS) { wrap.innerHTML = '<p class="dim">No Lua stack samples in this export. Turn on stack sampling (F10 System, Profiler) and record again.</p>'; return wrap; }
+  if (!raw) { wrap.innerHTML = '<p class="dim">' + esc(emptyMsg) + '</p>'; return wrap; }
   var root = {name: 'all', v: 0, kids: {}};
-  STACKS.split('\\n').forEach(function(line){
+  raw.split('\\n').forEach(function(line){
     var sp = line.lastIndexOf(' '); if (sp < 0) return;
     var n = parseInt(line.substring(sp + 1), 10); if (!n) return;
     var node = root; root.v += n;
     line.substring(0, sp).split(';').forEach(function(f){ var k = node.kids[f]; if (!k) k = node.kids[f] = {name: f, v: 0, kids: {}}; k.v += n; node = k; });
   });
-  var h = document.createElement('h2'); h.textContent = 'Lua flame graph (' + root.v + ' samples). Click a box to zoom, click the top row to zoom out.'; wrap.appendChild(h);
+  var h = document.createElement('h2'); h.textContent = label + ' (' + root.v + ' samples). Click a box to zoom, click the top row to zoom out.'; wrap.appendChild(h);
   var c = document.createElement('canvas'); c.width = 1200; wrap.appendChild(c);
   var x = c.getContext('2d'), focus = root, boxes = [], ROW = 18;
   function depthOf(n){ var d = 0; for (var k in n.kids) d = Math.max(d, depthOf(n.kids[k])); return d + 1; }
-  function color(name){ var hsh = 0; for (var i = 0; i < name.length; i++) hsh = (hsh * 31 + name.charCodeAt(i)) | 0; return 'hsl(' + (20 + Math.abs(hsh) % 40) + ',70%,' + (45 + Math.abs(hsh >> 8) % 15) + '%)'; }
+  function color(name){ var hsh = 0; for (var i = 0; i < name.length; i++) hsh = (hsh * 31 + name.charCodeAt(i)) | 0; return 'hsl(' + (hueBase + Math.abs(hsh) % 40) + ',65%,' + (44 + Math.abs(hsh >> 8) % 15) + '%)'; }
   function draw(){
     c.height = Math.min(4000, depthOf(focus) * ROW + 4); boxes = [];
     x.font = '11px sans-serif'; x.textBaseline = 'middle';
@@ -175,17 +201,79 @@ function flame(){
   c.onmouseleave = hideTip;
   draw(); return wrap;
 }
+function flame(){
+  var wrap = document.createElement('div');
+  var mode = STACKS ? 'lua' : (JAVA_STACKS ? 'java' : 'lua');
+  var bar = document.createElement('div'); bar.className = 'subbar';
+  var body = document.createElement('div');
+  function show(which){
+    mode = which;
+    bar.querySelectorAll('button').forEach(function(b){ b.className = b.getAttribute('data-m') === mode ? 'on' : ''; });
+    body.innerHTML = ''; hideTip();
+    if (mode === 'lua') body.appendChild(flameCanvas(STACKS, 'Lua flame graph', 'No Lua stack samples in this export. Turn on stack sampling (F10 System, Profiler) and record again.', 20));
+    else body.appendChild(flameCanvas(JAVA_STACKS, 'Java flame graph', 'No Java stack samples in this export. Open the Hot code tab or record with stack sampling on.', 195));
+  }
+  [['lua','Lua flame graph'],['java','Java flame graph']].forEach(function(it){
+    var b = document.createElement('button'); b.textContent = it[1]; b.setAttribute('data-m', it[0]);
+    b.onclick = function(){ show(it[0]); }; bar.appendChild(b);
+  });
+  wrap.appendChild(bar); wrap.appendChild(body);
+  show(mode);
+  return wrap;
+}
+function renderStutters(m){
+  var g = groups(live.stutters);
+  if (!g.order.length) { m.innerHTML = '<p class="dim">No stutters recorded.</p>'; return; }
+  g.order.forEach(function(k){ m.appendChild(table(g.g[k], TITLES[k] || k)); });
+  var det = live.stutter_details || [];
+  if (!det.length) return;
+  var h = document.createElement('h2'); h.textContent = 'Captured stutter details (worst frames & thread stacks)'; m.appendChild(h);
+  var caps = [], cur = null;
+  det.forEach(function(r){
+    if (r.row === 'FD') { cur = {fd: r, st: [], sf: {}, ct: []}; caps.push(cur); }
+    else if (cur && r.row === 'ST') cur.st.push(r);
+    else if (cur && r.row === 'SF') { if (!cur.sf[r.thread]) cur.sf[r.thread] = []; cur.sf[r.thread].push(r.frame); }
+    else if (cur && r.row === 'CT') cur.ct.push(r);
+  });
+  caps.forEach(function(c){
+    var card = document.createElement('div'); card.className = 'card';
+    var fd = c.fd;
+    var p = document.createElement('div');
+    p.innerHTML = '<strong>Capture #' + esc(fd.capture_id) + '</strong> (' + (fd.manual ? 'manual' : 'auto') + '): '
+      + '<strong>' + esc(fd.ms) + ' ms</strong> &mdash; update ' + esc(fd.update) + ' ms, chunks ' + esc(fd.chunks)
+      + ' ms, Lua ' + esc(fd.lua) + ' ms (' + esc(fd.calls) + ' calls), render ' + esc(fd.render) + ' ms, other ' + esc(fd.other)
+      + ' ms, GC ' + esc(fd.gc) + ' ms';
+    card.appendChild(p);
+    c.st.forEach(function(st){
+      var d = document.createElement('div'); d.className = 'dim'; d.style.marginTop = '6px';
+      d.textContent = st.thread + ' thread ' + st.state + ' in ' + st.where + ' (' + st.owner + ', ' + st.share_pct + '% of ' + st.samples + ' samples)';
+      card.appendChild(d);
+      var frames = c.sf[st.thread];
+      if (frames && frames.length) {
+        var pre = document.createElement('pre'); pre.textContent = frames.map(function(fr){ return '  at ' + fr; }).join('\\n');
+        card.appendChild(pre);
+      }
+    });
+    if (c.ct.length) card.appendChild(table(c.ct, 'Top Lua calls in this frame'));
+    m.appendChild(card);
+  });
+}
 var live = D.live || {}, rec = groups(D.recording);
 var TABS = [
  ['Recording', function(m){
    if (!rec.order.length) { m.innerHTML = '<p class="dim">No recording in this export, only the live view.</p>'; return; }
-   rec.order.forEach(function(k){ m.appendChild(table(rec.g[k], TITLES[k] || k)); }); }],
+   if (rec.g.T && rec.g.T[0] && rec.g.T[0].slices && rec.g.T[0].slices.length) {
+     var t = rec.g.T[0], secs = +t.seconds || t.slices.length, n = t.slices.length;
+     m.appendChild(lineChart(t.slices.map(function(v, i){ return {label: ((i + 0.5) * secs / n).toFixed(1) + ' s', v: [+v || 0]}; }),
+       'Recording timeline (worst frame per slice, ' + secs.toFixed(1) + ' s)', ' ms'));
+   }
+   rec.order.forEach(function(k){ if (k !== 'T') m.appendChild(table(rec.g[k], REC_TITLES[k] || TITLES[k] || k)); }); }],
  ['Overview', function(m){
    var g = groups(live.overview);
-   if (g.g.W) m.appendChild(lineChart(g.g.W.slice().reverse().map(function(r){ return {label: r.seconds_ago + ' s ago', v: [+r.avg_ms || 0, +r.max_ms || 0]}; }), 'Frame time per second (average, worst)', ' ms'));
+   if (g.g.W) m.appendChild(lineChart(g.g.W.map(function(r){ return {label: r.seconds_ago + ' s ago', v: [+r.avg_ms || 0, +r.max_ms || 0]}; }), 'Frame time per second (average, worst)', ' ms'));
    g.order.forEach(function(k){ if (k !== 'W' && k !== 'Y') m.appendChild(table(g.g[k], TITLES[k] || k)); }); }],
  ['Mods', 'mods:all'], ['Scripts', 'handlers:all:total::'], ['Events', 'events:all'], ['Spikes', 'spikes'], ['Errors', 'errors'],
- ['Problems', 'problems'], ['Overrides', 'overrides'], ['Stutters', 'stutters'], ['Start-up', 'loading'], ['Network', 'net'],
+ ['Problems', 'problems'], ['Overrides', 'overrides'], ['Stutters', renderStutters], ['Start-up', 'loading'], ['Network', 'net'],
  ['Memory', function(m){
    var g = groups(live['memory:all']), s = groups(live.system);
    if (s.g.S1) m.appendChild(lineChart(s.g.S1.map(function(r, i){ return {label: 'second ' + (i + 1), v: [+r.heap_mb || 0]}; }), 'Heap per second', ' MB'));

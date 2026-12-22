@@ -65,7 +65,20 @@ public final class ChunkTextureKeep {
         }
     }
 
-    private record Key(FBORenderLevels levels, int minLevel) {
+    private static final class Key {
+        FBORenderLevels levels;
+        int minLevel;
+
+        Key(FBORenderLevels levels, int minLevel) {
+            this.levels = levels;
+            this.minLevel = minLevel;
+        }
+
+        Key set(FBORenderLevels levels, int minLevel) {
+            this.levels = levels;
+            this.minLevel = minLevel;
+            return this;
+        }
         @Override
         public boolean equals(Object o) {
             return o instanceof Key k && k.levels == levels && k.minLevel == minLevel;
@@ -78,6 +91,7 @@ public final class ChunkTextureKeep {
     }
 
     // Insertion order = age; the oldest is dropped first
+    private static final Key probeKey = new Key(null, 0);
     private static final LinkedHashMap<Key, Kept> keptGroups = new LinkedHashMap<>();
     private static long keptBytes;
     private static long budgetBytes = -1L;
@@ -98,14 +112,15 @@ public final class ChunkTextureKeep {
             return;
         }
         int minLevel = FBORenderLevels.calculateMinLevel(level);
-        Key key = new Key(levels, minLevel);
+        Key key = probeKey.set(levels, minLevel);
         Kept k = keptGroups.get(key);
         if (k != null) {
-            if (k.fbo1 == fbo1 && k.fbo2 == fbo2) return;
+            if (k.fbo1 == fbo1 && k.fbo2 == fbo2) { key.levels = null; return; }
             keptGroups.remove(key);
             keptBytes -= k.bytes;
         }
         IsoChunk chunk = levels.getChunk();
+        key.levels = null;
         if (chunk == null) {
             levels.freeFBOsForLevel(level);
             return;
@@ -121,7 +136,7 @@ public final class ChunkTextureKeep {
             levels.freeFBOsForLevel(level);
             return;
         }
-        keptGroups.put(key, nk);
+        keptGroups.put(new Key(levels, minLevel), nk);
         keptBytes += nk.bytes;
         kept.incrementAndGet();
         trimToBudget(nk);
@@ -133,7 +148,9 @@ public final class ChunkTextureKeep {
             levels.invalidateLevel(level, flags);
             return;
         }
-        Kept k = keptGroups.remove(new Key(levels, FBORenderLevels.calculateMinLevel(level)));
+        Key probe = probeKey.set(levels, FBORenderLevels.calculateMinLevel(level));
+        Kept k = keptGroups.remove(probe);
+        probe.levels = null;
         if (k == null) {
             levels.invalidateLevel(level, flags);
             return;

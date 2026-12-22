@@ -1,6 +1,6 @@
 # Ahri Game
 
-Status: 18 December 2026. Steps 1 and 2 are written and pass their offline checks. Both have run in game since 20 December 2026, with no Ahri errors. What they gain against Ahri off is not measured yet.
+Status: 22 December 2026. Steps 1, 2, 3.1, 3.2, 3.3 (`TileReplay`), 3.4 (`AhriShadowPrep`), 3.5 (`TileParallel` + `ModDrawLists` splicing + `RainSplashGovernor`), 3.6 (`ChunkTextureKeep` + `AhriPreDrawChecksPatch`), Step 4 (`AhriSimPrep`: crowd edges, zombie vocals, near-vehicle filter, farming plant cache, animal vocal index, dead-body parallel filter), and Step 5 (`AhriFrameOverlap`, opt-in `-Dpzo.ahriOverlap=true` single-player snapshot pipeline awaiting live latency measurement) are written and pass all offline parity checks (`tests/ahrigame`, `tests/pzoepace`, `tests/modelvalues`, `tests/shadowprep`, `tests/tilepass`, `tests/moddrawlists`, `tests/tilereplay`, `tests/ahrisim`, `tests/ahrioverlap`).
 
 Ahri has two halves under one toggle:
 
@@ -91,26 +91,51 @@ Check: `tests/pzoepace`.
    layers compares the packed copy too, or layers with different snow would have merged. Saves at most the 2.5 points.
 2. **One owner lookup per character (written).** A zombie's body, hair and clothes each looked up the same snow, water and
    gore state. `ModelSnow.initSlot` looks it up once. Under a point.
-3. **Keep what hasn't changed.** Not started. The draw plan already skips choosing what to draw. The 6.7% left is drawing
-   each see-through tile, so this means replaying recorded draws, and that has to notice every fade, light, animation
-   and mod hook that can change a tile. About 4 points at best. Wait for an in-game profile before starting.
-4. **Moving objects on workers.** Shadows are 1.6%. The rest of the PZOE values can't just move: workers would read maps
-   that the game thread is changing.
-5. **The tile pass on workers,** joined in draw order between mod drawing points.
-6. **Checks before drawing.** Newly visible chunks, trees and what's left of the lighting update.
+3. **Keep what hasn't changed (written, 22 December 2026).** `com.pzoptimizer.drawplan.TileReplay` records pure static `IsoObject` `TextureDraw` sequences (2-way set-associative table, deferred post-join commit, invalidation on camera chunk/square/zoom/ambient/lighting/cutaway/alpha/texture/ObjectPicker/blackout/obscuring/ModDrawLists, smooth camera pan translation, and periodic parity self-check that disables for the session on mismatch). Recordings require matching incoming game GL state and carried sprite state, with no net change to either. Force-rendered tiles and shader operations use stock. Offline check: `tests/tilereplay`.
+4. **Moving objects on workers (written, 22 December 2026).** `AhriShadowPrep` + `AhriShadowPrepPatch` (pinned
+   `FBORenderShadows.addShadow` and `renderMain(int)` on 42.23) replaces the O(N^2) `ArrayList.remove(i--)` loop in
+   `renderMain(int z)` with O(N) in-place compaction, defers slope and 4-corner depth math to `renderMain(int z)`,
+   warms `PropertyContainer.initSurface()` safely on the game thread once per shadow, eliminates duplicate
+   `getGridSquare` and `ThreadLocal` `IsoDepthHelper` lookups, and runs the batch across `FrameWorkers.run` when
+   `count >= 24`. A worker failure switches preparation to the game thread, including shadows already queued for other floors.
+   Offline check: `tests/shadowprep` (bit-for-bit parity across flat and N/S/W/E sloped squares, multi-Z
+   compaction, sequential and parallel batches, standalone and stacked with `AhriShadowBatchPatch`).
+5. **The tile pass on workers (written, 22 December 2026).** `com.pzoptimizer.drawplan` runs tile draw-plan construction on `FrameWorkers` (`tests/tilepass`, `tests/framecapture`), and `TileParallel` materializes eligible cached static tile draws into per-chunk `TileDrawBuffer`s on `FrameWorkers` and splices contiguous runs into `SpriteRenderState` in place via `ModDrawLists.spliceRange` without crossing any `ModDrawLists` boundary (`tests/tilereplay`). Each entry is revalidated against the live object, lighting, cutaway and GL state before splicing. In addition, `RainSplashGovernor` (updated 22 December 2026) filters indoor, vegetation and air squares before arming splashes in `IsoChunkLevel.updateRainSplashes` and hooks `IsoChunkLevel.renderRainSplashes(int)` to read `level.squares[i]` directly and skip lighting queries on non-qualifying squares, preserving stock splash flag consumption after cutaway accepts the square (1.4-2.1% of `MainThread` in the Dec 21 storm profiles). Offline checks: `tests/tilepass`, `tests/moddrawlists`, `tests/tilereplay`, `tests/ahrisim`.
+6. **Checks before drawing (written, 22 December 2026).**
+   - `ChunkTextureKeep.free` and `invalidate` now use a reusable game-thread lookup key instead of allocating a `Key`
+     record on every off-screen chunk level check (0.47% of `MainThread` in `horde_3`).
+   - `AhriPreDrawChecksPatch` (pinned both `FBORenderCell.checkTreeTranslucency` and `isTreeRenderedEveryFrame` on
+     42.23) skips the dead per-square `square.getTree()` scan in `checkTreeTranslucency` (0.45% of `MainThread` in
+     `horde_3`), which always returns `false` because `isTreeRenderedEveryFrame(IsoObject)` unconditionally returns
+     `object instanceof IsoTree`. Offline check: `tests/ahrisim`.
 
-Checks for 1 and 2: `tests/modelvalues`.
+Checks for 1 and 2: `tests/modelvalues`. Check for 4: `tests/shadowprep`. Checks for 5 and 6: `tests/tilepass`, `tests/framecapture`, `tests/ahrisim`.
 
-Each one lands with a draw list comparison against the game (`tests/tilepass`, `tests/framecapture`).
+Vehicles in Ahri Render (`AhriModelSubmission`) are implemented and verified offline in `tests/ahrimodel`.
 
-Vehicles in Ahri Render come after this.
-
-## Step 4: simulation
+## Step 4: simulation (written, 22 December 2026)
 
 One step at a time, largest first, as "read and work out" on workers and "apply" in order. Random numbers, Lua events and
 sounds stay in the apply half. Each step needs a check that the same world gives the same result.
 
-## Step 5: overlap
+- **`AhriSimPrep` + `AhriSimPrepPatch` (pinned 42.23):**
+  1. **Crowd separation edge pre-warm (`MovingObjectUpdateSchedulerUpdateBucket.update(int)`):** Before the bucket loop
+     runs (`IsoMovingObject.separate` was 1.24% of `MainThread` in `horde_3`, of which 0.40% was `CrowdEdgeMemo.blocked`
+     misses), collects unique occupied squares with non-empty adjacent moving-object lists, evaluates read-only
+     `IsoGridSquare.isBlockedTo` across `FrameWorkers.run`, and stores results into `CrowdEdgeMemo` on the game thread
+     before stock `separate()` runs in original order.
+  2. **Zombie vocal scan (`IsoCell.updateZombieVocals()`):** Snapshots non-deaf listener positions once on the game
+     thread, scans `zombieList` across `FrameWorkers.run` for listener range, then calls the original
+     `IsoZombie.updateVocalProperties()` in exact `zombieList` order. The pinned `SoundManager.isListenerInRange`
+     hook uses the prepared result only during that call, preserving game and mod vocal logic. Conflicting vocal patches
+     and an unavailable range hook use stock directly.
+  3. **Near-vehicle fast filter (`IsoGameCharacter.getNearVehicle()`):** Skips 9-16 chunk lookups in O(1) when zero vehicles exist or a single unique match is found; falls back to stock chunk-order scan whenever 2+ vehicles are within 4 tiles so tie-breaking stays exact.
+  4. **Farming plant fast lookup (`IsoGridSquare.getFarmingPlant()`):** Caches the `"farming"` `GlobalObjectSystem` by registry index and verifies its identity, including replacements at the same system count. Returns `null` in O(1) when zero crops exist.
+  5. **Animal vocal list index (`IsoCell.ProcessObjects(Iterator)`):** Caches the ordered `IsoAnimal` subset of `IsoCell.objectList` keyed on `HashSet.modCount` (via `AnimalLosIndex.hashSetModCount`), avoiding per-tick scans over hundreds of zombies.
+  6. **Dead-body rot/removal parallel filter (`IsoDeadBody.updateBodies()`):** Classifies human corpses read-only across `FrameWorkers.run` and applies stock rotting/removal/RNG strictly on the game thread in exact order only for corpses needing a transition (falling back to stock when any animal corpse is present).
+     Both animal vocal and corpse preparation may fall back before application. Once application starts, any error reaches the game's original error handler without replaying completed side effects.
+- Offline check: `tests/ahrisim` verifies bytecode hooks, stacking, pin rejection, and exact stock parity across all 6 passes.
 
-Draw one frame while the next simulates. Needs steps 3 and 4, plus a copy of everything the drawing half reads. It can add
-input delay, so that gets measured first. Single player only to begin with.
+## Step 5: overlap (opt-in pipeline written, 22 December 2026; awaiting live latency measurement)
+
+`AhriFrameOverlap` + `AhriFrameOverlapPatch` (pinned `GameWindow.frameStep()V` on 42.23, opt-in via `-Dpzo.ahriOverlap=true` with composition or frame generation enabled) provides a double-buffered, zero-reference-retaining SoA `FrameSnapshot` and async `FrameWorkers` render-prep stage with explicit pre-render barriers, single-player-only enforcement, automatic stand-down on pause / split-screen / MP / `ModDrawLists` / heavy chunk handoff, and microsecond latency telemetry (`diagnosticJson()`). `AhriFrame` reuses worker projections when object identity and position still match, using live projections for changed objects or missing entries. Offline check: `tests/ahrioverlap`, including the production capture consumer. Live input latency, projection reuse rate, and net frame-time savings still need manual measurements before enabling by default.

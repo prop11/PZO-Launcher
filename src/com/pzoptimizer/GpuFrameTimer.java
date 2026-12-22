@@ -31,19 +31,29 @@ public final class GpuFrameTimer {
     private static long previousReal, previousExtra;
     private static long previousRealSubmit, previousExtraSubmit;
     private static int extraFrames, skippedExtraFrames;
-    // Present time for LiveProfiler, kept while it measures
-    static volatile long presentTotalNs, presentCount;
+    // Render thread totals for LiveProfiler, guarded so the game thread never sees a torn count/sum pair
+    private static final Object liveLock = new Object();
+    private static long liveWaitNs, liveSubmitNs, livePresentNs, liveSubmitCount, livePresentCount;
 
     private GpuFrameTimer() {}
 
     public static void postRender(SpriteRenderer renderer) {
-        if (!recording) {
+        if (!recording && !LiveProfiler.on) {
             renderer.postRender();
             return;
         }
         long submitStart = System.nanoTime();
         renderer.postRender();
-        recordSubmission(System.nanoTime() - submitStart, RenderThread.getWaitTime());
+        long submit = System.nanoTime() - submitStart;
+        long wait = RenderThread.getWaitTime();
+        if (LiveProfiler.on) {
+            synchronized (liveLock) {
+                liveSubmitNs += submit;
+                liveWaitNs += wait;
+                liveSubmitCount++;
+            }
+        }
+        if (recording) recordSubmission(submit, wait);
     }
 
     private static synchronized void recordSubmission(long submit, long wait) {
@@ -70,12 +80,24 @@ public final class GpuFrameTimer {
         long extraStart = copied ? AhriFramePresentation.present(t) : 0;
         long extra = extraStart == 0 ? 0 : System.nanoTime();
         if (LiveProfiler.on) {
-            // Only the render thread writes; the profiler reads the pair on the game thread
-            presentTotalNs += real - t;
-            presentCount++;
+            synchronized (liveLock) {
+                livePresentNs += real - t;
+                livePresentCount++;
+            }
         }
         if (recording) recordPresent(t, real, extraStart, extra, copied);
         if (AhriCompositionPatch.GENERATE) AhriFrameGeneration.afterRealFrame(t);
+    }
+
+    /** Copies presentNs, presentCount, submitNs, waitNs, submitCount atomically for LiveProfiler. */
+    static void snapshotLive(long[] out) {
+        synchronized (liveLock) {
+            out[0] = livePresentNs;
+            out[1] = livePresentCount;
+            out[2] = liveSubmitNs;
+            out[3] = liveWaitNs;
+            out[4] = liveSubmitCount;
+        }
     }
 
     private static synchronized void recordPresent(long start, long real, long extraStart, long extra, boolean copied) {

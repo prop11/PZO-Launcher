@@ -55,6 +55,9 @@ enum LaunchOptimization {
     AHRI_SHADER_UNIFORMS("AhriShaderUniforms", "ahriShaderUniforms", false),
     AHRI_OPAQUE_MODELS("AhriOpaqueModels", "ahriOpaqueModels", false),
     AHRI_TREE_BATCHING("AhriTreeBatching", "ahriTreeBatching", false),
+    AHRI_SHADOW_BATCHING("AhriShadowBatching", "ahriShadowBatching", false),
+    AHRI_VISPOLY("AhriVisPoly", "ahriVisPoly", false),
+    AHRI_SPRITE_SHADER("AhriSpriteShader", "ahriSpriteShader", false),
     AHRI_GAME("AhriGame", "ahriGame", false),
     // World image and UI kept apart until the swap, which frame generation turns on by itself. Launch property only
     AHRI_COMPOSITION("AhriComposition", "ahriComposition", false),
@@ -111,7 +114,7 @@ enum LaunchOptimization {
     private boolean ahriRendererPass() {
         return switch (this) {
             case SPRITE_OPENGL_BACKEND, CHUNK_OPENGL_BACKEND, AHRI_VBO_SUBMISSION, AHRI_SPRITE_PACKING,
-                 AHRI_SHADER_UNIFORMS, AHRI_OPAQUE_MODELS, AHRI_TREE_BATCHING -> true;
+                 AHRI_SHADER_UNIFORMS, AHRI_OPAQUE_MODELS, AHRI_TREE_BATCHING, AHRI_SHADOW_BATCHING, AHRI_VISPOLY, AHRI_SPRITE_SHADER -> true;
             default -> false;
         };
     }

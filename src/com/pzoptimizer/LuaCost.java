@@ -41,6 +41,7 @@ public final class LuaCost {
         final String label, where, mod;
         final int kind;
         final boolean self;
+        Handler nextSameProto;
         long frameNs, frameBytes, frameMax;
         int frameCalls;
         boolean touched;
@@ -83,8 +84,10 @@ public final class LuaCost {
 
     private static final String SELF_MOD = "MPOptimiser";
     private static final IdentityHashMap<Object, Handler> handlers = new IdentityHashMap<>();
+    private static final ArrayList<Handler> allHandlers = new ArrayList<>();
     // Direct-mapped cache in front of the map; most frames call the same few hundred functions
     private static final Object[] cacheKey = new Object[512];
+    private static final String[] cacheLabel = new String[512];
     private static final Handler[] cacheVal = new Handler[512];
     private static final ArrayList<Handler> touched = new ArrayList<>();
 
@@ -299,13 +302,45 @@ public final class LuaCost {
         if (ModApi.anyWrapper) fn = ModApi.originalOf(fn);
         Object proto = fn instanceof se.krka.kahlua.vm.LuaClosure lc && lc.prototype != null ? lc.prototype : fn;
         int slot = System.identityHashCode(proto) & 511;
-        if (cacheKey[slot] == proto) return cacheVal[slot];
-        Handler h = handlers.get(proto);
-        if (h == null) {
+        if (cacheKey[slot] == proto) {
+            String cl = cacheLabel[slot];
+            if (label == cl || (label != null && label.equals(cl))) return cacheVal[slot];
+        }
+        Handler head = handlers.get(proto);
+        Handler h = null;
+        if (head == null) {
             h = newHandler(proto, label);
             handlers.put(proto, h);
+            allHandlers.add(h);
+        } else if (label == null) {
+            for (Handler cur = head; cur != null; cur = cur.nextSameProto) {
+                if (cur.kind != EVENT) {
+                    h = cur;
+                    break;
+                }
+            }
+            if (h == null) {
+                h = newHandler(proto, null);
+                h.nextSameProto = head.nextSameProto;
+                head.nextSameProto = h;
+                allHandlers.add(h);
+            }
+        } else {
+            for (Handler cur = head; cur != null; cur = cur.nextSameProto) {
+                if (cur.kind == EVENT && label.equals(cur.label)) {
+                    h = cur;
+                    break;
+                }
+            }
+            if (h == null) {
+                h = newHandler(proto, label);
+                h.nextSameProto = head.nextSameProto;
+                head.nextSameProto = h;
+                allHandlers.add(h);
+            }
         }
         cacheKey[slot] = proto;
+        cacheLabel[slot] = label;
         cacheVal[slot] = h;
         return h;
     }
@@ -500,7 +535,7 @@ public final class LuaCost {
     private static void loadBegin(String phase) {
         if (!LaunchOptimization.PROFILER_LOAD_REPORT.enabled()) return;
         if (loading && phase.equals(loadPhase)) return;
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             h.loadNs = 0;
             h.loadCalls = 0;
             h.loadMax = 0;
@@ -575,6 +610,7 @@ public final class LuaCost {
             h = new Handler(key, LiveProfiler.clean(name), ZONE, file + ":" + LiveProfiler.clean(name), mod);
             zones.put(key, h);
             handlers.put(key, h);
+            allHandlers.add(h);
         }
         stFn[d] = h;
         stLabel[d] = null;
@@ -599,14 +635,14 @@ public final class LuaCost {
     static IdentityHashMap<Object, Double> liveMsByPrototype() {
         IdentityHashMap<Object, Double> out = new IdentityHashMap<>();
         double frames = Math.max(1, liveFrames());
-        for (Handler h : handlers.values()) out.merge(h.prototype, h.liveNs() / 1e6 / frames, Double::sum);
+        for (Handler h : allHandlers) out.merge(h.prototype, h.liveNs() / 1e6 / frames, Double::sum);
         return out;
     }
 
     /** PE per handler with failed calls: mod, label, script, failed calls, ms spent in them, all calls. */
     static void errorTime(StringBuilder sb) {
         List<Handler> list = new ArrayList<>();
-        for (Handler h : handlers.values()) if (h.errCalls > 0 && !h.self) list.add(h);
+        for (Handler h : allHandlers) if (h.errCalls > 0 && !h.self) list.add(h);
         list.sort((a, b) -> Long.compare(b.errNs, a.errNs));
         for (int i = 0; i < Math.min(40, list.size()); i++) {
             Handler h = list.get(i);
@@ -620,7 +656,7 @@ public final class LuaCost {
     static Map<String, Double> sessionModMs() {
         HashMap<String, Double> out = new HashMap<>();
         if (allFrames <= 0) return out;
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.self || h.allNs == 0 || h.kind == ZONE) continue;
             out.merge(h.mod, h.allNs / 1e6 / allFrames, Double::sum);
         }
@@ -633,7 +669,7 @@ public final class LuaCost {
 
     /** One handler by its Scripts tab key (mod|script:function|label), or null. */
     static Handler handlerByKey(String key) {
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (HandlerControl.keyOf(h.mod, h.where, h.label).equals(key)) return h;
         }
         return null;
@@ -646,7 +682,7 @@ public final class LuaCost {
     /** One script path per mod, to find its folder (ProfilerHistory). */
     static Map<String, String> modWheres() {
         HashMap<String, String> out = new HashMap<>();
-        for (Handler h : handlers.values()) if (h.kind != ZONE) out.putIfAbsent(h.mod, h.where);
+        for (Handler h : allHandlers) if (h.kind != ZONE) out.putIfAbsent(h.mod, h.where);
         return out;
     }
 
@@ -666,7 +702,7 @@ public final class LuaCost {
     }
 
     static void reset() {
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             h.allNs = h.allCalls = h.allBytes = h.allMax = 0;
             h.errNs = h.errCalls = 0;
             h.sec = null;
@@ -686,7 +722,7 @@ public final class LuaCost {
     }
 
     static void recordingStarted() {
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             h.recNs = h.recCalls = h.recBytes = h.recSlowNs = h.recMax = 0;
         }
         recFrames = 0;
@@ -818,7 +854,7 @@ public final class LuaCost {
     /** PZO's own Lua (this window and the overlay) in ms per frame over the last 10 s. */
     static double selfMsPerFrame() {
         long ns = 0;
-        for (Handler h : handlers.values()) if (h.self) ns += h.liveNs();
+        for (Handler h : allHandlers) if (h.self) ns += h.liveNs();
         return ns / 1e6 / Math.max(1, liveFrames());
     }
 
@@ -858,7 +894,7 @@ public final class LuaCost {
     static List<Object[]> modTotals(boolean live, int limit) {
         int frames = Math.max(1, live ? liveFrames() : (int) Math.min(Integer.MAX_VALUE, allFrames));
         HashMap<String, double[]> byMod = new HashMap<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.self) continue;
             long n = ns(h, live);
             if (n == 0) continue;
@@ -874,7 +910,7 @@ public final class LuaCost {
     static void overview(StringBuilder sb) {
         int frames = Math.max(1, liveFrames());
         long luaNs = 0;
-        for (Handler h : handlers.values()) if (!h.self) luaNs += h.liveNs();
+        for (Handler h : allHandlers) if (!h.self) luaNs += h.liveNs();
         List<Object[]> top = modTotals(true, 1);
         sb.append("O\t").append(LiveProfiler.fmt(luaNs / 1e6 / frames)).append('\t')
             .append(LiveProfiler.fmt(costMsPerFrame())).append('\t').append(LiveProfiler.fmt(selfMsPerFrame())).append('\t')
@@ -899,7 +935,7 @@ public final class LuaCost {
     static void mods(StringBuilder sb, boolean live) {
         int frames = Math.max(1, live ? liveFrames() : (int) Math.min(Integer.MAX_VALUE, allFrames));
         HashMap<String, long[]> byMod = new HashMap<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.self) continue;
             long n = ns(h, live);
             if (n == 0) continue;
@@ -929,7 +965,7 @@ public final class LuaCost {
     static void handlers(StringBuilder sb, boolean live, String sort, String mod, String label) {
         int frames = Math.max(1, live ? liveFrames() : (int) Math.min(Integer.MAX_VALUE, allFrames));
         List<Handler> list = new ArrayList<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.self || ns(h, live) == 0) continue;
             if (!mod.isEmpty() && !mod.equals(h.mod)) continue;
             // "kind=zone" lists one kind instead of one label
@@ -964,7 +1000,7 @@ public final class LuaCost {
     static void events(StringBuilder sb, boolean live) {
         int frames = Math.max(1, live ? liveFrames() : (int) Math.min(Integer.MAX_VALUE, allFrames));
         HashMap<String, long[]> byLabel = new HashMap<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.self) continue;
             long n = ns(h, live);
             if (n == 0) continue;
@@ -1021,7 +1057,7 @@ public final class LuaCost {
         HashMap<String, long[]> byMod = new HashMap<>();
         long fileNs = 0, handlerNs = 0;
         List<Handler> list = new ArrayList<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.loadNs == 0 || h.self) continue;
             long[] a = byMod.computeIfAbsent(h.mod, k -> new long[5]);
             if (h.kind == FILE) {
@@ -1059,7 +1095,7 @@ public final class LuaCost {
     static void allocations(StringBuilder sb, boolean live) {
         int frames = Math.max(1, live ? liveFrames() : (int) Math.min(Integer.MAX_VALUE, allFrames));
         HashMap<String, long[]> byMod = new HashMap<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.self) continue;
             long b = live ? h.liveBytes() : h.allBytes;
             if (b == 0) continue;
@@ -1105,7 +1141,7 @@ public final class LuaCost {
         int f = Math.max(1, frames);
         HashMap<String, double[]> byMod = new HashMap<>();
         HashMap<String, Handler> topOf = new HashMap<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.recNs == 0 || h.self) continue;
             double[] a = byMod.computeIfAbsent(h.mod, k -> new double[4]);
             a[0] += h.recNs;
@@ -1126,7 +1162,7 @@ public final class LuaCost {
                 .append(LiveProfiler.fmt(a[3] / 1024.0 / f)).append('\n');
         }
         HashMap<String, List<Handler>> handlersOf = new HashMap<>();
-        for (Handler h : handlers.values()) {
+        for (Handler h : allHandlers) {
             if (h.recNs == 0 || h.self) continue;
             handlersOf.computeIfAbsent(h.mod, k -> new ArrayList<>()).add(h);
         }

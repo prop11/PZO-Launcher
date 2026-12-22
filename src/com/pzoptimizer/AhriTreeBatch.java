@@ -66,6 +66,7 @@ public final class AhriTreeBatch {
         if (!open) return;
         open = false;
         vbor.flush();
+        AhriGlState.invalidate();
     }
 
     private static void fail(Throwable t) {

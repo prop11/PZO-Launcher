@@ -16,13 +16,16 @@ import zombie.core.textures.Texture;
 import zombie.iso.IsoCamera;
 import zombie.iso.IsoCell;
 import zombie.iso.IsoChunkLevel;
+import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoWorld;
+import zombie.iso.fboRenderChunk.FBORenderCutaways;
 import zombie.iso.objects.RainManager;
 
 /**
  * Cheaper rain splashes. Vanilla rolls 64 synchronized random checks per chunk level per frame; I jump straight to the
- * next hit with a geometric skip instead, which is the same distribution with about 1% of the random calls. The 4
- * splash frame textures are also cached so each splash doesn't do a HashMap lookup and a string concat.
+ * next hit with a geometric skip instead, which is the same distribution with about 1% of the random calls. Indoor,
+ * vegetation, and air squares are filtered before arming a splash, and invisible splashes skip lighting queries. The 4 splash
+ * frame textures are also cached so each splash doesn't do a HashMap lookup and a string concat.
  */
 public final class RainSplashGovernor {
 
@@ -89,14 +92,19 @@ public final class RainSplashGovernor {
         float step = 0.08F * (30.0F / lockFPS);
         float[] frames = level.rainSplashFrame;
         byte[] flags = level.rainFlags;
+        IsoGridSquare[] squares = level.squares;
         int len = frames.length;
 
         for (int i = 0; i < len; i++) {
             float f = frames[i];
             if (f < 0.0F) {
                 if (skipCount == 0) {
-                    frames[i] = 0.0F;
-                    flags[i] = (byte) (flags[i] | 2);
+                    // Only arm splashes on exterior solid non-vegetation squares so indoor/air levels never burn render work
+                    IsoGridSquare sq = (squares != null && i < squares.length) ? squares[i] : null;
+                    if (sq != null && sq.isExteriorCache && !sq.isVegitationCache && sq.isSolidFloorCache) {
+                        frames[i] = 0.0F;
+                        flags[i] = (byte) (flags[i] | 2);
+                    }
                     skipCount = calculateSkip(divisor);
                 } else {
                     skipCount--;
@@ -108,6 +116,33 @@ public final class RainSplashGovernor {
                 } else {
                     frames[i] = f;
                 }
+            }
+        }
+    }
+
+    public static void renderRainSplashes(IsoChunkLevel level, int playerIndex) {
+        if (level == null || !level.raining) return;
+        float[] frames = level.rainSplashFrame;
+        byte[] flags = level.rainFlags;
+        IsoGridSquare[] squares = level.squares;
+        FBORenderCutaways.ChunkLevelData cutawayLevel = null;
+
+        for (int i = 0, len = frames.length; i < len; i++) {
+            float f = frames[i];
+            if (f < 0.0F) continue;
+            IsoGridSquare sq = (squares != null && i < squares.length)
+                ? squares[i]
+                : (level.chunk != null ? level.chunk.getGridSquare(i & 7, i >>> 3, level.level) : null);
+            if (sq == null) continue;
+            if (cutawayLevel == null) {
+                cutawayLevel = level.chunk.getCutawayDataForLevel(level.level);
+            }
+            if (cutawayLevel != null && cutawayLevel.shouldRenderSquare(playerIndex, sq)) {
+                if (sq.isExteriorCache && !sq.isVegitationCache && sq.isSolidFloorCache && sq.isCouldSee(playerIndex)) {
+                    sq.renderRainSplash(playerIndex, sq.getLightInfo(playerIndex), f, (flags[i] & 2) != 0);
+                }
+                // Stock consumes the new-position flag after cutaway accepts the square, even if its splash is invisible.
+                flags[i] = (byte) (flags[i] & -3);
             }
         }
     }
@@ -132,26 +167,49 @@ public final class RainSplashGovernor {
         return Texture.getSharedTexture(name);
     }
 
-    /** Transformer for IsoChunkLevel: swaps updateRainSplashes() for RainSplashGovernor.updateRainSplashes(this). */
+    /** Transformer for IsoChunkLevel: hooks updateRainSplashes() and renderRainSplashes(int). */
     public static boolean patchChunkLevel(ClassNode node) {
+        boolean changed = false;
         MethodNode m = AsmSupport.findMethod(node, "updateRainSplashes", "()V");
-        if (m == null) return false;
-        var stock = new LabelNode();
-        InsnList list = new InsnList();
-        list.add(new FieldInsnNode(Opcodes.GETSTATIC, "com/pzoptimizer/RainSplashGovernor", "active", "Z"));
-        list.add(new JumpInsnNode(Opcodes.IFEQ, stock));
-        list.add(new VarInsnNode(Opcodes.ALOAD, 0));
-        list.add(new MethodInsnNode(
-            Opcodes.INVOKESTATIC,
-            "com/pzoptimizer/RainSplashGovernor",
-            "updateRainSplashes",
-            "(Lzombie/iso/IsoChunkLevel;)V",
-            false
-        ));
-        list.add(new InsnNode(Opcodes.RETURN));
-        list.add(stock);
-        m.instructions.insert(list);
-        return true;
+        if (m != null) {
+            var stock = new LabelNode();
+            InsnList list = new InsnList();
+            list.add(new FieldInsnNode(Opcodes.GETSTATIC, "com/pzoptimizer/RainSplashGovernor", "active", "Z"));
+            list.add(new JumpInsnNode(Opcodes.IFEQ, stock));
+            list.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            list.add(new MethodInsnNode(
+                Opcodes.INVOKESTATIC,
+                "com/pzoptimizer/RainSplashGovernor",
+                "updateRainSplashes",
+                "(Lzombie/iso/IsoChunkLevel;)V",
+                false
+            ));
+            list.add(new InsnNode(Opcodes.RETURN));
+            list.add(stock);
+            m.instructions.insert(list);
+            changed = true;
+        }
+        MethodNode r = AsmSupport.findMethod(node, "renderRainSplashes", "(I)V");
+        if (r != null) {
+            var stock = new LabelNode();
+            InsnList list = new InsnList();
+            list.add(new FieldInsnNode(Opcodes.GETSTATIC, "com/pzoptimizer/RainSplashGovernor", "active", "Z"));
+            list.add(new JumpInsnNode(Opcodes.IFEQ, stock));
+            list.add(new VarInsnNode(Opcodes.ALOAD, 0));
+            list.add(new VarInsnNode(Opcodes.ILOAD, 1));
+            list.add(new MethodInsnNode(
+                Opcodes.INVOKESTATIC,
+                "com/pzoptimizer/RainSplashGovernor",
+                "renderRainSplashes",
+                "(Lzombie/iso/IsoChunkLevel;I)V",
+                false
+            ));
+            list.add(new InsnNode(Opcodes.RETURN));
+            list.add(stock);
+            r.instructions.insert(list);
+            changed = true;
+        }
+        return changed;
     }
 
     /** Transformer for IsoGridSquare: sends Texture.getSharedTexture in renderRainSplash to getSplashTexture. */

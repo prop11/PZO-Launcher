@@ -347,4 +347,38 @@ final class BlackBox {
                 .append('\t').append(LiveProfiler.clean(LiveProfiler.scriptOf(h.where))).append('\n');
         }
     }
+
+    /** Export-friendly summary of the newest captures' worst frames: FD, StallWatch ST/SF stacks, and top 15 CT rows. */
+    static synchronized void exportDetails(StringBuilder sb, int maxCaptures) {
+        int count = Math.min(maxCaptures, captures.size());
+        for (int i = captures.size() - 1; i >= captures.size() - count; i--) {
+            Capture c = captures.get(i);
+            int f = c.worst;
+            long luaNs = 0;
+            for (int k = c.callFrom[f]; k < c.callTo[f]; k++) if (c.callDepth[k] == 0) luaNs += c.callLen[k];
+            sb.append("FD\t").append(f).append('\t').append(LiveProfiler.fmt(c.ms(f)));
+            for (int k = 0; k < 6; k++) sb.append('\t').append(LiveProfiler.fmt(c.parts[f * 8 + k]));
+            sb.append('\t').append(c.callTo[f] - c.callFrom[f]).append('\t').append(LiveProfiler.fmt(luaNs / 1e6)).append('\t').append(c.id)
+                .append('\t').append(c.manual ? 1 : 0).append('\n');
+            if (c.stalls != null) {
+                for (StallWatch.Verdict v : c.stalls) {
+                    if (v == null) continue;
+                    sb.append("ST\t").append(v.thread).append('\t').append(v.state).append('\t').append(v.share).append('\t').append(v.samples)
+                        .append('\t').append(LiveProfiler.clean(v.owner)).append('\t').append(LiveProfiler.clean(v.where)).append('\n');
+                    for (String fr : v.stack) sb.append("SF\t").append(v.thread).append('\t').append(LiveProfiler.clean(fr)).append('\n');
+                }
+            }
+            HashMap<LuaCost.Handler, long[]> own = ownTimes(c, f);
+            List<Map.Entry<LuaCost.Handler, long[]>> list = new ArrayList<>(own.entrySet());
+            list.sort((a, b) -> Long.compare(b.getValue()[0], a.getValue()[0]));
+            for (int j = 0; j < Math.min(15, list.size()); j++) {
+                LuaCost.Handler h = list.get(j).getKey();
+                long[] a = list.get(j).getValue();
+                if (h == null) continue;
+                sb.append("CT\t").append(LiveProfiler.clean(h.mod)).append('\t').append(LiveProfiler.clean(h.label)).append('\t')
+                    .append(LuaCost.KIND_NAMES[h.kind]).append('\t').append(LiveProfiler.clean(LiveProfiler.scriptOf(h.where))).append('\t')
+                    .append(LiveProfiler.fmt(a[0] / 1e6)).append('\t').append(a[1]).append('\t').append(LiveProfiler.fmt(a[2] / 1e6)).append('\n');
+            }
+        }
+    }
 }

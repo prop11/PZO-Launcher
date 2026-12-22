@@ -20,13 +20,17 @@ import org.lwjgl.system.MemoryUtil;
  * same picture in the other image. Then every pixel of the new image takes its color from the images whose block moves
  * the way that pixel needs. Ground that a character has just uncovered comes only from the image that shows it.
  *
+ * Motion maps use 16-bit signed integers (GL_R16I): 0 is the still world, 1..MOVERS are tracked movers (up to 1024),
+ * and UNMATCHED_ID (32767) marks blocks with no match in the neighbour image.
+ *
  * Images are bottom up like the window's own. Mover positions are y down, so the shaders flip once on the way in.
  */
 final class AhriInterpolator {
-    static final int TILE = 64, PER_TILE = 15, BLOCK = 2;
-    // Set next to a tile's mover count when one of them is a vehicle
-    private static final int RIGID = 256;
-    private static final int MOVERS = 254;
+    static final int TILE = 64, PER_TILE = 31, BLOCK = 2;
+    // Set next to a tile's mover count when one of them is a vehicle (PER_TILE = 31 fits in bits 0..5)
+    private static final int RIGID = 64;
+    static final int MOVERS = 1024;
+    private static final int UNMATCHED_ID = 32767;
     // How far a character or vehicle reaches around its position, in iso units: left and right, up, down
     private static final float[][] REACH = {{110f, 230f, 60f}, {360f, 360f, 260f}};
 
@@ -146,7 +150,7 @@ final class AhriInterpolator {
                 bind(1, pass == 0 ? textureB : textureA);
                 GL20C.glUniform1i(uniform(match, "Here"), 0);
                 GL20C.glUniform1i(uniform(match, "There"), 1);
-                GL42C.glBindImageTexture(0, motion[used > 0 ? pass + 2 : pass], 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R8I);
+                GL42C.glBindImageTexture(0, motion[used > 0 ? pass + 2 : pass], 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R16I);
                 GL43C.glDispatchCompute(((width + BLOCK - 1) / BLOCK + 7) / 8, ((height + BLOCK - 1) / BLOCK + 7) / 8, 1);
             }
         }
@@ -163,7 +167,7 @@ final class AhriInterpolator {
                 GL20C.glUniform1i(uniform(settle, "Matched"), 0);
                 GL20C.glUniform1i(uniform(settle, "Older"), 1);
                 GL20C.glUniform1i(uniform(settle, "Newer"), pass);
-                GL42C.glBindImageTexture(0, motion[pass], 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R8I);
+                GL42C.glBindImageTexture(0, motion[pass], 0, false, 0, GL15C.GL_WRITE_ONLY, GL30C.GL_R16I);
                 GL43C.glDispatchCompute(((width + BLOCK - 1) / BLOCK + 7) / 8, ((height + BLOCK - 1) / BLOCK + 7) / 8, 1);
             }
         }
@@ -238,10 +242,10 @@ final class AhriInterpolator {
                 for (int ty = Math.max(0, (int) y0 / TILE); ty <= Math.min(tilesY - 1, (int) y1 / TILE); ty++) {
                     for (int tx = Math.max(0, (int) x0 / TILE); tx <= Math.min(tilesX - 1, (int) x1 / TILE); tx++) {
                         int at = (ty * tilesX + tx) * (PER_TILE + 1) * 4;
-                        int head = tileData.getInt(at), n = head & RIGID - 1;
+                        int head = tileData.getInt(at), n = head & (RIGID - 1);
                         if (n == PER_TILE) continue;
                         tileData.putInt(at + 4 + n * 4, used);
-                        tileData.putInt(at, head + 1 | (b.moverKind[i] == AhriFrame.VEHICLE ? RIGID : 0));
+                        tileData.putInt(at, (head + 1) | (b.moverKind[i] == AhriFrame.VEHICLE ? RIGID : 0));
                     }
                 }
             }
@@ -268,7 +272,7 @@ final class AhriInterpolator {
                 motion[i] = GL11C.glGenTextures();
                 GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
                 GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, motion[i]);
-                GL42C.glTexStorage2D(GL11C.GL_TEXTURE_2D, 1, GL30C.GL_R8I, (w + BLOCK - 1) / BLOCK, (h + BLOCK - 1) / BLOCK);
+                GL42C.glTexStorage2D(GL11C.GL_TEXTURE_2D, 1, GL30C.GL_R16I, (w + BLOCK - 1) / BLOCK, (h + BLOCK - 1) / BLOCK);
                 GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_NEAREST);
                 GL11C.glTexParameteri(GL11C.GL_TEXTURE_2D, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
             }
@@ -282,6 +286,8 @@ final class AhriInterpolator {
         #define TILE %d
         #define BLOCK %d
         #define RIGID %d
+        #define STILL 0
+        #define UNMATCHED_ID %d
         // This player's part of the image, from the bottom left
         uniform ivec2 Size, Corner, Full;
         uniform vec3 ViewA, ViewB;
@@ -303,13 +309,12 @@ final class AhriInterpolator {
             return (vec2(Corner) + vec2(p.x, float(Size.y) - p.y)) / vec2(Full);
         }
         bool inside(vec2 p) { return all(greaterThanEqual(p, vec2(0.0))) && all(lessThan(p, vec2(Size))); }
-        """.formatted(PER_TILE, TILE, BLOCK, RIGID);
+        """.formatted(PER_TILE, TILE, BLOCK, RIGID, UNMATCHED_ID);
 
-    // Motion of a block: the mover it belongs to minus 128, -128 for the still world, 127 when nothing fits because
-    // the other image doesn't show it
+    // Motion of a block: 0 for the still world, 1..MOVERS for a mover, UNMATCHED_ID when nothing fits
     private static final String MATCH = SHARED + """
         layout(local_size_x = 8, local_size_y = 8) in;
-        layout(r8i, binding = 0) writeonly uniform iimage2D Motion;
+        layout(r16i, binding = 0) writeonly uniform iimage2D Motion;
         uniform sampler2D Here, There;
         uniform int Backward;
 
@@ -345,12 +350,12 @@ final class AhriInterpolator {
             n = 0;
             #endif
             if (n == 0) {
-                imageStore(Motion, cell, ivec4(-128, 0, 0, 0));
+                imageStore(Motion, cell, ivec4(STILL, 0, 0, 0));
                 return;
             }
             for (int i = 0; i < 9; i++) seen[i] = textureLod(Here, uv(p + taps[i]), 0.0).rgb;
             float best = inside(q) ? cost(q) : 5.4, still = best;
-            int chosen = 0;
+            int chosen = STILL;
             // A tie goes to the still world
             best = best * 0.85 - 0.04;
             for (int i = 0; i < n; i++) {
@@ -369,7 +374,7 @@ final class AhriInterpolator {
             #endif
             #if LIMBS
             // Not the ground, and no body moved this way as a whole: an arm or leg that swung a bit further
-            if (chosen == 0 && !rigid && still > 0.7) {
+            if (chosen == STILL && !rigid && still > 0.7) {
                 float swung = still * 0.6;
                 for (int i = 0; i < n; i++) {
                     int id = int(tile[at + 1 + i]);
@@ -386,18 +391,18 @@ final class AhriInterpolator {
                         }
                     }
                 }
-                if (chosen == 0) chosen = 255;
+                if (chosen == STILL) chosen = UNMATCHED_ID;
             }
             #endif
             // A car looks the same in both images, a walking body never quite does
-            imageStore(Motion, cell, ivec4(rigid && best > UNMATCHED ? 127 : chosen - 128, 0, 0, 0));
+            imageStore(Motion, cell, ivec4(rigid && best > UNMATCHED ? UNMATCHED_ID : chosen, 0, 0, 0));
         }
         """;
 
     // What is about to be covered, or was until now, is always the thing further back
     private static final String SETTLE = SHARED + """
         layout(local_size_x = 8, local_size_y = 8) in;
-        layout(r8i, binding = 0) writeonly uniform iimage2D Motion;
+        layout(r16i, binding = 0) writeonly uniform iimage2D Motion;
         uniform isampler2D Matched, Older;
         uniform int Newer;
         const ivec2 ways[8] = ivec2[](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1),
@@ -408,7 +413,7 @@ final class AhriInterpolator {
             if (any(greaterThanEqual(cell, size))) return;
             int own = texelFetch(Matched, cell, 0).x;
             bool rigid = false, arrived = false;
-            if (own == 127) {
+            if (own == UNMATCHED_ID) {
                 vec2 p = (vec2(cell) + 0.5) * float(BLOCK);
                 p.y = float(Size.y) - p.y;
                 rigid = int(tile[tileAt(p)]) >= RIGID;
@@ -416,28 +421,28 @@ final class AhriInterpolator {
                     // Ground before and something else now: part of a body came here
                     vec2 q = toScreen(toWorld(p, ViewB), ViewA);
                     ivec2 old = ivec2(vec2(q.x, float(Size.y) - q.y)) / BLOCK;
-                    arrived = inside(q) && texelFetch(Older, clamp(old, ivec2(0), size - 1), 0).x == -128;
+                    arrived = inside(q) && texelFetch(Older, clamp(old, ivec2(0), size - 1), 0).x == STILL;
                 }
             }
             if (arrived) {
-                own = -128;
+                own = STILL;
                 const int near[4] = int[](1, 2, 4, 7);
-                for (int r = 0; r < 4 && own == -128; r++) for (int i = 0; i < 8; i++) {
+                for (int r = 0; r < 4 && own == STILL; r++) for (int i = 0; i < 8; i++) {
                     int other = texelFetch(Matched, clamp(cell + ways[i] * near[r], ivec2(0), size - 1), 0).x;
-                    if (other == 127 || other == -128) continue;
+                    if (other == UNMATCHED_ID || other == STILL) continue;
                     own = other;
                     break;
                 }
-            } else if (own == 127) {
-                own = -128;
+            } else if (own == UNMATCHED_ID) {
+                own = STILL;
                 float back = 1e9;
                 const int reach[5] = int[](2, 5, 9, 14, 20);
                 for (int r = 0; r < 5; r++) for (int i = 0; i < 8; i++) {
                     ivec2 at = cell + ways[i] * reach[r];
                     if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, size))) continue;
                     int other = texelFetch(Matched, at, 0).x;
-                    if (other == 127) continue;
-                    float depth = other == -128 ? -1e8 : mover[other + 127].b.y;
+                    if (other == UNMATCHED_ID) continue;
+                    float depth = other == STILL ? -1e8 : mover[other - 1].b.y;
                     if (depth < back) {
                         back = depth;
                         own = other;
@@ -454,7 +459,7 @@ final class AhriInterpolator {
                 if (same < 3) {
                     int most = same;
                     for (int i = 0; i < 8; i++) {
-                        if (near[i] == 127) continue;
+                        if (near[i] == UNMATCHED_ID) continue;
                         int count = 0;
                         for (int j = 0; j < 8; j++) if (near[j] == near[i]) count++;
                         if (count > most) {
@@ -488,8 +493,15 @@ final class AhriInterpolator {
         void main() {
             vec2 p = vec2(gl_FragCoord.x - float(Corner.x), float(Size.y + Corner.y) - gl_FragCoord.y);
             vec2 w = toWorld(p, ViewNow);
-            // Past the edge the outermost pixels are stretched by the few pixels the camera moved
+            // Past the edge of B, fall back to A when A still covers it (zoom-in or reversal) before stretching B's edge
             vec2 b = toScreen(w, ViewB);
+            if (!inside(b)) {
+                vec2 aEdge = toScreen(w, ViewA);
+                if (inside(aEdge)) {
+                    color = vec4(textureLod(ImageA, uv(aEdge), 0.0).rgb, 1.0);
+                    return;
+                }
+            }
             color = vec4(newer(b), 1.0);
             int at = tileAt(p);
             int n = int(tile[at]) & (RIGID - 1);
@@ -504,7 +516,7 @@ final class AhriInterpolator {
                 Mover m = mover[id - 1];
                 if (m.now.y <= front) continue;
                 vec2 mb = toScreen(w - m.now + m.b, ViewB);
-                if (!inside(mb) || motionAt(MotionB, mb).x != id - 128) continue;
+                if (!inside(mb) || motionAt(MotionB, mb).x != id) continue;
                 front = m.now.y;
                 from = mb;
             }
@@ -513,9 +525,9 @@ final class AhriInterpolator {
                 return;
             }
             int covered = motionAt(MotionB, b).x;
-            if (covered == -128) return;
+            if (covered == STILL) return;
             // Still on the body that was here, in a spot that matched something else
-            Mover here = mover[covered + 127];
+            Mover here = mover[covered - 1];
             vec2 mb = toScreen(w - here.now + here.b, ViewB);
             for (int i = 0; i < 8; i++) {
                 if (motionAt(MotionB, mb + ways[i] * 4.0).x == covered && motionAt(MotionB, mb - ways[i] * 4.0).x == covered) {
@@ -525,15 +537,24 @@ final class AhriInterpolator {
             }
             // Just uncovered: the image before may still show it
             vec2 a = toScreen(w, ViewA);
-            if (inside(a) && motionAt(MotionA, a).x == -128) {
+            if (inside(a) && motionAt(MotionA, a).x == STILL) {
                 color.rgb = textureLod(ImageA, uv(a), 0.0).rgb;
                 return;
             }
-            for (int r = 2; r <= 32; r *= 2) for (int i = 0; i < 8; i++) {
-                vec2 q = b + ways[i] * float(r);
-                if (!inside(q) || motionAt(MotionB, q).x != -128) continue;
-                color.rgb = newer(q);
-                return;
+            // Average all still hits at the closest ring to avoid single-pixel disocclusion specks in dense crowds
+            for (int r = 2; r <= 32; r *= 2) {
+                vec3 sum = vec3(0.0);
+                float hits = 0.0;
+                for (int i = 0; i < 8; i++) {
+                    vec2 q = b + ways[i] * float(r);
+                    if (!inside(q) || motionAt(MotionB, q).x != STILL) continue;
+                    sum += newer(q);
+                    hits += 1.0;
+                }
+                if (hits > 0.0) {
+                    color.rgb = sum / hits;
+                    return;
+                }
             }
         }
         """;
@@ -568,10 +589,10 @@ final class AhriInterpolator {
                     if (now.y <= front) continue;
                     vec2 ma = toScreen(w - now + m.a, ViewA), mb = toScreen(w - now + m.b, ViewB);
                     ivec4 la = motionAt(MotionA, ma), lb = motionAt(MotionB, mb);
-                    vec2 hit = vec2(la.x == id - 128 && inside(ma), lb.x == id - 128 && inside(mb));
+                    vec2 hit = vec2(la.x == id && inside(ma), lb.x == id && inside(mb));
                     if (hit.x + hit.y == 0.0) continue;
                     // Seen in one image only: it has to beat a still world both images agree on
-                    if (hit.x + hit.y < 2.0 && motionAt(MotionA, a).x == -128 && motionAt(MotionB, b).x == -128
+                    if (hit.x + hit.y < 2.0 && motionAt(MotionA, a).x == STILL && motionAt(MotionB, b).x == STILL
                         && inside(a) && inside(b)) continue;
                     front = now.y;
                     bestA = ma;
@@ -584,14 +605,14 @@ final class AhriInterpolator {
                     if (rigid) {
                         // Behind something else in one of them
                         ivec2 seenAs = ivec2(motionAt(MotionA, a).x, motionAt(MotionB, b).x);
-                        taken = max(taken, vec2(inside(a) && seenAs.x == -128, inside(b) && seenAs.y == -128));
+                        taken = max(taken, vec2(inside(a) && seenAs.x == STILL, inside(b) && seenAs.y == STILL));
                     } else {
                         // Bodies change shape between the two, so both have a say even where only one matched
                         taken = vec2(inside(a), inside(b));
                     }
                     weight = vec2(1.0 - T, T) * taken;
                 } else {
-                    vec2 clear = vec2(motionAt(MotionA, a).x == -128, motionAt(MotionB, b).x == -128);
+                    vec2 clear = vec2(motionAt(MotionA, a).x == STILL, motionAt(MotionB, b).x == STILL);
                     if (dot(weight, clear) > 0.0) weight *= clear;
                 }
             }
