@@ -23,6 +23,7 @@ import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoObject;
 import zombie.iso.IsoPuddles;
 import zombie.iso.IsoPuddlesGeometry;
+import zombie.iso.SpriteDetails.IsoFlagType;
 import zombie.iso.PlayerCamera;
 import zombie.iso.fboRenderChunk.FBORenderLevels;
 import zombie.iso.fboRenderChunk.ObjectRenderLayer;
@@ -38,20 +39,18 @@ import zombie.iso.fboRenderChunk.ObjectRenderLayer;
  * My walk keeps, per chunk level:
  * - the squares that pass the tests that only change with a bake or a cut-away change (level, cut-away), rebuilt when
  *   the level is baked again, its cut-away flags change or the puddle setting changes
- * - each square's floor object. IsoGridSquare.getFloor scans the square's objects, and doing that per puddle square per
- *   frame was most of this walk's cost; a floor only changes with an object change, which re-bakes the level
+ * - each square's floor object, checked against the live square before packing
  * - each square's 32 packed floats, minus the camera jiggle. The puddle shape (pdne/pdnw/pda/pnon, x, y) is only
  *   written by IsoPuddlesGeometry.init when its recalc flag is set, or by shouldRender's first pass on the lowest
  *   puddle setting, so a square is packed again when its geometry object or recalc flag says so, after calling
  *   shouldRender, and when the cached light or depth was refreshed. A frame then copies each shown square's block and
  *   adds the jiggle to its 8 position floats, the same sums the stock walk does
- * - the corner lights, re-read when the level is re-baked or waiting for a lighting re-bake (every corner light change
- *   in the FBO renderer marks its level dirty for lighting first)
+ * - the corner lights, read live each frame because a bake may have consumed the lighting dirty flag already
  * - the corner depths, redone when the player's square or the camera's model jiggle correction changes (so in practice,
  *   kept while the camera stands still)
  *
  * On screen, the floor's layer and the puddle shape are still tested every frame in stock order, and the shape is
- * read fresh. A floor added or removed is picked up at the next bake, at most a frame later. The translucent-floor
+ * read fresh. A floor added or removed is picked up before packing. The translucent-floor
  * and chunk-texture puddle passes are left to the game.
  *
  * With enough puddles on screen the frame workers do the corner depths, the per-frame tests and the copying
@@ -68,19 +67,21 @@ public final class PuddleFrameCache {
     public static final AtomicLong lightRefreshes = new AtomicLong();
     public static final AtomicLong depthRefreshes = new AtomicLong();
 
-    private static final long DIRTY_LIGHTING = zombie.iso.fboRenderChunk.FBORenderChunk.DIRTY_LIGHTING;
     // Corner order of IsoPuddlesGeometry.updateLighting
     private static final int[] LIGHT_CORNER = {0, 3, 2, 1};
 
     static final class Level {
         int bakeStamp = -1, epoch, srcSize, n;
         final byte[] flags = new byte[64];
+        IsoGridSquare[] source = new IsoGridSquare[0];
         IsoGridSquare[] squares = new IsoGridSquare[16];
         IsoObject[] floors = new IsoObject[16];
         float[] light = new float[64];
         float[] depth = new float[64];
         IsoPuddlesGeometry[] pgs = new IsoPuddlesGeometry[16];
         boolean[] shown = new boolean[16];
+        boolean[] onScreen = new boolean[16];
+        boolean screenCaptured;
         float[] packed = new float[16 * 32];
         boolean lightValid, depthValid, packedValid;
         int depthCamX, depthCamY, depthJigX, depthJigY;
@@ -210,10 +211,11 @@ public final class PuddleFrameCache {
             squaresDrawn.addAndGet(num);
             return true;
         } catch (Throwable t) {
-            // Puddles might already be queued this frame, so skip the stock pass once rather than drawing them twice
             broken = true;
             PZOLogger.warn("[PuddleFrameCache] Stood down from the next frame, puddles drawn by the stock pass: " + t);
-            return true;
+            if (t instanceof RuntimeException runtime) throw runtime;
+            if (t instanceof Error error) throw error;
+            throw new IllegalStateException(t);
         } finally {
             // Or it keeps the last chunks of a closed save alive
             frame.clear();
@@ -230,25 +232,50 @@ public final class PuddleFrameCache {
         lv.z = z;
         zombie.iso.fboRenderChunk.FBORenderCutaways.ChunkLevelData levelData = chunk.getCutawayDataForLevel(z);
         byte[] flags = levelData.squareFlags[playerIndex];
-        if (lv.bakeStamp != s.bakeStamp || lv.epoch != epoch || lv.srcSize != src.size() || !Arrays.equals(lv.flags, flags)) {
+        if (lv.bakeStamp != s.bakeStamp || lv.epoch != epoch || !sameSquares(lv, src) || !Arrays.equals(lv.flags, flags)) {
             rebuild(lv, s.bakeStamp, epoch, src, flags, levelData, playerIndex, z);
         }
-        if (renderLevels.isDirty(z, DIRTY_LIGHTING, zombie.core.Core.getInstance().getZoom(playerIndex))) lv.lightValid = false;
-        if (!lv.lightValid) {
-            boolean noLighting = zombie.debug.DebugOptions.instance.fboRenderChunk.nolighting.getValue();
-            for (int k = 0; k < lv.n; k++) {
-                IsoGridSquare sq = lv.squares[k];
-                for (int c = 0; c < 4; c++) {
-                    float l = Float.intBitsToFloat(noLighting ? -1 : sq.getVertLight(LIGHT_CORNER[c], framePlayer));
-                    lv.light[k * 4 + c] = l;
-                    // straight into the packed block too, so a light change doesn't repack the shape
-                    lv.packed[k * 32 + c * 8 + 6] = l;
+        boolean noLighting = zombie.debug.DebugOptions.instance.fboRenderChunk.nolighting.getValue();
+        boolean lightChanged = !lv.lightValid;
+        boolean checkFirstFloor = FastFloor.COMPATIBLE;
+        for (int k = 0; k < lv.n; k++) {
+            IsoGridSquare sq = lv.squares[k];
+            lv.onScreen[k] = sq.IsOnScreen();
+            if (!lv.onScreen[k]) continue;
+            IsoObject floor = liveFloor(sq, lv.floors[k], checkFirstFloor);
+            if (floor != lv.floors[k]) {
+                lv.floors[k] = floor;
+                lv.packedValid = false;
+            }
+            if (floor == null) continue;
+            for (int c = 0; c < 4; c++) {
+                int bits = noLighting ? -1 : sq.getVertLight(LIGHT_CORNER[c], framePlayer);
+                int i = k * 4 + c;
+                if (!lv.lightValid || Float.floatToRawIntBits(lv.light[i]) != bits) {
+                    float light = Float.intBitsToFloat(bits);
+                    lv.light[i] = light;
+                    lv.packed[k * 32 + c * 8 + 6] = light;
+                    lightChanged = true;
                 }
             }
-            lv.lightValid = true;
-            lightRefreshes.incrementAndGet();
         }
+        lv.lightValid = true;
+        lv.screenCaptured = true;
+        if (lightChanged) lightRefreshes.incrementAndGet();
         return lv;
+    }
+
+    private static final class FastFloor {
+        private static final boolean COMPATIBLE =
+            ZombieBuddyCompat.conflict("zombie/iso/IsoGridSquare", java.util.Set.of("getFloor", "getObjects"), "Puddle floor lookup") == null;
+    }
+
+    static IsoObject liveFloor(IsoGridSquare square, IsoObject cached, boolean checkFirst) {
+        if (checkFirst && cached != null) {
+            var objects = square.getObjects();
+            if (!objects.isEmpty() && objects.get(0) == cached && cached.hasProperty(IsoFlagType.solidfloor)) return cached;
+        }
+        return square.getFloor();
     }
 
     static final int MIN_PARALLEL = 2048;
@@ -361,6 +388,10 @@ public final class PuddleFrameCache {
         boolean allPacked = lv.packedValid;
         for (int k = 0; k < lv.n; k++) {
             IsoGridSquare sq = lv.squares[k];
+            if (lv.screenCaptured && (!lv.onScreen[k] || lv.floors[k] == null)) {
+                if (!allPacked) lv.pgs[k] = null;
+                continue;
+            }
             IsoPuddlesGeometry pg = gameThread ? sq.getPuddles() : (IsoPuddlesGeometry) Geo.PUDDLES.get(sq);
             if (!allPacked || pg != lv.pgs[k] || (pg != null && (boolean) Geo.RECALC.get(pg))) {
                 if (!gameThread) {
@@ -371,7 +402,7 @@ public final class PuddleFrameCache {
             }
             if (!lv.shown[k]) continue;
             // Stock order for the per-frame tests: on screen, then the floor's layer
-            if (!sq.IsOnScreen()) continue;
+            if (!lv.screenCaptured && !sq.IsOnScreen()) continue;
             if (lv.floors[k].getRenderInfo(view.player).layer == ObjectRenderLayer.TranslucentFloor) continue;
             lv.visible[drawn++] = k;
         }
@@ -413,6 +444,14 @@ public final class PuddleFrameCache {
         }
     }
 
+    static boolean sameSquares(Level level, List<IsoGridSquare> source) {
+        if (level.srcSize != source.size()) return false;
+        for (int i = 0; i < source.size(); i++) {
+            if (level.source[i] != source.get(i)) return false;
+        }
+        return true;
+    }
+
     // The stock walk's tests that only change with a bake or a cut-away change
     private static void rebuild(Level lv, int bakeStamp, int epoch, List<IsoGridSquare> src, byte[] flags,
                                 zombie.iso.fboRenderChunk.FBORenderCutaways.ChunkLevelData levelData, int playerIndex, int z) {
@@ -432,6 +471,7 @@ public final class PuddleFrameCache {
         if (lv.pgs.length < lv.squares.length) {
             lv.pgs = new IsoPuddlesGeometry[lv.squares.length];
             lv.shown = new boolean[lv.squares.length];
+            lv.onScreen = new boolean[lv.squares.length];
             lv.packed = new float[lv.squares.length * 32];
             lv.visible = new int[lv.squares.length];
         } else {
@@ -446,6 +486,7 @@ public final class PuddleFrameCache {
         lv.bakeStamp = bakeStamp;
         lv.epoch = epoch;
         lv.srcSize = src.size();
+        lv.source = src.toArray(IsoGridSquare[]::new);
         System.arraycopy(flags, 0, lv.flags, 0, 64);
         lv.lightValid = false;
         lv.depthValid = false;

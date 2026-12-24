@@ -207,6 +207,9 @@ public final class PersistentSpriteVbo {
                 }
                 org.lwjgl.opengl.GL32.glDeleteSync(s.fence);
                 s.fence = 0;
+                if (r != 0x911A && r != 0x911C) {
+                    throw new IllegalStateException("Sprite buffer fence did not signal: " + r);
+                }
             }
             mapsAvoided.incrementAndGet();
             s.buffer.clear().limit(s.capacity);
@@ -215,6 +218,9 @@ public final class PersistentSpriteVbo {
             // A GL error here would leave the frame broken either way; drop every slot so the stock path takes over
             PZOLogger.warn("[PersistentSpriteVbo] Stood down, stock sprite buffers from now on: " + t);
             List<GLVertexBufferObject> kept = new ArrayList<>(slots.keySet());
+            for (Slot slot : slots.values()) {
+                if (slot.fence != 0) org.lwjgl.opengl.GL32.glDeleteSync(slot.fence);
+            }
             slots.clear();
             pending.clear();
             for (GLVertexBufferObject k : kept) startOver(k);

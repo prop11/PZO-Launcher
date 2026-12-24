@@ -38,7 +38,7 @@ def main():
         (home / "Zomboid" / "Lua").mkdir(parents=True)
         command = [java, "--enable-native-access=ALL-UNNAMED", f"-Duser.home={home}", "-Xverify:all", "-cp", cp]
         run([*command, "com.pzoptimizer.WriteBufferObject", str(classes)], cwd=work, check=True, timeout=120)
-        for case in ("once", "full-at-start", "map-refused", "intel", "stand-down", "sizes", "saved"):
+        for case in ("once", "full-at-start", "map-refused", "intel", "stand-down", "wait-failed", "sizes", "saved"):
             code = run([*command, "com.pzoptimizer.SpriteBuffersCheck", case], cwd=work, timeout=120).returncode
             if code:
                 return code

@@ -23,7 +23,7 @@ import zombie.core.opengl.VBORenderer;
  */
 final class TreeBatchProbe {
     private static final String TREES = AhriTreeBatchPatch.TREES;
-    private static final int TREE_COUNT = 40, FADING = 17, STENCIL = 29;
+    private static final int TREE_COUNT = 40, FADING = 17, STENCIL = 29, WIND = 21;
 
     private TreeBatchProbe() {}
 
@@ -33,7 +33,7 @@ final class TreeBatchProbe {
         require(OpaqueProbeAgent.treesPatched, "FBORenderTrees loaded without the tree batching patch");
         pixels();
         restartCache();
-        System.out.println("PASS: Ahri's VBO submission looks at primitive restart once a second per context, not every flush");
+        System.out.println("PASS: Ahri VBO submission observes live primitive restart state");
         System.out.println("PASS: plain trees share VBO flushes with each tree's own matrix (same pixels as a flush per tree, "
             + "across a full buffer and blend changes); hooks verify and install only on the supported build");
     }
@@ -68,19 +68,13 @@ final class TreeBatchProbe {
 
     private static void restartCache() throws Exception {
         var can = AhriVboSubmission.class.getDeclaredMethod("canDrawArrays");
-        var checked = AhriVboSubmission.class.getDeclaredField("restartCheckedNs");
         can.setAccessible(true);
-        checked.setAccessible(true);
-        checked.setLong(null, 0L);
         require((boolean) can.invoke(null), "array draws refused with primitive restart off");
         GL11C.glEnable(org.lwjgl.opengl.GL31.GL_PRIMITIVE_RESTART);
         try {
-            require((boolean) can.invoke(null), "primitive restart queried again inside the second");
-            checked.setLong(null, System.nanoTime() - 2_000_000_000L);
-            require(!(boolean) can.invoke(null), "primitive restart turned on by another mod never noticed");
+            require(!(boolean) can.invoke(null), "live primitive restart was missed");
         } finally {
             GL11C.glDisable(org.lwjgl.opengl.GL31.GL_PRIMITIVE_RESTART);
-            checked.setLong(null, 0L);
         }
         require((boolean) can.invoke(null), "array draws not back after primitive restart went off");
     }
@@ -123,7 +117,7 @@ final class TreeBatchProbe {
             }
             require(lit > 1000, "the test trees drew almost nothing: " + lit + " of 4096 pixels, in " + x0 + "," + y0 + " to " + x1 + "," + y1);
             require(java.util.Arrays.equals(stock, grouped), "batched trees differ from a flush per tree");
-            require(AhriTreeBatch.batched - batched == TREE_COUNT - 2, "plain trees not batched: " + (AhriTreeBatch.batched - batched));
+            require(AhriTreeBatch.batched - batched == TREE_COUNT - 3, "plain trees not batched: " + (AhriTreeBatch.batched - batched));
             require(AhriTreeBatch.flushesSaved - saved > TREE_COUNT / 2, "too few flushes saved: " + (AhriTreeBatch.flushesSaved - saved));
             require(core.modelViewMatrixStack.isEmpty(), "model-view stack left unbalanced");
         } finally {
@@ -145,7 +139,7 @@ final class TreeBatchProbe {
                 .translate(-0.8f + i * 0.04f, -0.6f + (i % 5) * 0.3f, 0f).rotateZ(i * 0.3f).scale(0.5f + (i % 3) * 0.2f);
             core.modelViewMatrixStack.push(modelView);
             boolean fading = i == FADING, stencil = i == STENCIL;
-            if (batched) AhriTreeBatch.treeReady(stencil, fading);
+            if (batched) AhriTreeBatch.treeReady(stencil, fading, i == WIND);
             if (fading) GL11C.glBlendFunc(GL11C.GL_ONE, GL11C.GL_ONE);
             if (stencil) GL11C.glBlendFunc(GL11C.GL_SRC_ALPHA, GL11C.GL_ONE_MINUS_SRC_ALPHA);
             vbor.startRun(vbor.formatPositionColor);

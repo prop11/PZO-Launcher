@@ -1,7 +1,9 @@
 package com.pzoptimizer;
 
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.ShortBuffer;
+import org.lwjgl.system.MemoryUtil;
 import zombie.core.Styles.Style;
 import zombie.core.textures.TextureDraw;
 
@@ -36,7 +38,7 @@ public final class SpriteQuadWriter {
         f.put(p + 1, d.y0);
         f.put(p + 2, t ? (fl ? d.u1 : d.u0) : 0f);
         f.put(p + 3, t ? d.v0 : 0f);
-        f.put(p + 4, Float.intBitsToFloat(c0));
+        writeColor(f, p + 4, c0);
         f.put(p + 5, t1 ? d.tex1U0 : 0f);
         f.put(p + 6, t1 ? d.tex1V0 : 0f);
         f.put(p + 7, t2 ? d.tex2U0 : 0f);
@@ -45,7 +47,7 @@ public final class SpriteQuadWriter {
         f.put(p + 10, d.y1);
         f.put(p + 11, t ? (fl ? d.u0 : d.u1) : 0f);
         f.put(p + 12, t ? d.v1 : 0f);
-        f.put(p + 13, Float.intBitsToFloat(d.getColor(1)));
+        writeColor(f, p + 13, d.getColor(1));
         f.put(p + 14, t1 ? d.tex1U1 : 0f);
         f.put(p + 15, t1 ? d.tex1V1 : 0f);
         f.put(p + 16, t2 ? d.tex2U1 : 0f);
@@ -54,7 +56,7 @@ public final class SpriteQuadWriter {
         f.put(p + 19, d.y2);
         f.put(p + 20, t ? (fl ? d.u3 : d.u2) : 0f);
         f.put(p + 21, t ? d.v2 : 0f);
-        f.put(p + 22, Float.intBitsToFloat(c2));
+        writeColor(f, p + 22, c2);
         f.put(p + 23, t1 ? d.tex1U2 : 0f);
         f.put(p + 24, t1 ? d.tex1V2 : 0f);
         f.put(p + 25, t2 ? d.tex2U2 : 0f);
@@ -63,12 +65,31 @@ public final class SpriteQuadWriter {
         f.put(p + 28, d.y3);
         f.put(p + 29, t ? (fl ? d.u2 : d.u3) : 0f);
         f.put(p + 30, t ? d.v3 : 0f);
-        f.put(p + 31, Float.intBitsToFloat(d.getColor(3)));
+        writeColor(f, p + 31, d.getColor(3));
         f.put(p + 32, t1 ? d.tex1U3 : 0f);
         f.put(p + 33, t1 ? d.tex1V3 : 0f);
         f.put(p + 34, t2 ? d.tex2U3 : 0f);
         f.put(p + 35, t2 ? d.tex2V3 : 0f);
         f.position(p + 36);
+    }
+
+    static void writeColor(FloatBuffer buffer, int index, int color) {
+        if (!buffer.isDirect() || buffer.isReadOnly() || index < 0 || index >= buffer.limit()) {
+            buffer.put(index, Float.intBitsToFloat(color));
+            return;
+        }
+        // Packed ABGR can be a floating-point NaN. Keep the four bytes as an integer all the way to the GPU.
+        long address = MemoryUtil.memAddress(buffer, index);
+        int bits = buffer.order() == ByteOrder.nativeOrder() ? color : Integer.reverseBytes(color);
+        if ((address & 3) == 0) {
+            MemoryUtil.memPutInt(address, bits);
+        } else {
+            boolean little = buffer.order() == ByteOrder.LITTLE_ENDIAN;
+            for (int i = 0; i < 4; i++) {
+                MemoryUtil.memPutByte(address + i, (byte) (color >>> ((little ? i : 3 - i) * Byte.SIZE)));
+            }
+        }
+        java.lang.ref.Reference.reachabilityFence(buffer);
     }
 
     static void writeIndices(ShortBuffer s, int vc, boolean firstDiagonal) {
@@ -108,7 +129,10 @@ public final class SpriteQuadWriter {
                 f.put(u);
                 f.put(v);
             }
-            f.put(Float.intBitsToFloat(d.getColor(i)));
+            int colorPosition = f.position();
+            if (f.remaining() == 0) throw new java.nio.BufferOverflowException();
+            writeColor(f, colorPosition, d.getColor(i));
+            f.position(colorPosition + 1);
             if (d.tex1 == null) {
                 f.put(0f);
                 f.put(0f);

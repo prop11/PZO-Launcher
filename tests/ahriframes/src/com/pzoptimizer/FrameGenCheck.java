@@ -30,6 +30,8 @@ final class FrameGenCheck {
     public static void main(String[] args) {
         try {
             pacing();
+            rainTiming();
+            packedColors();
             hooks();
             if (Boolean.getBoolean("pacingOnly")) System.exit(failures == 0 ? 0 : 1);
             GLFW.glfwInit();
@@ -52,6 +54,32 @@ final class FrameGenCheck {
     private static void check(boolean ok, String what) {
         System.out.println((ok ? "PASS: " : "FAIL: ") + what);
         if (!ok) failures++;
+    }
+
+    private static void rainTiming() {
+        for (int fps : new int[] {24, 30, 40, 60, 120, 240}) {
+            float step = RainSplashGovernor.animationStep(1f / fps);
+            double duration = 1.0 / (step * fps);
+            check(Math.abs(duration - 1.0 / 2.4) < 0.00001, "rain splash duration at " + fps + " real FPS");
+            double chance = 1.0 - Math.exp(RainSplashGovernor.logMissChance(100, 1f / fps) * fps);
+            check(Math.abs(chance - (1.0 - Math.pow(0.99, 30))) < 0.00001, "rain splash rate at " + fps + " real FPS");
+        }
+    }
+
+    private static void packedColors() {
+        int[] colors = {0xffffffff, 0xffccbbaa, 0xff818080, 0x7f812345, 0xff827412, 0xffc00000, 0x9cf0e0d0, 0x00000000};
+        for (var order : new java.nio.ByteOrder[] {java.nio.ByteOrder.LITTLE_ENDIAN, java.nio.ByteOrder.BIG_ENDIAN}) {
+            for (int alignment : new int[] {0, 1}) {
+                ByteBuffer bytes = ByteBuffer.allocateDirect(4 * colors.length + alignment).position(alignment).slice().order(order);
+                var floats = bytes.asFloatBuffer();
+                boolean identical = true;
+                for (int repeat = 0; repeat < 50_000; repeat++) {
+                    for (int i = 0; i < colors.length; i++) SpriteQuadWriter.writeColor(floats, i, colors[i]);
+                    for (int i = 0; i < colors.length; i++) identical &= bytes.getInt(i * 4) == colors[i];
+                }
+                check(identical, "raw sprite colors " + order + " alignment " + alignment);
+            }
+        }
     }
 
     // ---- pacing

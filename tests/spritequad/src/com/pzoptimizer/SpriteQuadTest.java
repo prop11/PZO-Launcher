@@ -52,7 +52,11 @@ public class SpriteQuadTest {
             long sprites = 0;
             for (int round = 0; round < 400; round++) {
                 ByteOrder order = round % 10 == 1 ? otherOrder() : ByteOrder.nativeOrder();
-                int offset = round % 10 == 2 ? 1 : 0;
+                int offset = switch (round % 10) {
+                    case 2 -> 1;
+                    case 4 -> 2;
+                    default -> 0;
+                };
                 boolean direct = round % 10 != 3;
                 s.reset(order, offset, direct);
                 p.reset(order, offset, direct);
@@ -67,6 +71,7 @@ public class SpriteQuadTest {
                     nativePacker.feed(new Random(seed), n);
                     why = s.diff(nativePacker);
                     if (why != null) throw new AssertionError("Ahri round " + round + ": " + why);
+                    nativePacker.verifyBuiltRanges();
                 }
                 sprites += n;
             }
@@ -81,7 +86,10 @@ public class SpriteQuadTest {
         if (backend == null) throw new AssertionError("Ahri sprite backend did not apply to " + jar);
         byte[] packed = SpriteQuadWriterPatch.transformAhri(backend, loader);
         if (packed == null) throw new AssertionError("Ahri sprite packer did not apply to " + jar);
-        return packed;
+        System.setProperty("pzo.ahriSpriteBuildRanges", "true");
+        byte[] ranges = AhriSpriteShaderPatch.transform(stock, packed, loader);
+        if (ranges == null) throw new AssertionError("Ahri sprite shader did not apply to " + jar);
+        return ranges;
     }
 
     private static ByteOrder otherOrder() {
@@ -144,7 +152,7 @@ public class SpriteQuadTest {
         }
 
         void reset(ByteOrder order, int offset, boolean direct) throws Throwable {
-            vb = allocate(1 << 20, order, offset, direct);
+            vb = allocate(1 << 20, order, offset == 2 ? 0 : offset, direct);
             ib = allocate(1 << 19, order, offset, direct);
             vertices.set(ring, vb.asFloatBuffer());
             indices.set(ring, ib.asShortBuffer());
@@ -182,10 +190,47 @@ public class SpriteQuadTest {
                 drawCls.getField("col1").setInt(d, r.nextInt());
                 drawCls.getField("col2").setInt(d, r.nextBoolean() ? c0 : r.nextInt());
                 drawCls.getField("col3").setInt(d, r.nextInt());
+                drawCls.getField("z").setFloat(d, Float.intBitsToFloat(c0));
+                drawCls.getField("chunkDepth").setFloat(d, Float.intBitsToFloat(~c0));
+                drawCls.getField("useAttribArray").setByte(d, (byte) c0);
                 Object style = r.nextInt(8) == 0 ? null : styles[r.nextInt(styles.length)];
                 add.invoke(ring, d, prev, style);
                 prev = d;
             }
+        }
+
+        void verifyBuiltRanges() throws Throwable {
+            Class<?> headers = Class.forName("com.pzoptimizer.AhriSpriteShader$BuiltRanges", true, ringCls.getClassLoader());
+            Method covers = headers.getDeclaredMethod("covers", ringCls, int.class);
+            covers.setAccessible(true);
+            int runs = numRuns.getInt(ring);
+            boolean complete = (boolean) covers.invoke(null, ring, runs);
+            Object[] recorded = (Object[]) f(headers, "identities").get(null);
+            if (complete != (runs <= recorded.length)) throw new AssertionError("wrong sprite range coverage");
+            if (!complete) return;
+            byte[] attributes = (byte[]) f(headers, "attributes").get(null);
+            int[] starts = (int[]) f(headers, "starts").get(null);
+            float[] depths = (float[]) f(headers, "depths").get(null);
+            float[] chunkDepths = (float[]) f(headers, "chunkDepths").get(null);
+            Object[] actual = (Object[]) stateRun.get(ring);
+            Class<?> type = stateRun.getType().getComponentType();
+            Field style = f(type, "style"), tex1 = f(type, "texture1"), tex2 = f(type, "texture2");
+            Field attrib = f(type, "useAttribArray"), start = f(type, "startIndex");
+            Field depth = f(type, "z"), chunkDepth = f(type, "chunkDepth");
+            for (int i = 0; i < runs; i++) {
+                Object run = actual[i];
+                boolean eligible = style.get(run) == styles[0] && tex1.get(run) == null && tex2.get(run) == null;
+                if (recorded[i] != (eligible ? run : null)) throw new AssertionError("wrong sprite range identity at " + i);
+                if (!eligible) continue;
+                if (attributes[i] != attrib.getByte(run) || starts[i] != start.getInt(run)
+                        || Float.floatToRawIntBits(depths[i]) != Float.floatToRawIntBits(depth.getFloat(run))
+                        || Float.floatToRawIntBits(chunkDepths[i]) != Float.floatToRawIntBits(chunkDepth.getFloat(run))) {
+                    throw new AssertionError("sprite range header differs from the ring at " + i);
+                }
+            }
+            Class<?> shader = headers.getDeclaringClass();
+            shader.getMethod("resetBuiltRanges", ringCls).invoke(null, ring);
+            if ((boolean) covers.invoke(null, ring, runs)) throw new AssertionError("reset retained sprite ranges");
         }
 
         String diff(Side o) throws Throwable {

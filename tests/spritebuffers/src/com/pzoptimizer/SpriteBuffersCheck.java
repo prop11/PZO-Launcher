@@ -61,6 +61,13 @@ public final class SpriteBuffersCheck {
                 FakeDriver.fenceFails = true;
                 for (int i = 0; i < RING * 3; i++) check(batch(), "drawn after the persistent buffers were given up");
             }
+            case "wait-failed" -> {
+                create(64);
+                for (int i = 0; i < RING; i++) check(batch(), "drawn");
+                FakeDriver.fenceResult = 0x911D;
+                for (int i = 0; i < RING * 3; i++) check(batch(), "drawn after a failed wait");
+                check(!PersistentSpriteVbo.isActive(), "an unsignalled persistent buffer remained writable");
+            }
             case "sizes" -> {
                 long[][] sizes = {{2048, 64}, {4096, 64}, {6144, 128}, {8188, 256}, {24576, 256}, {-1, 128}};
                 for (long[] s : sizes) check(SpriteBufferSize.auto(s[0], false) == s[1], s[0] + " MB");

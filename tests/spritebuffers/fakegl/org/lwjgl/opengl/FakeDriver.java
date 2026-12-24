@@ -15,6 +15,7 @@ public final class FakeDriver {
     public static long limit = Long.MAX_VALUE;
     public static int allocations, refuseMapAfter = Integer.MAX_VALUE, dedicatedKb;
     public static boolean fenceFails;
+    public static int fenceResult = 0x911A;
     public static String vendor = "NVIDIA Corporation", renderer = "NVIDIA T400/PCIe/SSE2";
     private static int next = 1;
 

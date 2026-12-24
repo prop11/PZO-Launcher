@@ -86,7 +86,11 @@ public final class ShaderPatchHost {
         // A State never changes once made, so each file's signature is worked out once. Characters ask per draw.
         final java.util.concurrent.ConcurrentHashMap<String, String> signatures = new java.util.concurrent.ConcurrentHashMap<>();
 
+        final boolean defaultSpritePatched;
+
         State(Map<String, Patch> patches, Map<String, String> defines) {
+            this.defaultSpritePatched = patches.values().stream().anyMatch(p -> p.on
+                && (p.files.contains("default.vert") || p.files.contains("default.frag")));
             this.patches = patches;
             this.defines = defines;
             this.ahriModelMaterial = classifyAhriModelMaterial(patches, AHRI_MODEL_FILES, AHRI_PZOE_PATCHES);
@@ -252,6 +256,10 @@ public final class ShaderPatchHost {
         String made = signature(s, MODEL_VERT) + '\u0003' + signature(s, MODEL_FRAG);
         s.signatures.putIfAbsent("\u0003model", made);
         return made;
+    }
+
+    static boolean defaultSpritePatched() {
+        return committed.defaultSpritePatched;
     }
 
     static boolean hasPatch(String file) {

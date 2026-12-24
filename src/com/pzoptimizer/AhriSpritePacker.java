@@ -12,6 +12,7 @@ public final class AhriSpritePacker {
     private static final int QUAD_FLOATS = 36;
     private static final int QUAD_INDICES = 6;
     private static final ByteOrder NATIVE = ByteOrder.nativeOrder();
+    private static final boolean LITTLE_ENDIAN = NATIVE == ByteOrder.LITTLE_ENDIAN;
 
     private AhriSpritePacker() {}
 
@@ -55,16 +56,27 @@ public final class AhriSpritePacker {
         boolean firstDiagonal = color0 == color2;
         int a = firstDiagonal ? firstVertex : firstVertex + 1;
         int c = a + 2;
-        MemoryUtil.memPutShort(index, (short) a);
-        MemoryUtil.memPutShort(index + 2, (short) (a + 1));
-        MemoryUtil.memPutShort(index + 4, (short) c);
-        MemoryUtil.memPutShort(index + 6, (short) a);
-        MemoryUtil.memPutShort(index + 8, (short) c);
-        MemoryUtil.memPutShort(index + 10, (short) (firstDiagonal ? firstVertex + 3 : firstVertex));
+        int last = firstDiagonal ? firstVertex + 3 : firstVertex;
+        if ((index & 3) == 0) {
+            MemoryUtil.memPutInt(index, indexPair(a, a + 1));
+            MemoryUtil.memPutInt(index + 4, indexPair(c, a));
+            MemoryUtil.memPutInt(index + 8, indexPair(c, last));
+        } else {
+            MemoryUtil.memPutShort(index, (short) a);
+            MemoryUtil.memPutShort(index + 2, (short) (a + 1));
+            MemoryUtil.memPutShort(index + 4, (short) c);
+            MemoryUtil.memPutShort(index + 6, (short) a);
+            MemoryUtil.memPutShort(index + 8, (short) c);
+            MemoryUtil.memPutShort(index + 10, (short) last);
+        }
         vertices.position(vertexPosition + QUAD_FLOATS);
         indices.position(indexPosition + QUAD_INDICES);
         Reference.reachabilityFence(vertices);
         Reference.reachabilityFence(indices);
+    }
+
+    private static int indexPair(int first, int second) {
+        return LITTLE_ENDIAN ? (first & 0xffff) | (second << 16) : (first << 16) | (second & 0xffff);
     }
 
     private static void writeVertex(long address, float x, float y, float u, float v, int color,

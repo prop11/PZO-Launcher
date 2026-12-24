@@ -15,15 +15,22 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicLong;
 import org.joml.Matrix4f;
 import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL33;
+import zombie.core.ShaderHelper;
+import zombie.core.DefaultShader;
 import zombie.core.SpriteRenderer;
 import zombie.core.opengl.ShaderProgram;
 import zombie.core.opengl.VBOLinesShader;
@@ -221,6 +228,8 @@ public final class WeatherTileBatcher {
     private static final int VBO_RING_SIZE = 4;
     private static int[] vboRing;
     private static int vboIndex = 0;
+    private static int vao, ibo, indexCapacity;
+    private static org.lwjgl.opengl.GLCapabilities context;
     private static ByteBuffer staging;
     private static final Matrix4f BASE = new Matrix4f();
     private static final Matrix4f MVP = new Matrix4f();
@@ -233,69 +242,145 @@ public final class WeatherTileBatcher {
         ByteBuffer particles = (ByteBuffer) H.D_BUFFER.get(drawer);
         @SuppressWarnings("unchecked")
         ArrayList<Texture> textures = (ArrayList<Texture>) H.D_TEXTURES.get(drawer);
-        VBORenderer.getInstance().flush();
-
-        ShaderProgram program = null;
-        try {
-            if (shader == null) shader = new VBOLinesShader("vboRenderer_PositionColorUV");
-            program = shader.getProgram();
-        } catch (Throwable t) {
-            program = null;
+        var capabilities = GL.getCapabilities();
+        if (!capabilities.OpenGL33) {
+            drawWithVboRenderer(b, particles, textures);
+            return;
         }
+        if (context != capabilities) {
+            context = capabilities;
+            shader = null;
+            vboRing = null;
+            vao = ibo = indexCapacity = 0;
+        }
+
+        int maxVertices = 0;
+        for (Tile tile : b.tiles) {
+            for (int count : tile.counts) {
+                if (count > 16383) {
+                    drawWithVboRenderer(b, particles, textures);
+                    return;
+                }
+                maxVertices = Math.max(maxVertices, count * 4);
+            }
+        }
+        ShaderProgram program = weatherProgram();
         if (program == null || !program.isCompiled()) {
             drawWithVboRenderer(b, particles, textures);
             return;
         }
 
+        VBORenderer.getInstance().flush();
         if (vboRing == null) {
+            vao = GL30.glGenVertexArrays();
+            ibo = GL15.glGenBuffers();
             vboRing = new int[VBO_RING_SIZE];
             for (int i = 0; i < VBO_RING_SIZE; i++) {
                 vboRing[i] = GL15.glGenBuffers();
             }
         }
-        program.Start();
-        VertexBufferObject.setModelViewProjection(program);
-        BASE.set(program.projection).mul(program.modelView);
-        program.setValue("userDepth", 0.0F);
-        GL11.glDisable(2929);
-        GL11.glEnable(3553);
-        GL13.glActiveTexture(33984);
-        GL20.glEnableVertexAttribArray(0);
-        GL20.glEnableVertexAttribArray(1);
-        GL20.glEnableVertexAttribArray(2);
-        GL20.glDisableVertexAttribArray(3);
-        GL20.glDisableVertexAttribArray(4);
+        int previousProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        boolean defaultActive = DefaultShader.isActive;
+        int previousVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        int previousArray = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+        int previousActive = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        int previousTextureId = Texture.lastTextureID;
+        int previousLastTextureId = Texture.lastlastTextureID;
+        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        int previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int previousSampler = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
+        boolean matrixReady = false;
+        try {
+            GL30.glBindVertexArray(vao);
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ibo);
+            if (indexCapacity < maxVertices) {
+                ShortBuffer sequence = BufferUtils.createShortBuffer(maxVertices);
+                for (int i = 0; i < maxVertices; i++) sequence.put((short) i);
+                sequence.flip();
+                GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, sequence, GL15.GL_STATIC_DRAW);
+                indexCapacity = maxVertices;
+            }
+            ShaderHelper.forgetCurrentlyBound();
+            Texture.lastTextureID = -1;
+            program.Start();
+            VertexBufferObject.setModelViewProjection(program);
+            BASE.set(program.projection).mul(program.modelView);
+            matrixReady = true;
+            program.setValue("userDepth", 0.0F);
+            GL11.glDisable(2929);
+            GL11.glEnable(3553);
+            GL13.glActiveTexture(33984);
+            GL20.glEnableVertexAttribArray(0);
+            GL20.glEnableVertexAttribArray(1);
+            GL20.glEnableVertexAttribArray(2);
+            GL20.glDisableVertexAttribArray(3);
+            GL20.glDisableVertexAttribArray(4);
 
-        // Texture-major, then tile, then cell, then particle: the order stock's per-texture lists hold
-        for (int slot = 0; slot < SLOTS && slot < textures.size(); slot++) {
-            Texture texture = textures.get(slot);
-            for (Tile tile : b.tiles) {
-                int n = tile.counts[slot];
-                if (n <= 0) continue;
-                packQuads(particles, tile.positions[slot], n, texture);
-                int curVbo = vboRing[(vboIndex++) & (VBO_RING_SIZE - 1)];
-                GL15.glBindBuffer(34962, curVbo);
-                GL15.glBufferData(34962, staging, 35040);
-                GL20.glVertexAttribPointer(0, 3, 5126, false, STRIDE, 0L);
-                GL20.glVertexAttribPointer(1, 4, 5126, true, STRIDE, 12L);
-                GL20.glVertexAttribPointer(2, 2, 5126, false, STRIDE, 28L);
-                texture.getTextureId().bind();
-                for (int o = 0; o < tile.cellCount; o++) {
-                    MVP.set(BASE).translate(tile.cellXY[o * 2], tile.cellXY[o * 2 + 1], 0.0F);
-                    program.setValue("ModelViewProjection", MVP);
-                    GL11.glDrawArrays(7, 0, n * 4);
+            // Texture-major, then tile, then cell, then particle: the order stock's per-texture lists hold
+            for (int slot = 0; slot < SLOTS && slot < textures.size(); slot++) {
+                Texture texture = textures.get(slot);
+                for (Tile tile : b.tiles) {
+                    int n = tile.counts[slot];
+                    if (n <= 0) continue;
+                    packQuads(particles, tile.positions[slot], n, texture);
+                    int curVbo = vboRing[(vboIndex++) & (VBO_RING_SIZE - 1)];
+                    GL15.glBindBuffer(34962, curVbo);
+                    GL15.glBufferData(34962, staging, 35040);
+                    GL20.glVertexAttribPointer(0, 3, 5126, false, STRIDE, 0L);
+                    GL20.glVertexAttribPointer(1, 4, 5126, true, STRIDE, 12L);
+                    GL20.glVertexAttribPointer(2, 2, 5126, false, STRIDE, 28L);
+                    texture.getTextureId().bind();
+                    for (int o = 0; o < tile.cellCount; o++) {
+                        MVP.set(BASE).translate(tile.cellXY[o * 2], tile.cellXY[o * 2 + 1], 0.0F);
+                        program.setValue("ModelViewProjection", MVP);
+                        GL12.glDrawRangeElements(GL11.GL_QUADS, 0, n * 4, n * 4, GL11.GL_UNSIGNED_SHORT, 0L);
+                    }
+                    tileDraws.addAndGet(tile.cellCount);
                 }
-                tileDraws.addAndGet(tile.cellCount);
+            }
+
+        } finally {
+            try {
+                // setModelViewProjection caches the stack matrices. Restore its unshifted value.
+                if (matrixReady) program.setValue("ModelViewProjection", BASE);
+            } finally {
+                GL30.glBindVertexArray(previousVao);
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArray);
+                GL11.glPopAttrib();
+                GL13.glActiveTexture(GL13.GL_TEXTURE0);
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousTexture);
+                GL33.glBindSampler(0, previousSampler);
+                GL13.glActiveTexture(previousActive);
+                GL20.glUseProgram(previousProgram);
+                ShaderHelper.forgetCurrentlyBound();
+                DefaultShader.isActive = defaultActive;
+                Texture.lastTextureID = previousTextureId;
+                Texture.lastlastTextureID = previousLastTextureId;
+                SpriteRenderer.ringBuffer.restoreVbos = true;
+                SpriteRenderer.ringBuffer.restoreBoundTextures = true;
             }
         }
+    }
 
-        // setModelViewProjection skips the upload while the stack matrices haven't changed, so put the uniform back
-        program.setValue("ModelViewProjection", BASE);
-        GL15.glBindBuffer(34962, 0);
-        for (int i = 0; i < 5; i++) GL20.glEnableVertexAttribArray(i);
-        GL11.glEnable(2929);
-        SpriteRenderer.ringBuffer.restoreVbos = true;
-        SpriteRenderer.ringBuffer.restoreBoundTextures = true;
+    private static ShaderProgram weatherProgram() {
+        int before = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        boolean defaultActive = DefaultShader.isActive;
+        int textureId = Texture.lastTextureID, lastTextureId = Texture.lastlastTextureID;
+        GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
+        try {
+            if (shader == null) shader = new VBOLinesShader("vboRenderer_PositionColorUV");
+            return shader.getProgram();
+        } catch (RuntimeException | LinkageError failure) {
+            return null;
+        } finally {
+            GL11.glPopAttrib();
+            GL20.glUseProgram(before);
+            ShaderHelper.forgetCurrentlyBound();
+            DefaultShader.isActive = defaultActive;
+            Texture.lastTextureID = textureId;
+            Texture.lastlastTextureID = lastTextureId;
+        }
     }
 
     private static void packQuads(ByteBuffer particles, int[] positions, int n, Texture texture) {

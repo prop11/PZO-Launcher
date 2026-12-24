@@ -23,11 +23,11 @@ public final class AhriTreeBatch {
     private AhriTreeBatch() {}
 
     /** Each tree, after its matrix is pushed and before it sets any GL state. */
-    public static void treeReady(boolean stencil, boolean transparent) {
+    public static void treeReady(boolean stencil, boolean transparent, boolean windDeformed) {
         pushed = false;
         try {
             VBORenderer vbor = VBORenderer.getInstance();
-            if (failed || stencil || transparent || AhriBenchSwitches.stockWorld || ViewpointStanddownGovernor.ownViewNow()) {
+            if (failed || stencil || transparent || windDeformed || AhriBenchSwitches.stockWorld || ViewpointStanddownGovernor.ownViewNow()) {
                 close(vbor);
                 return;
             }
@@ -41,6 +41,7 @@ public final class AhriTreeBatch {
             }
         } catch (Throwable t) {
             fail(t);
+            throw t;
         }
     }
 

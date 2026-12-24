@@ -47,7 +47,9 @@ final class AhriTreeBatchPatch {
         ready.add(new FieldInsnNode(Opcodes.GETFIELD, TREE, "useStencil", "Z"));
         ready.add(new VarInsnNode(Opcodes.ALOAD, 1));
         ready.add(new FieldInsnNode(Opcodes.GETFIELD, TREE, "transparent", "Z"));
-        ready.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BATCH, "treeReady", "(ZZ)V", false));
+        ready.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        ready.add(new FieldInsnNode(Opcodes.GETFIELD, TREE, "objectRenderEffects", "Z"));
+        ready.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BATCH, "treeReady", "(ZZZ)V", false));
         tree.instructions.insertBefore(maskArg, ready);
         tree.instructions.set(flush, new MethodInsnNode(Opcodes.INVOKESTATIC, BATCH, "treeDone",
             "(Lzombie/core/opengl/VBORenderer;)V", false));

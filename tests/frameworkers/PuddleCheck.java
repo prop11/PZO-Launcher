@@ -46,9 +46,12 @@ public final class PuddleCheck {
                     if (data.get(stock) != null) data.set(o, ((float[]) data.get(stock)).clone());
                 }
                 for (var lv : levels) {
+                    lv.screenCaptured = true;
                     for (int k = 0; k < lv.n; k++) {
                         IsoGridSquare sq = lv.squares[k];
-                        if (!sq.IsOnScreen() || lv.floors[k].getRenderInfo(0).layer == ObjectRenderLayer.TranslucentFloor) continue;
+                        lv.onScreen[k] = sq.IsOnScreen();
+                        if (!lv.onScreen[k] || lv.floors[k] == null
+                                || lv.floors[k].getRenderInfo(0).layer == ObjectRenderLayer.TranslucentFloor) continue;
                         IsoPuddlesGeometry pg = geometry(sq);
                         int[] color = (int[]) field(IsoPuddlesGeometry.class, "color").get(pg);
                         for (int c = 0; c < 4; c++) color[c] = Float.floatToRawIntBits(lv.light[k * 4 + c]);
@@ -126,6 +129,7 @@ public final class PuddleCheck {
             lv.floors = new IsoObject[64];
             lv.pgs = new IsoPuddlesGeometry[64];
             lv.shown = new boolean[64];
+            lv.onScreen = new boolean[64];
             lv.visible = new int[64];
             lv.packed = new float[64 * 32];
             lv.light = new float[256];
@@ -150,7 +154,7 @@ public final class PuddleCheck {
                 array[0] = info;
                 infos.set(floor, array);
                 lv.squares[k] = sq;
-                lv.floors[k] = floor;
+                lv.floors[k] = translucent > 0f && k % 17 == 0 ? null : floor;
                 for (int c = 0; c < 4; c++) lv.light[k * 4 + c] = r.nextFloat();
             }
             lv.lightValid = true;

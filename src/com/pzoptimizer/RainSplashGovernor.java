@@ -1,7 +1,6 @@
 package com.pzoptimizer;
 
 import com.pzoptimizer.shaded.asm.Opcodes;
-import com.pzoptimizer.shaded.asm.tree.AbstractInsnNode;
 import com.pzoptimizer.shaded.asm.tree.ClassNode;
 import com.pzoptimizer.shaded.asm.tree.FieldInsnNode;
 import com.pzoptimizer.shaded.asm.tree.InsnList;
@@ -12,7 +11,7 @@ import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import com.pzoptimizer.shaded.asm.tree.MethodNode;
 import com.pzoptimizer.shaded.asm.tree.VarInsnNode;
 import java.util.Arrays;
-import zombie.core.textures.Texture;
+import zombie.GameTime;
 import zombie.iso.IsoCamera;
 import zombie.iso.IsoCell;
 import zombie.iso.IsoChunkLevel;
@@ -23,20 +22,19 @@ import zombie.iso.objects.RainManager;
 
 /**
  * Cheaper rain splashes. Vanilla rolls 64 synchronized random checks per chunk level per frame; I jump straight to the
- * next hit with a geometric skip instead, which is the same distribution with about 1% of the random calls. Indoor,
- * vegetation, and air squares are filtered before arming a splash, and invisible splashes skip lighting queries. The 4 splash
- * frame textures are also cached so each splash doesn't do a HashMap lookup and a string concat.
+ * next hit with a geometric skip instead. The chance and animation advance use the real frame duration, including
+ * when frame generation adjusts the FPS limit. Invisible splashes skip lighting queries.
  */
 public final class RainSplashGovernor {
 
     public static volatile boolean active = true;
 
-    private static final Texture[] SPLASH_TEXTURES = new Texture[4];
-    private static volatile boolean texturesLoaded = false;
-
     // Small 64-bit LCG for the splash skips
     private static long rngSeed = 0x5DEECE66DL;
     private static int skipCount = 0;
+    private static int timingFrame = Integer.MIN_VALUE;
+    private static float frameSeconds;
+    private static double previousLogMiss;
 
     private RainSplashGovernor() {}
 
@@ -45,13 +43,20 @@ public final class RainSplashGovernor {
         return (double) rngSeed / (double) 0x1000000000000L;
     }
 
-    private static int calculateSkip(int divisor) {
-        if (divisor <= 1) return 0;
+    private static int calculateSkip(double logMiss) {
+        if (logMiss == Double.NEGATIVE_INFINITY) return 0;
         double u = nextUniform();
         if (u <= 0.0) u = 1e-7;
-        double p = 1.0 / divisor;
-        int s = (int) (Math.log(u) / Math.log(1.0 - p));
+        int s = (int) (Math.log(u) / logMiss);
         return Math.max(0, s);
+    }
+
+    static float animationStep(float seconds) {
+        return 2.4F * seconds;
+    }
+
+    static double logMissChance(int baseChance, float seconds) {
+        return Math.log1p(-1.0 / Math.max(1, baseChance)) * (30.0 * seconds);
     }
 
     public static void updateRainSplashes(IsoChunkLevel level) {
@@ -85,27 +90,29 @@ public final class RainSplashGovernor {
         }
 
         int baseChance = (int) (5.0F / intensity) * 100;
-        int lockFPS = AhriFrameCap.lockFps();
-        int divisor = (int) (baseChance * (lockFPS / 30.0F));
-        if (divisor < 1) divisor = 1;
-
-        float step = 0.08F * (30.0F / lockFPS);
+        if (timingFrame != IsoCamera.frameState.frameCount) {
+            timingFrame = IsoCamera.frameState.frameCount;
+            frameSeconds = GameTime.getInstance().getRealworldSecondsSinceLastUpdate();
+        }
+        if (!(frameSeconds > 0.0F) || !Float.isFinite(frameSeconds)) return;
+        double logMiss = logMissChance(baseChance, frameSeconds);
+        if (logMiss != previousLogMiss) {
+            // A geometric skip is memoryless only at the same probability.
+            skipCount = calculateSkip(logMiss);
+            previousLogMiss = logMiss;
+        }
+        float step = animationStep(frameSeconds);
         float[] frames = level.rainSplashFrame;
         byte[] flags = level.rainFlags;
-        IsoGridSquare[] squares = level.squares;
         int len = frames.length;
 
         for (int i = 0; i < len; i++) {
             float f = frames[i];
             if (f < 0.0F) {
                 if (skipCount == 0) {
-                    // Only arm splashes on exterior solid non-vegetation squares so indoor/air levels never burn render work
-                    IsoGridSquare sq = (squares != null && i < squares.length) ? squares[i] : null;
-                    if (sq != null && sq.isExteriorCache && !sq.isVegitationCache && sq.isSolidFloorCache) {
-                        frames[i] = 0.0F;
-                        flags[i] = (byte) (flags[i] | 2);
-                    }
-                    skipCount = calculateSkip(divisor);
+                    frames[i] = 0.0F;
+                    flags[i] = (byte) (flags[i] | 2);
+                    skipCount = calculateSkip(logMiss);
                 } else {
                     skipCount--;
                 }
@@ -145,26 +152,6 @@ public final class RainSplashGovernor {
                 flags[i] = (byte) (flags[i] & -3);
             }
         }
-    }
-
-    public static Texture getSplashTexture(String name) {
-        if (!active) {
-            return Texture.getSharedTexture(name);
-        }
-        if (!texturesLoaded) {
-            for (int i = 0; i < 4; i++) {
-                SPLASH_TEXTURES[i] = Texture.getSharedTexture("RainSplash_00_" + i);
-            }
-            texturesLoaded = true;
-        }
-        if (name != null && name.startsWith("RainSplash_00_") && name.length() == 15) {
-            int frame = name.charAt(14) - '0';
-            if (frame >= 0 && frame < 4) {
-                Texture t = SPLASH_TEXTURES[frame];
-                if (t != null) return t;
-            }
-        }
-        return Texture.getSharedTexture(name);
     }
 
     /** Transformer for IsoChunkLevel: hooks updateRainSplashes() and renderRainSplashes(int). */
@@ -212,23 +199,4 @@ public final class RainSplashGovernor {
         return changed;
     }
 
-    /** Transformer for IsoGridSquare: sends Texture.getSharedTexture in renderRainSplash to getSplashTexture. */
-    public static boolean patchGridSquare(ClassNode node) {
-        boolean changed = false;
-        for (MethodNode m : node.methods) {
-            if ("renderRainSplash".equals(m.name)) {
-                for (AbstractInsnNode insn = m.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-                    if (insn instanceof MethodInsnNode mi && mi.getOpcode() == Opcodes.INVOKESTATIC
-                            && "zombie/core/textures/Texture".equals(mi.owner)
-                            && "getSharedTexture".equals(mi.name)
-                            && "(Ljava/lang/String;)Lzombie/core/textures/Texture;".equals(mi.desc)) {
-                        mi.owner = "com/pzoptimizer/RainSplashGovernor";
-                        mi.name = "getSplashTexture";
-                        changed = true;
-                    }
-                }
-            }
-        }
-        return changed;
-    }
 }

@@ -882,9 +882,9 @@ public class PZOptimAgent {
                     PZOLogger.success("[PZO Agent] ASM-patched WeatherParticleDrawer: weather tiles drawn once per screen cell on the GPU");
                 }
                 byte[] base = wd != null ? wd : classfileBuffer;
-                byte[] nostall = AsmSupport.transform(base, loader, "WeatherParticleDrawer no glGet stall", WeatherParticleGovernor::patchDrawer);
+                byte[] nostall = AsmSupport.transform(base, loader, "WeatherParticleDrawer live shader state", WeatherParticleGovernor::patchDrawer);
                 if (nostall != null) {
-                    PZOLogger.success("[PZO Agent] ASM-patched WeatherParticleDrawer: glGetInteger(GL_CURRENT_PROGRAM) pipeline stall eliminated");
+                    PZOLogger.success("[PZO Agent] ASM-patched WeatherParticleDrawer: live GL shader state checked");
                     base = nostall;
                 }
                 return base != classfileBuffer ? base : null;
@@ -1118,11 +1118,6 @@ public class PZOptimAgent {
                 if (burn != null) {
                     PZOLogger.success("[PZO Agent] ASM-patched IsoGridSquare.BurnWalls: burnt-building removal loop can no longer spin forever");
                     base = burn;
-                }
-                byte[] splash = AsmSupport.transform(base, loader, "IsoGridSquare rain splash texture cache", RainSplashGovernor::patchGridSquare);
-                if (splash != null) {
-                    PZOLogger.success("[PZO Agent] ASM-patched IsoGridSquare.renderRainSplash: cached splash textures armed");
-                    base = splash;
                 }
                 byte[] edges = AsmSupport.transform(base, loader, "IsoGridSquare crowd wall memo reset", CrowdEdgeMemo::patchGridSquare);
                 if (edges != null) {
@@ -1806,10 +1801,6 @@ public class PZOptimAgent {
                     byte[] mask = AsmSupport.transform(mip != null ? mip : classfileBuffer, loader,
                         "chunk coverage mask invalidation", ChunkCoverageMask::patchBake);
                     if (mask != null) mip = mask;
-                }
-                if (LaunchOptimization.CHUNK_OPENGL_BACKEND.enabled()) {
-                    byte[] chunks = ChunkOpenGLBackendPatch.transformChunk(mip != null ? mip : classfileBuffer, loader);
-                    if (chunks != null) mip = chunks;
                 }
                 if (LaunchOptimization.FAR_CHUNK_TARGETS.enabled()) {
                     byte[] far = AsmSupport.transform(mip != null ? mip : classfileBuffer, loader,

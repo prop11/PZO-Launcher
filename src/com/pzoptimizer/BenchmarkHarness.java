@@ -1138,6 +1138,9 @@ public final class BenchmarkHarness {
                     w.println("  \"frame_generation\": " + AhriFrameGeneration.diagnosticJson() + ",");
                 }
             }
+            if (LaunchOptimization.AHRI_SPRITE_SHADER.enabled()) {
+                w.println("  \"ahri_sprite_shader\": " + AhriSpriteShader.diagnosticJson() + ",");
+            }
             if (AhriWorldStatsPatch.wanted()) {
                 w.println("  \"ahri_world\": " + AhriWorldStats.diagnosticJson() + ",");
             }

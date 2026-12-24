@@ -24,8 +24,8 @@ public final class AhriVboSubmission {
     public static void submit(VBORendererCommands commands, GLVertexBufferObject ibo, ByteBuffer indices,
                               ArrayList<?> finished, Object current) {
         var context = CURRENT.get();
-        boolean arrays = !context.arrays && RunFields.ACCESS != null && canDrawArrays()
-            && context.sequential(indices, finished, current);
+        boolean arrays = !context.arrays && RunFields.ACCESS != null
+            && context.sequential(indices, finished, current) && canDrawArrays();
         if (!arrays) {
             ibo.bufferData(indices);
         } else if (!context.announced) {
@@ -57,23 +57,13 @@ public final class AhriVboSubmission {
         }
     }
 
-    private static org.lwjgl.opengl.GLCapabilities restartContext;
-    private static long restartCheckedNs;
-    private static boolean restartOff;
-
     private static boolean canDrawArrays() {
         var capabilities = GL.getCapabilities();
         if (!capabilities.OpenGL31 || AhriBenchSwitches.stockWorld || ViewpointStanddownGovernor.ownViewNow()) return false;
-        // A state query on every flush can make a threaded driver wait. Neither the game nor PZO turns primitive
-        // restart on, so I only look again once a second, in case another mod does.
-        long now = System.nanoTime();
-        if (capabilities != restartContext || now - restartCheckedNs > 1_000_000_000L) {
-            restartContext = capabilities;
-            restartCheckedNs = now;
-            restartOff = !GL11C.glIsEnabled(GL31.GL_PRIMITIVE_RESTART)
-                && (!capabilities.GL_NV_primitive_restart || !GL11C.glIsEnabled(NVPrimitiveRestart.GL_PRIMITIVE_RESTART_NV));
-        }
-        return restartOff;
+        return !GL11C.glIsEnabled(GL31.GL_PRIMITIVE_RESTART)
+            && (!capabilities.GL_NV_primitive_restart || !GL11C.glIsEnabled(NVPrimitiveRestart.GL_PRIMITIVE_RESTART_NV))
+            && (!(capabilities.OpenGL43 || capabilities.GL_ARB_ES3_compatibility)
+                || !GL11C.glIsEnabled(org.lwjgl.opengl.GL43.GL_PRIMITIVE_RESTART_FIXED_INDEX));
     }
 
     private static final class Submission {
@@ -99,6 +89,8 @@ public final class AhriVboSubmission {
             var fields = RunFields.ACCESS;
             int count = (int) fields.count.get(run);
             if (count == 0) return true;
+            // Compatibility-profile quads are used by vegetation and weather. Keep their stock indexed draw.
+            if ((int) fields.mode.get(run) != GL11C.GL_TRIANGLES) return false;
             int first = (int) fields.first.get(run);
             int offset = (int) fields.offset.get(run);
             if (count < 0 || first < 0 || count > SEQUENTIAL_COUNT - first
@@ -115,7 +107,7 @@ public final class AhriVboSubmission {
         }
     }
 
-    private record RunFields(VarHandle first, VarHandle offset, VarHandle count) {
+    private record RunFields(VarHandle first, VarHandle offset, VarHandle count, VarHandle mode) {
         static final RunFields ACCESS = resolve();
 
         private static RunFields resolve() {
@@ -123,7 +115,7 @@ public final class AhriVboSubmission {
                 Class<?> run = Class.forName("zombie.core.opengl.VBORenderer$Run", false, VBORenderer.class.getClassLoader());
                 var lookup = MethodHandles.privateLookupIn(run, MethodHandles.lookup());
                 return new RunFields(lookup.findVarHandle(run, "startVertex", int.class),
-                    lookup.findVarHandle(run, "startIndex", int.class), lookup.findVarHandle(run, "vertexCount", int.class));
+                    lookup.findVarHandle(run, "startIndex", int.class), lookup.findVarHandle(run, "vertexCount", int.class), lookup.findVarHandle(run, "mode", int.class));
             } catch (ReflectiveOperationException | LinkageError failure) {
                 PZOLogger.info("[Ahri] VBORenderer run fields unavailable, using indexed draws");
                 return null;

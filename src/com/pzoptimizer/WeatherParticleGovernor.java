@@ -10,11 +10,7 @@ import java.lang.invoke.VarHandle;
 import org.lwjgl.opengl.GL11;
 import zombie.core.ShaderHelper;
 
-/**
- * WeatherParticleDrawer asks GL for the current shader program (glGetInteger(GL_CURRENT_PROGRAM)) on every weather
- * drawer every frame, and that query can stall the CPU on the GPU. I answer it from ShaderHelper.currentlyBound, which
- * already tracks the bound program.
- */
+/** Weather drawing must restore the live GL program even if a mod bypassed ShaderHelper. */
 public final class WeatherParticleGovernor {
 
     public static volatile boolean active = true;
@@ -34,25 +30,16 @@ public final class WeatherParticleGovernor {
 
     private WeatherParticleGovernor() {}
 
-    /**
-     * Replaces GL11.glGetInteger(GL_CURRENT_PROGRAM) in WeatherParticleDrawer.render() with ShaderHelper's tracked
-     * program.
-     */
-    public static int getProgramNoStall(int param) {
-        if (active && param == 35725) { // GL_CURRENT_PROGRAM
-            if (CURRENTLY_BOUND != null) {
-                try {
-                    int bound = (int) CURRENTLY_BOUND.get();
-                    if (bound >= 0) {
-                        return bound;
-                    }
-                } catch (Throwable ignored) {}
-            }
+    public static int getLiveProgram(int param) {
+        int live = GL11.glGetInteger(param);
+        if (active && param == 35725 && CURRENTLY_BOUND != null) {
+            int tracked = (int) CURRENTLY_BOUND.get();
+            if (tracked != live) ShaderHelper.forgetCurrentlyBound();
         }
-        return GL11.glGetInteger(param);
+        return live;
     }
 
-    /** Transformer for WeatherParticleDrawer: sends glGetInteger(35725) to getProgramNoStall(35725). */
+    /** Transformer for WeatherParticleDrawer: validate the program shadow while querying live GL. */
     public static boolean patchDrawer(ClassNode node) {
         MethodNode render = AsmSupport.findMethod(node, "render", "()V");
         if (render == null) return false;
@@ -63,7 +50,7 @@ public final class WeatherParticleGovernor {
                     && "glGetInteger".equals(mi.name)
                     && "(I)I".equals(mi.desc)) {
                 mi.owner = "com/pzoptimizer/WeatherParticleGovernor";
-                mi.name = "getProgramNoStall";
+                mi.name = "getLiveProgram";
                 changed = true;
             }
         }

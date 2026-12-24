@@ -5,6 +5,7 @@ import com.pzoptimizer.shaded.asm.ClassWriter;
 import com.pzoptimizer.shaded.asm.Opcodes;
 import com.pzoptimizer.shaded.asm.tree.ClassNode;
 import com.pzoptimizer.shaded.asm.tree.InsnNode;
+import com.pzoptimizer.shaded.asm.tree.MethodInsnNode;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
@@ -24,19 +25,11 @@ import org.lwjgl.opengl.GL45C;
 import zombie.core.Core;
 import zombie.core.DefaultShader;
 import zombie.core.ShaderHelper;
-import zombie.core.SpriteRenderer;
 import zombie.core.Styles.TransparentStyle;
 import zombie.core.textures.Texture;
 import zombie.core.textures.TextureID;
 
-/**
- * Offline OpenGL parity probe for AhriSpriteShader (Stage 3.4) and AhriGlState (unified tracker):
- * 1. Verifies RingBuffer.render() patching standalone and stacked with SpriteOpenGLBackend + AhriHeldBatch + AhriWorldStats,
- *    plus pin rejection on modified bytecode.
- * 2. Verifies AhriGlState tracks redundant calls and resets cleanly on invalidate().
- * 3. Renders 10 consecutive DefaultShader sprite runs spanning 6 textures + untextured quads + distinct Z/chunkDepth values
- *    via stock default.vert/default.frag vs AhriSpriteShader.tryMerge() and compares color, depth, draw count, and GL state.
- */
+/** Offline parity probes for sprite submission, program tracking and weather state. */
 final class SpriteShaderProbe {
     private static final int SIZE = 64;
     private static final int RUNS = 10;
@@ -46,8 +39,9 @@ final class SpriteShaderProbe {
     static void check(String install) throws Exception {
         hooks(install);
         stateTracker();
+        staleShaderBinding();
+        weatherState();
         pixels();
-        System.out.println("PASS: owned 8-texture world sprite shader merges DefaultShader runs with per-vertex depth (pixel/depth/state match against stock) and AhriGlState deduplicates redundant GL calls");
     }
 
     private static void hooks(String install) throws Exception {
@@ -77,6 +71,24 @@ final class SpriteShaderProbe {
         mod.accept(w);
         OpaqueProbe.require(AhriSpriteShaderPatch.transform(w.toByteArray(), null, loader) == null,
             "modified RingBuffer accepted by AhriSpriteShaderPatch");
+
+        if (Boolean.getBoolean("pzo.ahriSpriteBuildRanges")) {
+            var modifiedBuilder = new ClassNode();
+            new ClassReader(stock).accept(modifiedBuilder, 0);
+            modifiedBuilder.methods.stream().filter(method -> method.name.equals("prepareCurrentRun")).findFirst()
+                .orElseThrow().instructions.insert(new InsnNode(Opcodes.NOP));
+            var writer = new ClassWriter(0);
+            modifiedBuilder.accept(writer);
+            byte[] baseline = AhriSpriteShaderPatch.transform(writer.toByteArray(), null, loader);
+            OpaqueProbe.require(baseline != null, "unsupported builder disabled the baseline sprite shader");
+            var patched = new ClassNode();
+            new ClassReader(baseline).accept(patched, 0);
+            for (var method : patched.methods) for (var instruction : method.instructions) {
+                if (instruction instanceof MethodInsnNode call && call.owner.equals("com/pzoptimizer/AhriSpriteShader")) {
+                    OpaqueProbe.require(!call.name.equals("recordBuiltRange"), "modified sprite builder accepted");
+                }
+            }
+        }
     }
 
     private static void stateTracker() {
@@ -103,6 +115,115 @@ final class SpriteShaderProbe {
         AhriGlState.invalidate();
     }
 
+    private static void staleShaderBinding() throws Exception {
+        int first = linkStockDefault(), second = linkStockDefault();
+        int before = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
+        boolean wasDefault = DefaultShader.isActive;
+        try {
+            ShaderHelper.forgetCurrentlyBound();
+            ShaderHelper.glUseProgramObjectARB(first);
+            GL20C.glUseProgram(second);
+            OpaqueProbe.require(WeatherParticleGovernor.getLiveProgram(GL20C.GL_CURRENT_PROGRAM) == second,
+                "weather restored a stale program instead of the live program");
+            ShaderHelper.glUseProgramObjectARB(first);
+            GL20C.glUseProgram(second);
+            ChunkOpenGLBackend.useProgram(first);
+            OpaqueProbe.require(GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM) == first,
+                "sprite shader bind incorrectly skipped after raw glUseProgram");
+        } finally {
+            GL20C.glUseProgram(before);
+            ShaderHelper.forgetCurrentlyBound();
+            DefaultShader.isActive = wasDefault;
+            GL20C.glDeleteProgram(first);
+            GL20C.glDeleteProgram(second);
+        }
+        System.out.println("PASS: weather restores the live shader and sprite submission repairs a stale ShaderHelper binding");
+    }
+
+    private static void weatherState() throws Exception {
+        var drawer = new zombie.iso.weather.fx.WeatherParticleDrawer();
+        var texture = texture(0xffb0c8f0);
+        drawer.startFrame();
+        drawer.addParticle(texture, -0.7f, -0.7f, 0.3f, 0.3f, 0.8f, 0.9f, 1f, 0.6f);
+        Field data = drawer.getClass().getDeclaredField("particleBuffer");
+        data.setAccessible(true);
+        ((ByteBuffer) data.get(drawer)).flip();
+        var batchMethod = WeatherTileBatcher.class.getDeclaredMethod("batch", drawer.getClass(), boolean.class);
+        batchMethod.setAccessible(true);
+        Object batch = batchMethod.invoke(null, drawer, true);
+        Class<?> tileClass = Class.forName("com.pzoptimizer.WeatherTileBatcher$Tile");
+        var makeTile = tileClass.getDeclaredConstructor();
+        makeTile.setAccessible(true);
+        Object tile = makeTile.newInstance();
+        Field positions = tileClass.getDeclaredField("positions"), counts = tileClass.getDeclaredField("counts");
+        positions.setAccessible(true);
+        counts.setAccessible(true);
+        ((int[][]) positions.get(tile))[0] = new int[] {0};
+        ((int[]) counts.get(tile))[0] = 1;
+        set(tile, "cellXY", new float[] {0f, 0f, 0.8f, 0.8f});
+        set(tile, "cellCount", 2);
+        Field tiles = batch.getClass().getDeclaredField("tiles");
+        tiles.setAccessible(true);
+        ((java.util.List<Object>) tiles.get(batch)).add(tile);
+        int oldProgram = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
+        int oldVao = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+        int oldVbo = GL11C.glGetInteger(GL15C.GL_ARRAY_BUFFER_BINDING);
+        int oldActive = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
+        int shader = linkStockDefault(), vao = GL30C.glGenVertexArrays(), vbo = GL15C.glGenBuffers(), ibo = GL15C.glGenBuffers();
+        int[] savedTextures = new int[8], savedSamplers = new int[8], samplers = new int[8];
+        var core = Core.getInstance();
+        core.modelViewMatrixStack.push(core.modelViewMatrixStack.alloc().identity());
+        core.projectionMatrixStack.push(core.projectionMatrixStack.alloc().identity());
+        try {
+            for (int unit = 0; unit < 8; unit++) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + unit);
+                savedTextures[unit] = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+                savedSamplers[unit] = GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING);
+                samplers[unit] = GL33C.glGenSamplers();
+                GL33C.glBindSampler(unit, samplers[unit]);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, texture.getID());
+            }
+            GL13C.glActiveTexture(GL13C.GL_TEXTURE3);
+            GL30C.glBindVertexArray(vao);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, vbo);
+            GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, ibo);
+            GL20C.glUseProgram(shader);
+            long drawn = WeatherTileBatcher.tileDraws.get();
+            WeatherTileBatcher.drawTiles(drawer);
+            OpaqueProbe.require(WeatherTileBatcher.tileDraws.get() == drawn + 2, "weather tile did not use its indexed GPU draw");
+            OpaqueProbe.require(GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM) == shader, "weather program leaked");
+            OpaqueProbe.require(GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING) == vao, "weather VAO leaked");
+            OpaqueProbe.require(GL11C.glGetInteger(GL15C.GL_ARRAY_BUFFER_BINDING) == vbo, "weather VBO leaked");
+            OpaqueProbe.require(GL11C.glGetInteger(GL15C.GL_ELEMENT_ARRAY_BUFFER_BINDING) == ibo, "weather IBO leaked");
+            OpaqueProbe.require(GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE) == GL13C.GL_TEXTURE3, "weather active texture leaked");
+            for (int unit = 0; unit < 8; unit++) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + unit);
+                OpaqueProbe.require(GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D) == texture.getID(), "weather texture leaked on unit " + unit);
+                OpaqueProbe.require(GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING) == samplers[unit], "weather sampler leaked on unit " + unit);
+            }
+        } finally {
+            for (int unit = 0; unit < 8; unit++) {
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + unit);
+                GL33C.glBindSampler(unit, savedSamplers[unit]);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, savedTextures[unit]);
+                if (samplers[unit] != 0) GL33C.glDeleteSamplers(samplers[unit]);
+            }
+            GL13C.glActiveTexture(oldActive);
+            GL30C.glBindVertexArray(oldVao);
+            GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, oldVbo);
+            GL20C.glUseProgram(oldProgram);
+            ShaderHelper.forgetCurrentlyBound();
+            Texture.lastTextureID = -1;
+            GL30C.glDeleteVertexArrays(vao);
+            GL15C.glDeleteBuffers(vbo);
+            GL15C.glDeleteBuffers(ibo);
+            GL20C.glDeleteProgram(shader);
+            core.projectionMatrixStack.pop();
+            core.modelViewMatrixStack.pop();
+        }
+        System.out.println("PASS: weather tiles submit indexed draws and restore program, VBO, VAO, IBO, texture units and samplers");
+    }
+
     private static void pixels() throws Exception {
         // Compile stock default.vert + default.frag into a real GL program for reference rendering
         int stockProg = linkStockDefault();
@@ -113,26 +234,18 @@ final class SpriteShaderProbe {
         int uZDepth = GL20C.glGetUniformLocation(stockProg, "zDepth");
 
         Texture[] texs = new Texture[] {
-            texture(0xff3060e0),
-            texture(0xffe05030),
-            texture(0xff30d050),
-            texture(0xffd0c020),
-            texture(0xffc040d0),
-            texture(0xff30d0d0),
+            pattern(0xff3060e0),
+            pattern(0xffe05030),
+            pattern(0xff30d050),
+            pattern(0xffd0c020),
+            pattern(0xffc040d0),
+            pattern(0xff30d0d0),
+            pattern(0xff713070),
+            pattern(0xff3d50b0),
         };
-
-        // Build a synthetic SpriteRenderer$RingBuffer populated with 10 runs (6 textures + untextured + varied Z/chunkDepth)
-        Constructor<SpriteRenderer.RingBuffer> rbCtor = SpriteRenderer.RingBuffer.class.getDeclaredConstructor();
-        rbCtor.setAccessible(true);
-        SpriteRenderer.RingBuffer ring = rbCtor.newInstance();
-        Class<?> runClass = Class.forName("zombie.core.SpriteRenderer$RingBuffer$StateRun");
-        Constructor<?> runCtor = runClass.getDeclaredConstructor(SpriteRenderer.RingBuffer.class);
-        runCtor.setAccessible(true);
-        Object[] runs = (Object[]) java.lang.reflect.Array.newInstance(runClass, RUNS);
 
         ByteBuffer vertBytes = ByteBuffer.allocateDirect(RUNS * 4 * 36).order(ByteOrder.nativeOrder());
         ShortBuffer indices = ByteBuffer.allocateDirect(RUNS * 6 * 2).order(ByteOrder.nativeOrder()).asShortBuffer();
-        FloatBuffer stockPosBuf = ByteBuffer.allocateDirect(RUNS * 4 * 36).order(ByteOrder.nativeOrder()).asFloatBuffer();
 
         float[] zVals = new float[RUNS];
         float[] cdVals = new float[RUNS];
@@ -141,7 +254,6 @@ final class SpriteShaderProbe {
         int vCursor = 0;
         int iCursor = 0;
         for (int r = 0; r < RUNS; r++) {
-            Object run = runCtor.newInstance(ring);
             float x = 4f + (r % 5) * 11f;
             float y = 6f + (r / 5) * 24f;
             float w = 14f;
@@ -149,7 +261,7 @@ final class SpriteShaderProbe {
             int rgba = 0xc0000000 | ((60 + r * 18) << 16) | ((220 - r * 14) << 8) | (100 + (r % 4) * 35);
             float z = 0.05f + (r % 4) * 0.12f;
             float cd = -0.30f + (r % 3) * 0.15f;
-            Texture tex = (r == 4 || r == 8) ? null : texs[r % texs.length];
+            Texture tex = texs[r % texs.length];
             zVals[r] = z;
             cdVals[r] = cd;
             runTex[r] = tex;
@@ -166,32 +278,10 @@ final class SpriteShaderProbe {
             indices.put(iCursor + 4, (short) (vCursor + 2));
             indices.put(iCursor + 5, (short) (vCursor + 3));
 
-            set(run, "style", TransparentStyle.instance);
-            set(run, "texture0", tex);
-            set(run, "texture1", null);
-            set(run, "texture2", null);
-            set(run, "useAttribArray", (byte) 0);
-            set(run, "start", vCursor);
-            set(run, "length", 4);
-            set(run, "startIndex", iCursor);
-            set(run, "endIndex", iCursor + 6);
-            set(run, "z", z);
-            set(run, "chunkDepth", cd);
-            runs[r] = run;
             vCursor += 4;
             iCursor += 6;
         }
         vertBytes.flip();
-        stockPosBuf.put(vertBytes.asFloatBuffer());
-        stockPosBuf.flip();
-
-        set(ring, "sequence", 0);
-        set(ring, "numRuns", RUNS);
-        set(ring, "stateRun", runs);
-        set(ring, "verticesBytes", new ByteBuffer[] {vertBytes});
-        set(ring, "indices", new ShortBuffer[] {indices});
-        set(ring, "lastRenderedStyle", null);
-
         // Set up orthographic projection in Core matrix stacks
         Core core = Core.getInstance();
         Matrix4f proj = core.projectionMatrixStack.alloc().setOrtho(0f, SIZE, SIZE, 0f, -1f, 1f);
@@ -245,97 +335,97 @@ final class SpriteShaderProbe {
             for (int r = 0; r < RUNS; r++) {
                 GL20C.glUniform1f(uZDepth, zVals[r]);
                 GL20C.glUniform1f(uChunkDepth, cdVals[r]);
-                if (runTex[r] != null) {
-                    GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-                    GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, runTex[r].getID());
-                    GL20C.glUniform1i(uUseTex, 1);
-                } else {
-                    GL20C.glUniform1i(uUseTex, 0);
-                }
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+                GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, runTex[r].getID());
+                GL20C.glUniform1i(uUseTex, 1);
                 GL11C.glDrawElements(GL11C.GL_TRIANGLES, 6, GL11C.GL_UNSIGNED_SHORT, (long) r * 6 * 2L);
             }
             GL30C.glBindVertexArray(0);
             byte[] stockColor = read(GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE);
             byte[] stockDepth = read(GL11C.GL_DEPTH_COMPONENT, GL11C.GL_FLOAT);
 
-            // 2. AhriSpriteShader merged draw (all 10 runs in 1 draw call)
-            GL11C.glClearColor(0.05f, 0.05f, 0.08f, 1f);
-            GL11C.glClearDepth(1.0);
-            GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT | GL11C.GL_DEPTH_BUFFER_BIT);
-            set(ring, "lastRenderedStyle", null);
-            DefaultShader.isActive = true;
-            GL20C.glUseProgram(stockProg);
-            int sampler = GL33C.glGenSamplers();
-            int previousTexture = runTex[0].getID();
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + 4);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, previousTexture);
-            GL33C.glBindSampler(4, sampler);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-            long beforeMerged = AhriSpriteShader.runsMerged;
-            long beforeSaved = AhriSpriteShader.drawCallsSaved;
-            int last;
-            try {
-                last = AhriSpriteShader.tryMerge(ring, 0);
-            } finally {
-                DefaultShader.isActive = false;
-            }
-            OpaqueProbe.require(last == RUNS - 1, "expected all " + RUNS + " runs merged, got last=" + last);
-            OpaqueProbe.require(AhriSpriteShader.runsMerged - beforeMerged == RUNS, "runsMerged mismatch");
-            OpaqueProbe.require(AhriSpriteShader.drawCallsSaved - beforeSaved == RUNS - 1, "drawCallsSaved mismatch");
-            OpaqueProbe.require(GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM) == stockProg, "previous GL program not restored");
-            OpaqueProbe.require(GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING) == 0, "VAO binding not restored to 0");
-            OpaqueProbe.require(GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE) == GL13C.GL_TEXTURE0, "active texture unit not restored");
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + 4);
-            OpaqueProbe.require(GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D) == previousTexture, "mod texture binding lost");
-            OpaqueProbe.require(GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING) == sampler, "mod sampler binding lost");
-            GL33C.glBindSampler(4, 0);
-            GL33C.glDeleteSamplers(sampler);
-            GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
-            GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
-            OpaqueProbe.require(ring.restoreVbos && ring.restoreBoundTextures, "RingBuffer restore flags not set");
-            OpaqueProbe.require(GL11C.glGetError() == GL11C.GL_NO_ERROR, "GL error after AhriSpriteShader draw");
-
-            byte[] ahriColor = read(GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE);
-            byte[] ahriDepth = read(GL11C.GL_DEPTH_COMPONENT, GL11C.GL_FLOAT);
-
             int lit = 0;
             for (int i = 0; i < stockColor.length; i += 4) {
                 if ((stockColor[i] & 0xff) > 20 || (stockColor[i + 1] & 0xff) > 20) lit++;
             }
             OpaqueProbe.require(lit > 600, "sprite shader probe drew too few pixels: " + lit);
-            OpaqueProbe.require(Arrays.equals(stockColor, ahriColor), "merged world sprite color differs from stock");
-            OpaqueProbe.require(Arrays.equals(stockDepth, ahriDepth), "merged world sprite depth differs from stock");
+            OpaqueProbe.require(AhriSpriteShader.matchesStockProgram(stockProg), "live stock sprite program rejected");
+
+            if (AhriSpriteIndirect.available()) {
+                OpaqueProbe.require(AhriSpriteIndirect.prepare(), "indirect sprite program unavailable");
+                GL11C.glClear(GL11C.GL_COLOR_BUFFER_BIT | GL11C.GL_DEPTH_BUFFER_BIT);
+                GL20C.glUseProgram(stockProg);
+                GL30C.glBindVertexArray(stockVao);
+                GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, stockVbo);
+                int[] boundTextures = new int[AhriSpriteShader.MAX_SLOTS];
+                int[] boundSamplers = new int[AhriSpriteShader.MAX_SLOTS];
+                for (int unit = 0; unit < boundTextures.length; unit++) {
+                    GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + unit);
+                    boundTextures[unit] = texs[(unit + 1) % texs.length].getID();
+                    GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, boundTextures[unit]);
+                    if (unit > 0) {
+                        boundSamplers[unit] = GL33C.glGenSamplers();
+                        GL33C.glBindSampler(unit, boundSamplers[unit]);
+                    }
+                }
+                GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + 4);
+                int commandBuffer = GL15C.glGenBuffers();
+                GL15C.glBindBuffer(org.lwjgl.opengl.GL40C.GL_DRAW_INDIRECT_BUFFER, commandBuffer);
+                try {
+                    AhriSpriteIndirect.begin();
+                    int[] textureIds = new int[AhriSpriteShader.MAX_SLOTS];
+                    int count = 0;
+                    for (int r = 0; r < RUNS; r++) {
+                        int id = runTex[r].getID();
+                        int slot = 0;
+                        while (slot < count && textureIds[slot] != id) slot++;
+                        if (slot == count) textureIds[count++] = id;
+                        AhriSpriteIndirect.add(6 * r, 6, zVals[r] + cdVals[r], slot);
+                    }
+                    AhriSpriteIndirect.draw(mvpMat, textureIds, count, RUNS, stockProg);
+                    OpaqueProbe.require(Arrays.equals(stockColor, read(GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE)), "indirect sprite color differs");
+                    OpaqueProbe.require(Arrays.equals(stockDepth, read(GL11C.GL_DEPTH_COMPONENT, GL11C.GL_FLOAT)), "indirect sprite depth differs");
+                    OpaqueProbe.require(GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM) == stockProg, "indirect draw leaked the shader");
+                    OpaqueProbe.require(GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING) == stockVao, "indirect draw leaked the VAO");
+                    OpaqueProbe.require(GL11C.glGetInteger(GL15C.GL_ARRAY_BUFFER_BINDING) == stockVbo, "indirect draw leaked the VBO");
+                    OpaqueProbe.require(GL11C.glGetInteger(GL15C.GL_ELEMENT_ARRAY_BUFFER_BINDING) == stockIbo, "indirect draw leaked the IBO");
+                    OpaqueProbe.require(GL11C.glGetInteger(org.lwjgl.opengl.GL40C.GL_DRAW_INDIRECT_BUFFER_BINDING) == commandBuffer,
+                        "indirect draw leaked the command buffer");
+                    OpaqueProbe.require(GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE) == GL13C.GL_TEXTURE0 + 4, "indirect draw leaked the active unit");
+                    for (int unit = 0; unit < boundTextures.length; unit++) {
+                        GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + unit);
+                        OpaqueProbe.require(GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D) == boundTextures[unit],
+                            "indirect draw leaked a texture on unit " + unit);
+                        OpaqueProbe.require(GL11C.glGetInteger(GL33C.GL_SAMPLER_BINDING) == boundSamplers[unit],
+                            "indirect draw leaked a sampler on unit " + unit);
+                    }
+                    OpaqueProbe.require(GL11C.glGetError() == GL11C.GL_NO_ERROR, "indirect draw raised a GL error");
+                } finally {
+                    GL15C.glBindBuffer(org.lwjgl.opengl.GL40C.GL_DRAW_INDIRECT_BUFFER, 0);
+                    GL15C.glDeleteBuffers(commandBuffer);
+                    for (int unit = 0; unit < boundTextures.length; unit++) {
+                        GL13C.glActiveTexture(GL13C.GL_TEXTURE0 + unit);
+                        GL33C.glBindSampler(unit, 0);
+                        if (boundSamplers[unit] != 0) GL33C.glDeleteSamplers(boundSamplers[unit]);
+                        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, 0);
+                    }
+                    GL13C.glActiveTexture(GL13C.GL_TEXTURE0);
+                    GL30C.glBindVertexArray(0);
+                    AhriSpriteIndirect.releaseWindow(org.lwjgl.glfw.GLFW.glfwGetCurrentContext());
+                }
+                System.out.println("PASS: indirect sprite draws reuse stock vertices and indices, matching pixels and restoring live bindings");
+            }
 
             String vert = java.nio.file.Files.readString(java.nio.file.Path.of("media/shaders/default.vert"));
             String frag = java.nio.file.Files.readString(java.nio.file.Path.of("media/shaders/default.frag"));
             int modifiedProgram = linkDefault(vert, frag.replace("gl_FragColor = c;", "gl_FragColor = vec4(c.bgr, c.a);"));
             try {
                 GL20C.glUseProgram(modifiedProgram);
-                DefaultShader.isActive = true;
-                OpaqueProbe.require(AhriSpriteShader.tryMerge(ring, 0) == -1, "external default shader override was merged");
+                OpaqueProbe.require(!AhriSpriteShader.matchesStockProgram(modifiedProgram), "external default shader override was accepted");
             } finally {
-                DefaultShader.isActive = false;
                 GL20C.glUseProgram(0);
                 GL20C.glDeleteProgram(modifiedProgram);
             }
-            var vaosField = AhriSpriteShader.class.getDeclaredField("vaos");
-            var vbosField = AhriSpriteShader.class.getDeclaredField("vbos");
-            var ibosField = AhriSpriteShader.class.getDeclaredField("ibos");
-            var programField = AhriSpriteShader.class.getDeclaredField("program");
-            vaosField.setAccessible(true);
-            vbosField.setAccessible(true);
-            ibosField.setAccessible(true);
-            programField.setAccessible(true);
-            int[] ownedVaos = ((int[]) vaosField.get(null)).clone();
-            int[] ownedVbos = ((int[]) vbosField.get(null)).clone();
-            int[] ownedIbos = ((int[]) ibosField.get(null)).clone();
-            int ownedProgram = programField.getInt(null);
-            AhriSpriteShader.releaseWindow(org.lwjgl.glfw.GLFW.glfwGetCurrentContext());
-            for (int i = 0; i < ownedVaos.length; i++) {
-                OpaqueProbe.require(!GL30C.glIsVertexArray(ownedVaos[i]) && !GL15C.glIsBuffer(ownedVbos[i])
-                    && !GL15C.glIsBuffer(ownedIbos[i]), "world sprite ring did not release GPU objects");
-            }
-            OpaqueProbe.require(!GL20C.glIsProgram(ownedProgram), "world sprite program leaked");
         } finally {
             core.projectionMatrixStack.pop();
             core.modelViewMatrixStack.pop();
@@ -380,6 +470,22 @@ final class SpriteShaderProbe {
         GL45C.glTextureStorage2D(id, 1, GL11C.GL_RGBA8, 1, 1);
         GL45C.glTextureSubImage2D(id, 0, 0, 0, 1, 1, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE,
             ByteBuffer.allocateDirect(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0, abgr));
+        return wrapTexture(id);
+    }
+
+    private static Texture pattern(int abgr) throws Exception {
+        int id = GL45C.glCreateTextures(GL11C.GL_TEXTURE_2D);
+        GL45C.glTextureStorage2D(id, 2, GL11C.GL_RGBA8, 2, 2);
+        ByteBuffer pixels = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN);
+        pixels.putInt(abgr).putInt(abgr & 0x00ffffff).putInt(abgr ^ 0x00182030).putInt(abgr).flip();
+        GL45C.glTextureSubImage2D(id, 0, 0, 0, 2, 2, GL11C.GL_RGBA, GL11C.GL_UNSIGNED_BYTE, pixels);
+        GL45C.glGenerateTextureMipmap(id);
+        GL45C.glTextureParameteri(id, GL11C.GL_TEXTURE_MAG_FILTER, GL11C.GL_NEAREST);
+        GL45C.glTextureParameteri(id, GL11C.GL_TEXTURE_MIN_FILTER, GL11C.GL_LINEAR_MIPMAP_LINEAR);
+        return wrapTexture(id);
+    }
+
+    private static Texture wrapTexture(int id) throws Exception {
         Constructor<TextureID> tidCtor = TextureID.class.getDeclaredConstructor();
         tidCtor.setAccessible(true);
         var data = tidCtor.newInstance();
