@@ -806,11 +806,32 @@ def game_running(game):
         result = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query])
         return any(token in line.lower() for line in result.stdout.splitlines()
                    for token in ("projectzomboid", "pzoentrypoint", BATCH_ARGS))
-    result = run(["ps", "-A", "-o", "command="])
-    return any((str(game.root).lower() in line.lower() and
-                ("projectzomboid" in line.lower() or "pzoentrypoint" in line.lower()))
-               or "zombie.gamestates.mainscreenstate" in line.lower()
-               for line in result.stdout.splitlines())
+    result = run(["ps", "-A", "-o", "pid=,command="])
+    setup_pid = os.getpid()
+    own_ancestors = {setup_pid}
+    parent_pid = os.getppid()
+    while parent_pid > 1 and parent_pid not in own_ancestors:
+        own_ancestors.add(parent_pid)
+        try:
+            with open(f"/proc/{parent_pid}/stat", encoding="ascii") as stat_file:
+                parent_pid = int(stat_file.read().split()[3])
+        except (OSError, ValueError, IndexError):
+            break
+    for line in result.stdout.splitlines():
+        try:
+            pid_text, command = line.strip().split(None, 1)
+            pid = int(pid_text)
+        except (ValueError, IndexError):
+            continue
+        if pid in own_ancestors:
+            continue
+        command_lower = command.lower()
+        if ((str(game.root).lower() in command_lower and
+             ("projectzomboid" in command_lower or "pzoentrypoint" in command_lower))
+                or "zombie.gamestates.mainscreenstate" in command_lower):
+            if not any(token in command_lower for token in ("pzo_setup.py", "pzo_optimizer.sh", "pzo_optimizer.command")):
+                return True
+    return False
 
 
 def migrate_config(game):
