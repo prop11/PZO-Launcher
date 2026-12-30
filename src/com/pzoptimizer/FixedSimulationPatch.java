@@ -100,6 +100,27 @@ final class FixedSimulationPatch {
         return count == 1;
     }
 
+    /** Placing furniture reads the release while drawing: a second one put it down again with its old facing. */
+    static boolean patchBuildButton(ClassNode node) {
+        return once(AsmSupport.findMethod(node, "isBuildButtonReleased", "()Z"));
+    }
+
+    static boolean patchKeyboard(ClassNode node) {
+        return once(AsmSupport.findMethod(node, "isKeyPressed", "(I)Z"))
+            & once(AsmSupport.findMethod(node, "isKeyPressed", "(Ljava/lang/String;)Z"));
+    }
+
+    private static boolean once(MethodNode method) {
+        if (method == null) return false;
+        int count = 0;
+        for (var instruction : method.instructions.toArray()) {
+            if (instruction.getOpcode() != Opcodes.IRETURN) continue;
+            method.instructions.insertBefore(instruction, helper("once", "(Z)Z"));
+            count++;
+        }
+        return count > 0;
+    }
+
     static boolean patchReticle(ClassNode node) {
         var render = AsmSupport.findMethod(node, "render", "()V");
         if (render == null) return false;

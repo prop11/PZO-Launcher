@@ -55,7 +55,7 @@ public class FixedSimulationTest {
         List<URL> urls = new ArrayList<>();
         for (int i = 1; i < a.length; i++) urls.add(new File(a[i]).toURI().toURL());
         urls.add(new File(jar).toURI().toURL());
-        try (Loader loader = new Loader(urls.toArray(new URL[0]), patched)) {
+        try (Loader loader = new Loader(urls.toArray(new URL[0]), java.util.Map.of(OWNER, patched))) {
             try {
                 Class.forName(OWNER.replace('/', '.'), true, loader);
             } catch (VerifyError | ClassFormatError e) {
@@ -65,7 +65,80 @@ public class FixedSimulationTest {
             }
             if (!loader.definedPatched) throw new AssertionError("patched class never defined");
         }
+        presses(jar, urls);
+        rooms(jar, urls);
         System.out.println("fixedsimulation patch OK on " + jar);
+    }
+
+    static final String BUTTONS = "zombie/characters/component/CharacterInputComponent", KEYS = "zombie/input/GameKeyboard";
+
+    // A release and a key press count on the frame that ran the step, not on the ones drawn until the next
+    static void presses(String jar, List<URL> urls) throws Throwable {
+        byte[] buttons = patch(jar, BUTTONS, FixedSimulationPatch::patchBuildButton), keys = patch(jar, KEYS, FixedSimulationPatch::patchKeyboard);
+        try (Loader loader = new Loader(urls.toArray(new URL[0]), java.util.Map.of(BUTTONS, buttons, KEYS, keys))) {
+            var unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+            unsafe.setAccessible(true);
+            var memory = (sun.misc.Unsafe) unsafe.get(null);
+            Class<?> type = Class.forName(BUTTONS.replace('/', '.'), false, loader), handler = Class.forName("zombie.characters.TimedInputHandler", false, loader);
+            Object who = memory.allocateInstance(type), build = memory.allocateInstance(handler);
+            field(handler, "keyReleased").set(build, true);
+            memory.putObject(who, memory.objectFieldOffset(type.getDeclaredField("build")), build);
+            var step = field(Class.forName("com.pzoptimizer.FixedSimulation", true, loader), "step");
+            var released = type.getMethod("isBuildButtonReleased");
+
+            Class<?> keyboard = Class.forName(KEYS.replace('/', '.'), true, loader);
+            boolean[] down = new boolean[256];
+            down[19] = true;
+            field(keyboard, "down").set(null, down);
+            field(keyboard, "lastDown").set(null, new boolean[256]);
+            var pressed = keyboard.getMethod("isKeyPressed", int.class);
+            for (boolean stepped : new boolean[] {true, false}) {
+                step.set(null, stepped);
+                if (!released.invoke(who).equals(stepped)) throw new AssertionError("build button released, step " + stepped);
+                if (!pressed.invoke(null, 19).equals(stepped)) throw new AssertionError("key pressed, step " + stepped);
+                if (!keyboard.getMethod("isKeyDown", int.class).invoke(null, 19).equals(true)) throw new AssertionError("held key lost");
+            }
+        }
+        System.out.println("  build button and key presses count once a step");
+    }
+
+    static void rooms(String jar, List<URL> urls) throws Throwable {
+        String chunk = "zombie/iso/IsoChunk";
+        byte[] recalc = AsmSupport.transform(read(jar, chunk), FixedSimulationTest.class.getClassLoader(), "test", ChunkRecalcPoolPatch::patchChunk);
+        if (recalc == null) throw new AssertionError("chunk recalc patch did not apply");
+        byte[] patched = AsmSupport.transform(recalc, FixedSimulationTest.class.getClassLoader(), "test", RoomBuildingGuard::patchChunk);
+        if (patched == null) throw new AssertionError("room guard did not apply");
+        try (Loader loader = new Loader(urls.toArray(new URL[0]), java.util.Map.of(chunk, patched))) {
+            try {
+                Class.forName(chunk.replace('/', '.'), true, loader);
+            } catch (VerifyError | ClassFormatError e) {
+                throw new AssertionError("patched IsoChunk did not verify", e);
+            } catch (Throwable expected) {
+                // static init needs a running game
+            }
+        }
+        var list = new ArrayList<Object>();
+        if (RoomBuildingGuard.add(list, null) || !list.isEmpty()) throw new AssertionError("null building kept");
+        if (!RoomBuildingGuard.add(list, "building") || list.size() != 1) throw new AssertionError("building lost");
+        System.out.println("  rooms without a building are skipped");
+    }
+
+    static java.lang.reflect.Field field(Class<?> type, String name) throws Exception {
+        var f = type.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    static byte[] read(String jar, String name) throws Exception {
+        try (ZipFile z = new ZipFile(jar); InputStream in = z.getInputStream(z.getEntry(name + ".class"))) {
+            return in.readAllBytes();
+        }
+    }
+
+    static byte[] patch(String jar, String name, AsmSupport.NodeTransform patch) throws Exception {
+        byte[] out = AsmSupport.transform(read(jar, name), FixedSimulationTest.class.getClassLoader(), "test", patch);
+        if (out == null) throw new AssertionError(name + " patch did not apply");
+        return out;
     }
 
     // shouldStep is called within the few instructions in front of the call
@@ -78,19 +151,20 @@ public class FixedSimulationTest {
     }
 
     static final class Loader extends URLClassLoader {
-        final byte[] patched;
+        final java.util.Map<String, byte[]> patched;
         boolean definedPatched;
 
-        Loader(URL[] urls, byte[] patched) {
+        Loader(URL[] urls, java.util.Map<String, byte[]> patched) {
             super(urls, ClassLoader.getPlatformClassLoader());
             this.patched = patched;
         }
 
         @Override
         protected Class<?> findClass(String name) throws ClassNotFoundException {
-            if (name.equals(OWNER.replace('/', '.'))) {
+            byte[] own = patched.get(name.replace('.', '/'));
+            if (own != null) {
                 definedPatched = true;
-                return defineClass(name, patched, 0, patched.length);
+                return defineClass(name, own, 0, own.length);
             }
             return super.findClass(name);
         }

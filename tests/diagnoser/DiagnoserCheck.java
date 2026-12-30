@@ -71,6 +71,19 @@ public final class DiagnoserCheck {
             """ + fixedStep);
         check(console, engine, List.of(), Diagnoser.Verdict.UNKNOWN, "");
 
+        // A room without a building: PZO's chunk hand-over only calls through
+        String room = """
+            ERROR: General      f:864> IngameState.updateInternal> Exception thrown
+            \tjava.lang.NullPointerException: Cannot read field "def" because "building" is null at RandomizedBuildingBase.ChunkLoaded(RandomizedBuildingBase.java:173).
+            \tStack trace:
+            \t\tzombie.iso.IsoChunk.doLoadGridsquare(IsoChunk.java:4048)
+            \t\tcom.pzoptimizer.GameThreadPatches.measuredChunkHandoff(GameThreadPatches.java:482)
+            """ + fixedStep;
+        Files.writeString(console, room);
+        check(console, engine, List.of(), Diagnoser.Verdict.UNKNOWN, "game_room_without_building");
+        Files.writeString(console, room.replace("measuredChunkHandoff(", "recordHandoff("));
+        check(console, engine, List.of(), Diagnoser.Verdict.PZO, "pzo_frame_exception");
+
         // a real error inside the fixed step is still PZO's
         Files.writeString(console, fixedStep.replace("FixedSimulation.updateState(", "FixedSimulation.capture("));
         check(console, engine, List.of(), Diagnoser.Verdict.PZO, "pzo_frame_exception");

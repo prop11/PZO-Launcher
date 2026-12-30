@@ -113,6 +113,11 @@ public final class FixedSimulation {
         return step;
     }
 
+    /** A press or release belongs to the step that saw it. Input isn't read again until the next one, so frames in between would act on it again. */
+    public static boolean once(boolean happened) {
+        return happened && step;
+    }
+
     static void clearStepVisuals() {
         cleared.clear();
         if (drawnReticle != null) {

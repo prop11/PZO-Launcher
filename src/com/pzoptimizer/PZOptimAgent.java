@@ -1532,6 +1532,12 @@ public class PZOptimAgent {
                         "IsoChunk chunk stages JFR", ChunkStagePatch::patchChunk);
                     if (timed != null) chunk = timed;
                 }
+                byte[] rooms = AsmSupport.transform(chunk != null ? chunk : classfileBuffer, loader,
+                    "IsoChunk rooms without a building", RoomBuildingGuard::patchChunk);
+                if (rooms != null) {
+                    PZOLogger.success("[PZO Agent] ASM-patched IsoChunk.randomizeBuildingsEtc: no crash on a room without a building");
+                    chunk = rooms;
+                }
                 return chunk;
             }
             if ("zombie/core/physics/WorldSimulation".equals(className) && classfileBuffer != null) {
@@ -1563,6 +1569,14 @@ public class PZOptimAgent {
             if ("zombie/input/Mouse".equals(className) && classfileBuffer != null
                     && LaunchOptimization.FIXED_SIMULATION.enabled()) {
                 return AsmSupport.transform(classfileBuffer, loader, "fixed simulation reticle pointer sample", FixedSimulationPatch::patchMouse);
+            }
+            if ("zombie/characters/component/CharacterInputComponent".equals(className) && classfileBuffer != null
+                    && LaunchOptimization.FIXED_SIMULATION.enabled()) {
+                return AsmSupport.transform(classfileBuffer, loader, "fixed simulation build button", FixedSimulationPatch::patchBuildButton);
+            }
+            if ("zombie/input/GameKeyboard".equals(className) && classfileBuffer != null
+                    && LaunchOptimization.FIXED_SIMULATION.enabled()) {
+                return AsmSupport.transform(classfileBuffer, loader, "fixed simulation key presses", FixedSimulationPatch::patchKeyboard);
             }
             if ("zombie/iso/sprite/IsoReticle".equals(className) && classfileBuffer != null) {
                 byte[] reticle = null;
