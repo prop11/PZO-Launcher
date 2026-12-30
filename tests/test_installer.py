@@ -13,7 +13,34 @@ import pzo_install_core as core
 import pzo_launcher_config as launcher
 
 
-class SteamLaunchOptionsTests(unittest.TestCase):
+class LinuxGameDetectionTests(unittest.TestCase):
+    def test_game_running_ignores_updater_process_in_its_parent_chain(self):
+        game = SimpleNamespace(platform="Linux", root=Path("/opt/ProjectZomboid"))
+        setup_pid = core.os.getpid()
+        parent_pid = core.os.getppid()
+        ps_output = (
+            f"{setup_pid} python3 /opt/ProjectZomboid/projectzomboid/pzo_setup.py\n"
+            f"{parent_pid} kitty +open /opt/ProjectZomboid/projectzomboid/pzo_optimizer.command\n"
+        )
+        result = SimpleNamespace(stdout=ps_output)
+        with patch.object(core, "run", return_value=result):
+            self.assertFalse(core.game_running(game))
+
+    def test_game_running_detects_game_process_outside_updater_chain(self):
+        game = SimpleNamespace(platform="Linux", root=Path("/opt/ProjectZomboid"))
+        setup_pid = core.os.getpid()
+        parent_pid = core.os.getppid()
+        ps_output = (
+            f"{setup_pid} python3 /opt/ProjectZomboid/projectzomboid/pzo_setup.py\n"
+            f"{parent_pid} kitty +open /opt/ProjectZomboid/projectzomboid/pzo_optimizer.command\n"
+            "900001 java zombie.gameStates.MainScreenState /opt/ProjectZomboid\n"
+        )
+        result = SimpleNamespace(stdout=ps_output)
+        with patch.object(core, "run", return_value=result):
+            self.assertTrue(core.game_running(game))
+
+
+
     def test_zombie_agent_must_be_in_project_zomboid_launch_options(self):
         with tempfile.TemporaryDirectory() as temp:
             steam = Path(temp)
