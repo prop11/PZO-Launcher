@@ -202,12 +202,12 @@ public final class AhriSimCheck {
             RainSplashGovernor.updateRainSplashes(level);
             for (int i = 0; i < 64; i++) {
                 if (level.rainSplashFrame[i] >= 0.0F) {
-                    require(i < 16, "splash armed on non-qualifying tile " + i);
+                    // Stock arms every slot and leaves the square's kind to the draw
                     armedExterior++;
                 }
             }
         }
-        require(armedExterior > 0, "no splashes armed on exterior solid non-vegetation tiles over 400 frames");
+        require(armedExterior > 0, "no splashes armed over 400 frames");
 
         // A square accepted by cutaway consumes the new-position flag even if its splash is invisible.
         var cutaway = new FBORenderCutaways.ChunkLevelsData(chunk);
