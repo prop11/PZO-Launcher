@@ -95,6 +95,8 @@ public final class AhriFrameGeneration {
     /** Render thread, right after a real frame was shown. swapStart: when its swap began. */
     static void afterRealFrame(long swapStart) {
         if (failed || !AhriCompositionPatch.inputReady) return;
+        AhriFreezeDiagnostics.onRealFrameStart();
+        AhriFreezeDiagnostics.stage("afterRealFrame:enter");
         try {
             // Compiling takes a moment, better at the first world image than in the middle of moving
             if (interpolator == null && AhriComposition.ready(1)) prepare();
@@ -130,12 +132,16 @@ public final class AhriFrameGeneration {
                         madeNs = 0;
                         break;
                     }
+                    AhriFreezeDiagnostics.stage("madeFrame:aim");
                     long start = System.nanoTime();
                     if (!aim(pacer.moment(i))) break;
+                    AhriFreezeDiagnostics.stage("madeFrame:draw");
                     draw();
                     AhriComposition.drawLayer();
+                    AhriFreezeDiagnostics.stage("madeFrame:swapBuffers");
                     long swap = System.nanoTime();
                     Display.swapBuffers();
+                    AhriFreezeDiagnostics.stage("madeFrame:afterSwap");
                     long end = System.nanoTime();
                     if (vsync) swapped(swap, end);
                     generated++;
@@ -147,7 +153,9 @@ public final class AhriFrameGeneration {
                 fence = 0;
             }
             pacer.free(System.nanoTime() - shown);
+            AhriFreezeDiagnostics.stage("afterRealFrame:done");
         } catch (Throwable error) {
+            AhriFreezeDiagnostics.stage("afterRealFrame:error");
             failed = true;
             PZOLogger.warn("[Ahri] Frame generation off for this session: " + error);
         }
@@ -190,8 +198,10 @@ public final class AhriFrameGeneration {
     private static boolean await(long at, long slip) throws Throwable {
         long due = at + late - drawNs;
         var states = SpriteRenderer.instance.states;
+        AhriFreezeDiagnostics.stage("await:enter");
         while (true) {
             if (fence != 0) {
+                AhriFreezeDiagnostics.stage("await:waitFence");
                 int done = GL32C.glClientWaitSync(fence, 0, 0L);
                 if (done == GL32C.GL_ALREADY_SIGNALED || done == GL32C.GL_CONDITION_SATISFIED) {
                     GL32C.glDeleteSync(fence);
@@ -201,11 +211,13 @@ public final class AhriFrameGeneration {
                 }
             }
             long left = due - System.nanoTime();
+            AhriFreezeDiagnostics.stage("await:waitRenderWork");
             synchronized (states) {
                 if (states.getReady() != null || !(boolean) Access.RENDER_WORK.invokeExact()) return false;
                 // Woken as soon as the game thread hands over a frame or a job
                 if (left > 1_700_000L) states.wait(fence == 0 ? (left - 700_000L) / 1_000_000L : 1L);
             }
+            AhriFreezeDiagnostics.watch();
             if (left <= 0) return fence == 0;
             if (left <= 1_700_000L) Thread.onSpinWait();
         }
